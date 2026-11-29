@@ -592,6 +592,92 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           )}
         </div>
 
+        {/* Change Auth Code Card */}
+        <button 
+          onClick={() => { setShowAuthModal(true); setErrorMsg(''); setSuccessMsg(''); }}
+          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-full bg-indigo-100 dark:bg-indigo-950/60">
+              <KeyRound size={24} className="text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <div className="text-left">
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Auth Code</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">Update your 6-digit PIN code</p>
+            </div>
+          </div>
+        </button>
+
+        {/* Change Password Card */}
+        <button 
+          onClick={() => { setShowPassModal(true); setErrorMsg(''); setSuccessMsg(''); }}
+          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-full bg-rose-100 dark:bg-rose-950/60">
+              <Lock size={24} className="text-rose-600 dark:text-rose-400" />
+            </div>
+            <div className="text-left">
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Password</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">Update your account password</p>
+            </div>
+          </div>
+        </button>
+
+        {/* Chat Theme Card */}
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+              <Palette size={24} />
+            </div>
+            <div>
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Chat Bubble Theme</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">Select a color theme for your chat accents and send buttons</p>
+            </div>
+          </div>
+          
+          {/* Bubble Preview */}
+          <div className="bg-slate-150 dark:bg-zinc-900 p-4 rounded-xl flex flex-col gap-2 border border-slate-200/50">
+            <div className="flex justify-start">
+              <div className="bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 p-2.5 rounded-lg rounded-tl-none max-w-[80%] text-xs font-medium shadow-sm border border-zinc-200/50 dark:border-zinc-700/50">
+                Hey! Which color theme do you prefer?
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <div 
+                style={{ backgroundColor: selectedThemeColor }}
+                className="text-white p-2.5 rounded-lg rounded-tr-none max-w-[80%] text-xs font-semibold shadow-sm transition-all duration-300"
+              >
+                I really love this custom accent color! 😍
+              </div>
+            </div>
+          </div>
+
+          {/* Color Grid */}
+          <div className="grid grid-cols-6 sm:grid-cols-8 gap-2.5 mt-1">
+            {themeColors.map((color) => {
+              const isSelected = selectedThemeColor.toLowerCase() === color.hex.toLowerCase();
+              return (
+                <button
+                  key={color.name}
+                  onClick={() => handleSelectThemeColor(color.hex)}
+                  style={{ backgroundColor: color.hex }}
+                  className={`w-9 h-9 rounded-full relative transition-all duration-200 hover:scale-110 active:scale-95 focus:outline-none cursor-pointer border-2 ${
+                    isSelected ? 'border-slate-800 dark:border-white ring-2 ring-indigo-500/50 scale-105 shadow-md' : 'border-transparent shadow-sm'
+                  }`}
+                  title={color.name}
+                >
+                  {isSelected && (
+                    <div className="absolute inset-0 flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] font-bold text-sm">
+                      ✓
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Generate Token Card for Owners */}
         {isOwner && (
           <div className="bg-white dark:bg-zinc-800 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-700 flex flex-col gap-4 transition-colors">
@@ -651,38 +737,6 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           </div>
         )}
 
-        {/* Change Auth Code Card */}
-        <button 
-          onClick={() => { setShowAuthModal(true); setErrorMsg(''); setSuccessMsg(''); }}
-          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors"
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-indigo-100 dark:bg-indigo-950/60">
-              <KeyRound size={24} className="text-indigo-600 dark:text-indigo-400" />
-            </div>
-            <div className="text-left">
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Auth Code</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Update your 6-digit PIN code</p>
-            </div>
-          </div>
-        </button>
-
-        {/* Change Password Card */}
-        <button 
-          onClick={() => { setShowPassModal(true); setErrorMsg(''); setSuccessMsg(''); }}
-          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors"
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-rose-100 dark:bg-rose-950/60">
-              <Lock size={24} className="text-rose-600 dark:text-rose-400" />
-            </div>
-            <div className="text-left">
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Password</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Update your account password</p>
-            </div>
-          </div>
-        </button>
-
         {/* Session Security & Logout Card */}
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
           <div className="flex items-center gap-3">
@@ -697,9 +751,9 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
 
           <div className="flex flex-col gap-3 pt-1">
             {/* Logout from all devices */}
-            <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
+            <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 shrink-0">
+                <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400">
                   <Smartphone size={18} />
                 </div>
                 <div>
@@ -707,25 +761,23 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out of all active sessions for your account</p>
                 </div>
               </div>
-              <div className="flex justify-end">
-                <button
-                  onClick={() => {
-                    triggerHaptic('heavy');
-                    setShowLogoutDevicesConfirm(true);
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-95 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
-                >
-                  <LogOut size={13} />
-                  <span>Log Out</span>
-                </button>
-              </div>
+              <button
+                onClick={() => {
+                  triggerHaptic('heavy');
+                  setShowLogoutDevicesConfirm(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-95 text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 shadow-sm"
+              >
+                <LogOut size={13} />
+                <span>Log Out</span>
+              </button>
             </div>
 
             {/* Logout all users (Owner only) */}
             {isOwner && (
-              <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/40">
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/40">
                 <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400 shrink-0">
+                  <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400">
                     <ShieldAlert size={18} />
                   </div>
                   <div>
@@ -738,74 +790,18 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
                     <p className="text-[11px] text-slate-500 dark:text-zinc-400">Terminate all active user sessions across system</p>
                   </div>
                 </div>
-                <div className="flex justify-end">
-                  <button
-                    onClick={() => {
-                      triggerHaptic('heavy');
-                      setShowLogoutAllUsersConfirm(true);
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
-                  >
-                    <ShieldAlert size={13} />
-                    <span>Log Out All</span>
-                  </button>
-                </div>
+                <button
+                  onClick={() => {
+                    triggerHaptic('heavy');
+                    setShowLogoutAllUsersConfirm(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 shadow-sm"
+                >
+                  <ShieldAlert size={13} />
+                  <span>Log Out All</span>
+                </button>
               </div>
             )}
-          </div>
-        </div>
-
-        {/* Chat Theme Card */}
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
-              <Palette size={24} />
-            </div>
-            <div>
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Chat Bubble Theme</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Select a color theme for your chat accents and send buttons</p>
-            </div>
-          </div>
-          
-          {/* Bubble Preview */}
-          <div className="bg-slate-150 dark:bg-zinc-900 p-4 rounded-xl flex flex-col gap-2 border border-slate-200/50">
-            <div className="flex justify-start">
-              <div className="bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 p-2.5 rounded-lg rounded-tl-none max-w-[80%] text-xs font-medium shadow-sm border border-zinc-200/50 dark:border-zinc-700/50">
-                Hey! Which color theme do you prefer?
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <div 
-                style={{ backgroundColor: selectedThemeColor }}
-                className="text-white p-2.5 rounded-lg rounded-tr-none max-w-[80%] text-xs font-semibold shadow-sm transition-all duration-300"
-              >
-                I really love this custom accent color! 😍
-              </div>
-            </div>
-          </div>
-
-          {/* Color Grid */}
-          <div className="grid grid-cols-6 sm:grid-cols-8 gap-2.5 mt-1">
-            {themeColors.map((color) => {
-              const isSelected = selectedThemeColor.toLowerCase() === color.hex.toLowerCase();
-              return (
-                <button
-                  key={color.name}
-                  onClick={() => handleSelectThemeColor(color.hex)}
-                  style={{ backgroundColor: color.hex }}
-                  className={`w-9 h-9 rounded-full relative transition-all duration-200 hover:scale-110 active:scale-95 focus:outline-none cursor-pointer border-2 ${
-                    isSelected ? 'border-slate-800 dark:border-white ring-2 ring-indigo-500/50 scale-105 shadow-md' : 'border-transparent shadow-sm'
-                  }`}
-                  title={color.name}
-                >
-                  {isSelected && (
-                    <div className="absolute inset-0 flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] font-bold text-sm">
-                      ✓
-                    </div>
-                  )}
-                </button>
-              );
-            })}
           </div>
         </div>
       </div>

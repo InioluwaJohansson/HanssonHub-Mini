@@ -14,6 +14,20 @@ export const saveToken = (token: string) => {
   localStorage.setItem('auth_token', token);
 };
 
+export const saveBrowserId = (browserId: string) => {
+  if (browserId && typeof browserId === 'string') {
+    localStorage.setItem('browser_id', browserId.trim());
+  }
+};
+
+export const getBrowserId = (): string | null => {
+  return localStorage.getItem('browser_id');
+};
+
+export const clearBrowserId = () => {
+  localStorage.removeItem('browser_id');
+};
+
 export const getToken = () => {
   const theme = localStorage.getItem('app_theme');
   if (theme === 'dark') {
@@ -161,6 +175,10 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers['Authorization'] = `Bearer ${token}`;
   }
+  const browserId = getBrowserId();
+  if (browserId) {
+    config.headers['X-Browser-Id'] = browserId;
+  }
   config.headers['accept'] = '*/*';
   return config;
 }, (error) => {
@@ -196,6 +214,38 @@ export const loginUser = async (userName: string, password: string) => {
     params: { userName, password },
   });
   return response.data;
+};
+
+export const fetchAndSaveBrowserId = async (): Promise<string | null> => {
+  const response = await api.get('/User/GetBrowserId', {
+    headers: {
+      accept: '*/*',
+    },
+  });
+  const raw = response.data;
+  let browserId = '';
+  if (typeof raw === 'string') {
+    browserId = raw;
+  } else if (raw && typeof raw === 'object') {
+    browserId = String(
+      raw.browserId ??
+      raw.BrowserId ??
+      raw.data?.browserId ??
+      raw.data?.BrowserId ??
+      raw.Data?.browserId ??
+      raw.Data?.BrowserId ??
+      raw.data ??
+      raw.Data ??
+      raw.result ??
+      raw.Result ??
+      ''
+    );
+  }
+  if (browserId && browserId !== 'undefined' && browserId !== 'null') {
+    saveBrowserId(browserId);
+    return browserId.trim();
+  }
+  return null;
 };
 
 export const verifyAuthCode = async (authCode: string) => {
@@ -560,6 +610,60 @@ export const getCallLogs = async (page: number = 1, pageSize: number = 50) => {
   const response = await api.get(`/Call/GetCallLogs`, {
     params: { page, pageSize }
   });
+  return response.data;
+};
+
+export const getAllUtilities = async () => {
+  const response = await api.post('/Utility/GetAllUtilities', '');
+  return response.data;
+};
+
+export const createUtility = async (payload: {
+  utilityName: string;
+  utilityType: number;
+  utilityComponent?: number | null;
+  timeOut?: number | null;
+  actionIds?: number[];
+  maxWaterLevel?: number | null;
+  minWaterLevel?: number | null;
+}) => {
+  const response = await api.post('/Utility/CreateUtility', payload, {
+    headers: {
+      'Content-Type': 'application/json',
+      'accept': '*/*'
+    }
+  });
+  return response.data;
+};
+
+export const updateUtility = async (payload: {
+  id: number;
+  utilityName: string;
+  utilityId: string;
+  utilityType: number;
+  utilityComponent?: number | null;
+  isActive: boolean;
+  timeOut?: number | null;
+  currentLevel?: number | null;
+  voltageLevel?: number | null;
+  powerConsumption?: number | null;
+  powerConsumptionToday?: number | null;
+  actionIds?: number[];
+  currentWaterLevel?: number | null;
+  maxWaterLevel?: number | null;
+  minWaterLevel?: number | null;
+}) => {
+  const response = await api.put('/Utility/UpdateUtility', payload, {
+    headers: {
+      'Content-Type': 'application/json',
+      'accept': '*/*'
+    }
+  });
+  return response.data;
+};
+
+export const deleteUtility = async (utilityId: number | string) => {
+  const response = await api.put(`/Utility/DeleteUtility?utilityId=${encodeURIComponent(String(utilityId))}`, '');
   return response.data;
 };
 

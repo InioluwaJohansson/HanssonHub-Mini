@@ -11,11 +11,12 @@ import Doors from './views/Doors';
 import Actions from './views/Actions';
 import Cameras from './views/Cameras';
 import Externals from './views/Externals';
+import Utilities from './views/Utilities';
 import Chats from './views/Chats';
 import Settings from './views/Settings';
 import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections } from './utils/signalr';
-import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare } from 'lucide-react';
-import { refreshLoginToken, saveAppNamesList, getStoredAppNamesList, saveToken } from './utils/api';
+import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge } from 'lucide-react';
+import { refreshLoginToken, saveAppNamesList, getStoredAppNamesList, saveToken, saveBrowserId, getBrowserId, clearBrowserId, fetchAndSaveBrowserId } from './utils/api';
 import { playNotificationSound, stopAllSounds } from './utils/audio';
 import { triggerHaptic } from './utils/haptics';
 import { AppNotification } from './utils/notifications';
@@ -70,7 +71,7 @@ export default function App() {
     title: string;
     message: string;
     photoUrl?: string;
-    type?: 'message' | 'door' | 'action' | 'external' | 'security' | 'info';
+    type?: 'message' | 'door' | 'action' | 'external' | 'utility' | 'security' | 'info';
     status?: 'locked' | 'unlocked' | 'open' | 'closed' | 'triggered' | 'active' | 'inactive' | 'success' | 'warn';
     badge?: string;
     chatId?: string;
@@ -89,7 +90,7 @@ export default function App() {
     messageText?: string,
     senderPhoto?: string,
     chatId?: string,
-    type?: 'message' | 'door' | 'action' | 'external' | 'security' | 'info',
+    type?: 'message' | 'door' | 'action' | 'external' | 'utility' | 'security' | 'info',
     status?: 'locked' | 'unlocked' | 'open' | 'closed' | 'triggered' | 'active' | 'inactive' | 'success' | 'warn',
     badge?: string
   ) => {
@@ -369,6 +370,64 @@ export default function App() {
     };
     window.addEventListener('app_logout', handleAppLogout);
 
+    const handleRefreshedBrowserId = (...args: any[]) => {
+      console.log("[HOME_SIGNALR_EVENT: RefreshedBrowserId]", ...args);
+      if (!args || args.length === 0) return;
+
+      let targetUserId: any = null;
+      let payload: any = args[0];
+      if (args.length >= 2) {
+        targetUserId = args[0];
+        payload = args[1];
+      }
+
+      if (payload && typeof payload === 'object') {
+        if ('result' in payload && payload.result) payload = payload.result;
+        else if ('Result' in payload && payload.Result) payload = payload.Result;
+      }
+
+      if (targetUserId !== null && targetUserId !== undefined && targetUserId !== '') {
+        try {
+          const stored = localStorage.getItem('user_details');
+          if (stored) {
+            const userObj = JSON.parse(stored);
+            const myId = userObj?.id ?? userObj?.Id ?? userObj?.personId ?? userObj?.PersonId;
+            if (myId !== undefined && myId !== null && String(myId) !== String(targetUserId)) {
+              return;
+            }
+          }
+        } catch (e) {
+          // ignore parse error
+        }
+      }
+
+      let newBrowserId = '';
+      if (typeof payload === 'string') {
+        newBrowserId = payload;
+      } else if (payload && typeof payload === 'object') {
+        const payloadUserId = payload.userId ?? payload.UserId ?? payload.id ?? payload.Id ?? payload.personId ?? payload.PersonId;
+        if (payloadUserId !== undefined && payloadUserId !== null) {
+          try {
+            const stored = localStorage.getItem('user_details');
+            if (stored) {
+              const userObj = JSON.parse(stored);
+              const myId = userObj?.id ?? userObj?.Id ?? userObj?.personId ?? userObj?.PersonId;
+              if (myId !== undefined && myId !== null && String(myId) !== String(payloadUserId)) {
+                return;
+              }
+            }
+          } catch (e) {
+            // ignore
+          }
+        }
+        newBrowserId = String(payload.BrowserId ?? payload.browserId ?? '');
+      }
+
+      if (newBrowserId && newBrowserId !== 'undefined' && newBrowserId !== 'null') {
+        saveBrowserId(newBrowserId);
+      }
+    };
+
     homeSecurityHubConnection.on("MessageSent", handleReceivedMessage);
     homeSecurityHubConnection.on("ReceiveMessage", handleReceivedMessage);
     homeSecurityHubConnection.on("GetAppNamesDetails", handleGetAppNamesDetails);
@@ -376,6 +435,8 @@ export default function App() {
     homeSecurityHubConnection.on("highLevelLogOut", handleHighLevelLogOut);
     homeSecurityHubConnection.on("LogOut", handleLogOut);
     homeSecurityHubConnection.on("logOut", handleLogOut);
+    homeSecurityHubConnection.on("RefreshedBrowserId", handleRefreshedBrowserId);
+    homeSecurityHubConnection.on("refreshedBrowserId", handleRefreshedBrowserId);
     
     return () => {
       window.removeEventListener('app_logout', handleAppLogout);
@@ -386,6 +447,8 @@ export default function App() {
       homeSecurityHubConnection.off("highLevelLogOut", handleHighLevelLogOut);
       homeSecurityHubConnection.off("LogOut", handleLogOut);
       homeSecurityHubConnection.off("logOut", handleLogOut);
+      homeSecurityHubConnection.off("RefreshedBrowserId", handleRefreshedBrowserId);
+      homeSecurityHubConnection.off("refreshedBrowserId", handleRefreshedBrowserId);
     };
   }, []);
 
@@ -506,7 +569,7 @@ export default function App() {
       delete (window as any).__cachedCameras;
       clearStore(STORES.CAMERAS).catch(err => console.warn("Failed to clear cameras store on refresh:", err));
       refreshData().catch(err => console.warn("Failed to refresh cameras data:", err));
-    } else if (view === 'facilities' || view === 'externals' || view === 'dashboard') {
+    } else if (view === 'facilities' || view === 'externals' || view === 'utilities' || view === 'dashboard') {
       refreshData().catch(err => console.warn("Failed to refresh data:", err));
     } else if (view === 'chats') {
       delete (window as any).__cachedChats;
@@ -566,7 +629,7 @@ export default function App() {
 
   const changeViewWithTransition = (newView: ViewType) => {
     if (newView === currentView) return;
-    const viewsOrder: ViewType[] = ['dashboard', 'facilities', 'cameras', 'doors', 'actions', 'externals', 'chats', 'logs', 'settings'];
+    const viewsOrder: ViewType[] = ['dashboard', 'facilities', 'cameras', 'doors', 'actions', 'externals', 'utilities', 'chats', 'logs', 'settings'];
     const currentIndex = viewsOrder.indexOf(currentView);
     const newIndex = viewsOrder.indexOf(newView);
     const dir = newIndex > currentIndex ? 1 : -1;
@@ -607,7 +670,17 @@ export default function App() {
 
   useEffect(() => {
     if (appState === 'app') {
-      fetchAllPostLoginData();
+      const ensureBrowserIdAndFetch = async () => {
+        if (localStorage.getItem('auth_token') && !getBrowserId()) {
+          try {
+            await fetchAndSaveBrowserId();
+          } catch (err) {
+            console.warn("[BrowserId] Failed to fetch browser ID on app startup:", err);
+          }
+        }
+        fetchAllPostLoginData();
+      };
+      ensureBrowserIdAndFetch();
     }
   }, [appState, authVerified, fetchAllPostLoginData]);
 
@@ -628,6 +701,7 @@ export default function App() {
     setAuthVerified(false);
     clearLogs();
     stopAllSounds();
+    clearBrowserId();
     clearAllStores().catch(err => console.warn("Failed to clear DB on auth fail:", err));
     localStorage.removeItem('auth_verified');
     localStorage.removeItem('app_state');
@@ -642,6 +716,7 @@ export default function App() {
     setAuthVerified(false);
     clearLogs();
     stopAllSounds();
+    clearBrowserId();
     clearAllStores().catch(err => console.warn("Failed to clear DB on logout:", err));
     localStorage.removeItem('auth_verified');
     localStorage.removeItem('app_state');
@@ -806,6 +881,7 @@ export default function App() {
                     {currentView === 'actions' && <Actions key={`action-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
                     {currentView === 'cameras' && <Cameras key={`cam-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
                     {currentView === 'externals' && <Externals key={`ext-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
+                    {currentView === 'utilities' && <Utilities key={`util-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
                     {currentView === 'chats' && <div key={`chat-${refreshKey}`} className="contents"></div>}
                     {currentView === 'logs' && <Logs key={`log-${refreshKey}`} />}
                     {currentView === 'settings' && <Settings key={`set-${refreshKey}`} onLogout={handleLogout} onBack={previousView ? () => changeViewWithTransition(previousView) : undefined} />}
@@ -862,6 +938,8 @@ export default function App() {
                   changeViewWithTransition('actions');
                 } else if (notifType === 'external') {
                   changeViewWithTransition('externals');
+                } else if (notifType === 'utility') {
+                  changeViewWithTransition('utilities');
                 }
                 setActiveNotification(prev => ({ ...prev, isOpen: false }));
               }}
@@ -916,6 +994,20 @@ export default function App() {
                         <BellRing size={18} className="animate-pulse text-rose-600 dark:text-rose-400" />
                       ) : (
                         <Radio size={18} />
+                      )}
+                    </div>
+                  ) : activeNotification.type === 'utility' ? (
+                    <div className={`w-full h-full ${
+                      activeNotification.status === 'triggered'
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : activeNotification.status === 'active'
+                        ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                        : 'bg-zinc-500/15 text-zinc-500'
+                    } flex items-center justify-center rounded-full`}>
+                      {activeNotification.status === 'triggered' ? (
+                        <BellRing size={18} className="animate-pulse text-rose-600 dark:text-rose-400" />
+                      ) : (
+                        <Gauge size={18} />
                       )}
                     </div>
                   ) : (

@@ -1,8 +1,18 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { getAllDoorsByDoorType, getAllCameras, getAllActions, getAllExternals } from '../utils/api';
+import { getAllDoorsByDoorType, getAllCameras, getAllActions, getAllExternals, getAllUtilities } from '../utils/api';
 import { homeSecurityHubConnection } from '../utils/signalr';
 import { saveData, getAllData, STORES } from '../utils/db';
 import { triggerAppNotification } from '../utils/notifications';
+import {
+  UtilityData,
+  UtilityType,
+  UtilityComponent,
+  normalizeUtilityType,
+  normalizeUtilityComponent,
+  isUtilityVisibleForRole,
+  getUtilityComponentLabel,
+  mapRawUtility,
+} from '../utils/utilityHelpers';
 
 export interface DoorData {
   id: string;
@@ -209,12 +219,14 @@ interface DataContextType {
   cameras: CameraData[];
   actions: ActionData[];
   externals: ExternalData[];
+  utilities: UtilityData[];
   loading: boolean;
   refreshData: () => Promise<void>;
   setDoors: React.Dispatch<React.SetStateAction<DoorData[]>>;
   setCameras: React.Dispatch<React.SetStateAction<CameraData[]>>;
   setActions: React.Dispatch<React.SetStateAction<ActionData[]>>;
   setExternals: React.Dispatch<React.SetStateAction<ExternalData[]>>;
+  setUtilities: React.Dispatch<React.SetStateAction<UtilityData[]>>;
 }
 
 const getDoorTypeString = (doorType: any) => {
@@ -267,6 +279,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [cameras, setCameras] = useState<CameraData[]>([]);
   const [actions, setActions] = useState<ActionData[]>([]);
   const [externals, setExternals] = useState<ExternalData[]>([]);
+  const [utilities, setUtilities] = useState<UtilityData[]>([]);
   const [loading, setLoading] = useState(true);
   const isFetchingRef = useRef(false);
 
@@ -287,6 +300,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (window as any).__cachedExternals = externals;
   }, [externals]);
 
+  useEffect(() => {
+    (window as any).__cachedUtilities = utilities;
+  }, [utilities]);
+
   const refreshData = useCallback(async () => {
     if (isFetchingRef.current) return;
     if (!localStorage.getItem('auth_token')) {
@@ -296,12 +313,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isFetchingRef.current = true;
     
     try {
-      const [doorsRes, camerasRes, actionsRes, externalsRes] = await Promise.all([
+      const [doorsRes, camerasRes, actionsRes, externalsRes, utilitiesRes] = await Promise.all([
         getAllDoorsByDoorType(3),
         getAllCameras(),
         getAllActions(),
         getAllExternals().catch(e => {
           console.warn('Failed to load externals:', e);
+          return { data: [] };
+        }),
+        getAllUtilities().catch(e => {
+          console.warn('Failed to load utilities:', e);
           return { data: [] };
         })
       ]);
@@ -370,6 +391,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           peronName: ext.peronName ?? ext.PeronName
         }));
         setExternals(mappedExts);
+      }
+
+      // Parse utilities
+      const rawUtilities = utilitiesRes?.data ?? utilitiesRes?.Data ?? utilitiesRes?.result ?? utilitiesRes?.Result ?? (Array.isArray(utilitiesRes) ? utilitiesRes : []);
+      if (Array.isArray(rawUtilities)) {
+        const mappedUtils = rawUtilities
+          .map((u: any, idx: number) => mapRawUtility(u, idx))
+          .filter(u => !u.isDeleted);
+        setUtilities(mappedUtils);
       }
     } catch (err: any) {
       if (err?.response?.status === 401) {
@@ -918,6 +948,130 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setExternals(prev => prev.filter(ext => ext.id !== targetId && (!targetExtId || ext.externalId !== targetExtId)));
     };
 
+    const handleUtilityCreated = (rawArg: any) => {
+      const data = rawArg?.data ?? rawArg?.Data ?? rawArg?.result ?? rawArg?.Result ?? rawArg;
+      if (!data || typeof data !== 'object') return;
+      const created = mapRawUtility(data);
+      if (!created.id || created.isDeleted) return;
+
+      setUtilities(prev => {
+        const exists = prev.some(u => u.id === created.id || (created.utilityId && u.utilityId === created.utilityId));
+        if (exists) {
+          return prev.map(u => (u.id === created.id ? { ...u, ...created } : u));
+        }
+        return [created, ...prev];
+      });
+    };
+
+    const handleUtilityUpdated = (rawArg: any) => {
+      const data = rawArg?.data ?? rawArg?.Data ?? rawArg?.result ?? rawArg?.Result ?? rawArg;
+      if (!data || typeof data !== 'object') return;
+      const targetId = Number(data.id ?? data.Id ?? 0);
+      if (!targetId) return;
+
+      const isDeleted = Boolean(data.isDeleted ?? data.IsDeleted ?? false);
+      if (isDeleted) {
+        setUtilities(prev => prev.filter(u => u.id !== targetId));
+        return;
+      }
+
+      const incomingType = (data.utilityType ?? data.UtilityType) !== undefined
+        ? normalizeUtilityType(data.utilityType ?? data.UtilityType)
+        : undefined;
+      const incomingComp = (data.utilityComponent !== undefined || data.UtilityComponent !== undefined)
+        ? normalizeUtilityComponent(data.utilityComponent ?? data.UtilityComponent)
+        : undefined;
+      const incomingActive = (data.isActive !== undefined || data.IsActive !== undefined)
+        ? Boolean(data.isActive ?? data.IsActive)
+        : undefined;
+
+      setUtilities(prev => {
+        const existing = prev.find(u => u.id === targetId);
+        const effectiveType = incomingType ?? existing?.utilityType ?? UtilityType.Electricity;
+        const effectiveComp = incomingComp !== undefined ? incomingComp : existing?.utilityComponent ?? null;
+        const effectiveName = data.utilityName ?? data.UtilityName ?? existing?.utilityName ?? `Utility #${targetId}`;
+
+        // Only fire a visible alert notification when state transitions or Emergency severity escalates
+        if (isUtilityVisibleForRole(effectiveType)) {
+          const isEmergency = effectiveType === UtilityType.Emergency;
+          const isSevereEmergency =
+            effectiveComp === UtilityComponent.EmergencyMild ||
+            effectiveComp === UtilityComponent.EmergencySevere ||
+            effectiveComp === UtilityComponent.EmergencyCritical;
+          const emergencyChanged =
+            isEmergency &&
+            isSevereEmergency &&
+            existing &&
+            (existing.utilityComponent !== effectiveComp || (incomingActive === true && !existing.isActive));
+
+          if (emergencyChanged) {
+            triggerAppNotification({
+              title: effectiveName,
+              message: `Emergency Alert: ${getUtilityComponentLabel(effectiveComp)}`,
+              type: 'utility',
+              status: 'triggered',
+              badge: 'Emergency'
+            });
+          } else if (existing && incomingActive !== undefined && existing.isActive !== incomingActive) {
+            triggerAppNotification({
+              title: effectiveName,
+              message: incomingActive ? 'Utility activated' : 'Utility deactivated',
+              type: 'utility',
+              status: incomingActive ? 'active' : 'inactive',
+              badge: 'Utility'
+            });
+          }
+        }
+
+        const toOptNum = (v1: any, v2: any, fallback?: number | null) => {
+          const raw = v1 !== undefined ? v1 : v2;
+          if (raw === undefined) return fallback;
+          if (raw === null || raw === '') return null;
+          const n = Number(raw);
+          return isNaN(n) ? fallback : n;
+        };
+
+        if (!existing) {
+          return [...prev, mapRawUtility(data)];
+        }
+
+        const rawActions = data.actionIds ?? data.ActionIds;
+
+        return prev.map(u => {
+          if (u.id !== targetId) return u;
+          return {
+            ...u,
+            utilityName: data.utilityName ?? data.UtilityName ?? u.utilityName,
+            utilityId: data.utilityId ?? data.UtilityId ?? u.utilityId,
+            utilityType: incomingType ?? u.utilityType,
+            utilityComponent: incomingComp !== undefined ? incomingComp : u.utilityComponent,
+            isActive: incomingActive !== undefined ? incomingActive : u.isActive,
+            timeOut: toOptNum(data.timeOut, data.TimeOut, u.timeOut),
+            currentLevel: toOptNum(data.currentLevel, data.CurrentLevel, u.currentLevel),
+            voltageLevel: toOptNum(data.voltageLevel, data.VoltageLevel, u.voltageLevel),
+            powerConsumption: toOptNum(data.powerConsumption, data.PowerConsumption, u.powerConsumption),
+            powerConsumptionToday: toOptNum(data.powerConsumptionToday, data.PowerConsumptionToday, u.powerConsumptionToday),
+            currentWaterLevel: toOptNum(data.currentWaterLevel, data.CurrentWaterLevel, u.currentWaterLevel),
+            maxWaterLevel: toOptNum(data.maxWaterLevel, data.MaxWaterLevel, u.maxWaterLevel),
+            minWaterLevel: toOptNum(data.minWaterLevel, data.MinWaterLevel, u.minWaterLevel),
+            actionIds: Array.isArray(rawActions) ? rawActions.map((a: any) => Number(a)).filter((n: number) => !isNaN(n)) : u.actionIds,
+          };
+        });
+      });
+    };
+
+    const handleUtilityDeleted = (rawArg: any) => {
+      const data = rawArg?.data ?? rawArg?.Data ?? rawArg?.result ?? rawArg?.Result ?? rawArg;
+      if (data === null || data === undefined) return;
+      const targetId = typeof data === 'object' ? Number(data.id ?? data.Id) : Number(data);
+      const targetUtilityId = typeof data === 'object' ? String(data.utilityId ?? data.UtilityId ?? '') : '';
+
+      setUtilities(prev => prev.filter(u =>
+        (!targetId || u.id !== targetId) &&
+        (!targetUtilityId || u.utilityId !== targetUtilityId)
+      ));
+    };
+
     homeSecurityHubConnection.on("DoorCreated", handleDoorCreated);
     homeSecurityHubConnection.on("DoorUpdated", handleDoorUpdated);
     homeSecurityHubConnection.on("DoorTriggered", handleDoorTriggered);
@@ -941,6 +1095,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     homeSecurityHubConnection.on("ExternalsTriggered", handleExternalTriggered);
     homeSecurityHubConnection.on("ExternalDeleted", handleExternalDeleted);
     homeSecurityHubConnection.on("ExternalsDeleted", handleExternalDeleted);
+    homeSecurityHubConnection.on("UtilityCreated", handleUtilityCreated);
+    homeSecurityHubConnection.on("utilityCreated", handleUtilityCreated);
+    homeSecurityHubConnection.on("UtilityUpdated", handleUtilityUpdated);
+    homeSecurityHubConnection.on("utilityUpdated", handleUtilityUpdated);
+    homeSecurityHubConnection.on("UtilityDeleted", handleUtilityDeleted);
+    homeSecurityHubConnection.on("utilityDeleted", handleUtilityDeleted);
 
     return () => {
       homeSecurityHubConnection.off("DoorCreated", handleDoorCreated);
@@ -966,11 +1126,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       homeSecurityHubConnection.off("ExternalsTriggered", handleExternalTriggered);
       homeSecurityHubConnection.off("ExternalDeleted", handleExternalDeleted);
       homeSecurityHubConnection.off("ExternalsDeleted", handleExternalDeleted);
+      homeSecurityHubConnection.off("UtilityCreated", handleUtilityCreated);
+      homeSecurityHubConnection.off("utilityCreated", handleUtilityCreated);
+      homeSecurityHubConnection.off("UtilityUpdated", handleUtilityUpdated);
+      homeSecurityHubConnection.off("utilityUpdated", handleUtilityUpdated);
+      homeSecurityHubConnection.off("UtilityDeleted", handleUtilityDeleted);
+      homeSecurityHubConnection.off("utilityDeleted", handleUtilityDeleted);
     };
   }, []);
 
   return (
-    <DataContext.Provider value={{ doors, cameras, actions, externals, loading, refreshData, setDoors, setCameras, setActions, setExternals }}>
+    <DataContext.Provider value={{ doors, cameras, actions, externals, utilities, loading, refreshData, setDoors, setCameras, setActions, setExternals, setUtilities }}>
       {children}
     </DataContext.Provider>
   );

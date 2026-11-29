@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Eye, EyeOff, User, Lock, LogIn, LoaderCircle, Fingerprint } from 'lucide-react';
 import ShieldHLogo from './ShieldHLogo';
-import { loginUser, saveToken, saveUserDetails, getAppNamesIdList, saveAppNamesList } from '../utils/api';
+import { loginUser, saveToken, saveUserDetails, getAppNamesIdList, saveAppNamesList, fetchAndSaveBrowserId } from '../utils/api';
 import { isBiometricAvailable, registerBiometric, authenticateBiometric, getBiometricStoredToken, saveBiometricStoredToken } from '../utils/biometrics';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -27,6 +27,11 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         authenticateBiometric().then(async (success) => {
           if (success && token) {
             saveToken(token);
+            try {
+              await fetchAndSaveBrowserId();
+            } catch (e) {
+              console.warn("Failed to fetch browser ID on auto-biometric login:", e);
+            }
             try {
               const appNamesData = await getAppNamesIdList();
               if (appNamesData) {
@@ -60,6 +65,12 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
           triggerHaptic('success');
           saveToken(t);
           
+          try {
+            await fetchAndSaveBrowserId();
+          } catch (e) {
+            console.warn("Failed to fetch browser ID on biometric login:", e);
+          }
+
           // Fetch App names immediately after login
           try {
              const appNamesData = await getAppNamesIdList();
@@ -116,6 +127,13 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
              if (success) {
                 saveBiometricStoredToken(token);
              }
+          }
+
+          // Fetch BrowserId immediately after sign-in so X-Browser-Id is attached to subsequent requests
+          try {
+            await fetchAndSaveBrowserId();
+          } catch (e) {
+            console.warn("Failed to fetch browser ID on login:", e);
           }
           
           // Fetch App names immediately after login

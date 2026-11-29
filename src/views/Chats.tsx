@@ -831,11 +831,14 @@ export default function Chats({
   const setActiveCall = (val: any) => {
     if (typeof val === 'function') {
       _setActiveCall((prev: any) => {
-        const res = val(prev);
-        return enrichCallDto(res);
+        const res = enrichCallDto(val(prev));
+        activeCallRef.current = res;
+        return res;
       });
     } else {
-      _setActiveCall(enrichCallDto(val));
+      const enriched = enrichCallDto(val);
+      activeCallRef.current = enriched;
+      _setActiveCall(enriched);
     }
   };
 
@@ -849,11 +852,41 @@ export default function Chats({
       _setIncomingCall(enrichCallDto(val));
     }
   };
-  const [callState, setCallState] = useState<'idle' | 'ringing_outgoing' | 'ringing_incoming' | 'connected' | 'disconnected'>('idle');
-  const [isMuted, setIsMuted] = useState(false);
+  const [callState, _setCallState] = useState<'idle' | 'ringing_outgoing' | 'ringing_incoming' | 'connected' | 'disconnected'>('idle');
+  const setCallState = (val: 'idle' | 'ringing_outgoing' | 'ringing_incoming' | 'connected' | 'disconnected' | ((prev: 'idle' | 'ringing_outgoing' | 'ringing_incoming' | 'connected' | 'disconnected') => 'idle' | 'ringing_outgoing' | 'ringing_incoming' | 'connected' | 'disconnected')) => {
+    if (typeof val === 'function') {
+      _setCallState((prev) => {
+        const next = val(prev);
+        callStateRef.current = next;
+        return next;
+      });
+    } else {
+      callStateRef.current = val;
+      _setCallState(val);
+    }
+  };
+  const [isMuted, _setIsMuted] = useState(false);
+  const isMutedRef = useRef(false);
+  const setIsMuted = (val: boolean) => {
+    isMutedRef.current = val;
+    _setIsMuted(val);
+  };
+
   const [isSpeakerMuted, setIsSpeakerMuted] = useState(false);
-  const [isCameraEnabled, setIsCameraEnabled] = useState(true);
-  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [isCameraEnabled, _setIsCameraEnabled] = useState(true);
+  const isCameraEnabledRef = useRef(true);
+  const setIsCameraEnabled = (val: boolean) => {
+    isCameraEnabledRef.current = val;
+    _setIsCameraEnabled(val);
+  };
+
+  const [isScreenSharing, _setIsScreenSharing] = useState(false);
+  const isScreenSharingRef = useRef(false);
+  const setIsScreenSharing = (val: boolean) => {
+    isScreenSharingRef.current = val;
+    _setIsScreenSharing(val);
+  };
+
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<{ [personId: number]: MediaStream }>({});
   const [callDuration, setCallDuration] = useState(0);
@@ -878,11 +911,24 @@ export default function Chats({
   const [showCameraPermissionModal, setShowCameraPermissionModal] = useState(false);
   const [pendingCallType, setPendingCallType] = useState<number | null>(null);
 
+  // Extensible ICE/STUN configuration (add TURN entries here later as needed)
+  const RTC_CONFIGURATION: RTCConfiguration = {
+    iceServers: [
+      {
+        urls: "stun:stun.l.google.com:19302"
+      }
+    ]
+  };
+
   const peerConnectionsRef = useRef<{ [personId: number]: RTCPeerConnection }>({});
   const localStreamRef = useRef<MediaStream | null>(null);
+  const localStreamPromiseRef = useRef<Promise<MediaStream | null> | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const originalVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const iceCandidateQueueRef = useRef<{ [personId: number]: RTCIceCandidateInit[] }>({});
+  const pendingOffersRef = useRef<{ [personId: number]: any }>({});
+  const makingOfferRef = useRef<{ [personId: number]: boolean }>({});
+  const localAudioCtxRef = useRef<AudioContext | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRefs = useRef<{ [personId: number]: HTMLVideoElement | null }>({});
   const callTimerRef = useRef<any>(null);
@@ -1161,6 +1207,7 @@ export default function Chats({
       triggerHaptic('medium');
       const token = localStorage.getItem('auth_token') || '';
       const callId = log.id || log.Id;
+      const isVideoCall = log.type === 2 || log.Type === 2;
       
       await acceptCall(Number(callId))
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
@@ -1176,6 +1223,10 @@ export default function Chats({
           setActiveChat(matchingChat);
         }
       }
+
+      setIsMuted(false);
+      setIsScreenSharing(false);
+      setIsCameraEnabled(isVideoCall);
 
       const connectedCall = {
         ...log,
@@ -1194,7 +1245,7 @@ export default function Chats({
         setCallDuration(prev => prev + 1);
       }, 1000);
 
-      await startLocalStream(log.type === 2 || log.Type === 2);
+      await startLocalStream(isVideoCall);
 
       updateCallInLogs(connectedCall);
 
@@ -1205,20 +1256,35 @@ export default function Chats({
         ChatId: parseInt(log.chatId || log.ChatId),
         personId: Number(currentUserIdRef.current),
         PersonId: Number(currentUserIdRef.current),
-        isMuted: isMuted,
-        IsMuted: isMuted,
-        isCameraEnabled: isCameraEnabled,
-        IsCameraEnabled: isCameraEnabled,
-        isSharing: isScreenSharing,
-        IsSharing: isScreenSharing
+        isMuted: isMutedRef.current,
+        IsMuted: isMutedRef.current,
+        isCameraEnabled: isCameraEnabledRef.current,
+        IsCameraEnabled: isCameraEnabledRef.current,
+        isSharing: isScreenSharingRef.current,
+        IsSharing: isScreenSharingRef.current
       };
       if (String(homeSecurityHubConnection.state) === 'Connected') {
         await homeSecurityHubConnection.invoke("ToggleCallItems", toggleDto, token).catch(e => console.warn("ToggleCallItems error on join:", e));
       }
 
-      setTimeout(() => {
-        initiateWebRTCOffer();
-      }, 300);
+      const queuedOffers = Object.values(pendingOffersRef.current);
+      if (queuedOffers.length > 0) {
+        pendingOffersRef.current = {};
+        for (const pendingOffer of queuedOffers) {
+          await handleOffer(pendingOffer);
+        }
+      }
+
+      // Deterministic peer mesh initiation for already-connected peers with higher personId
+      const currentUid = Number(currentUserIdRef.current);
+      const participants = connectedCall.participants || connectedCall.Participants || [];
+      for (const p of participants) {
+        const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+        const pStatus = p.status !== undefined ? p.status : p.Status;
+        if (pId && pId !== currentUid && (pStatus === 1 || pStatus === 'Connected') && currentUid < pId && !peerConnectionsRef.current[pId]) {
+          await initiateWebRTCOffer(pId);
+        }
+      }
     } catch (err) {
       console.error("Failed to join call from log", err);
     }
@@ -1304,33 +1370,115 @@ export default function Chats({
     }
   };
 
-  const cleanupActiveCall = () => {
-    stopRinging();
-    playCallDisconnectSound();
-    
+  const closeSinglePeerConnection = (partnerId: number) => {
+    const pc = peerConnectionsRef.current[partnerId];
+    if (pc) {
+      try {
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.oniceconnectionstatechange = null;
+        pc.onconnectionstatechange = null;
+        pc.onsignalingstatechange = null;
+        pc.onicegatheringstatechange = null;
+        pc.onnegotiationneeded = null;
+        pc.close();
+      } catch (e) {}
+      delete peerConnectionsRef.current[partnerId];
+    }
+    delete iceCandidateQueueRef.current[partnerId];
+    delete pendingOffersRef.current[partnerId];
+    delete makingOfferRef.current[partnerId];
+    if (remoteVideoRefs.current[partnerId]) {
+      try {
+        remoteVideoRefs.current[partnerId]!.srcObject = null;
+      } catch (e) {}
+      delete remoteVideoRefs.current[partnerId];
+    }
+    setRemoteStreams(prev => {
+      if (!prev[partnerId]) return prev;
+      const copy = { ...prev };
+      delete copy[partnerId];
+      return copy;
+    });
+  };
+
+  const cleanupWebRTCResources = () => {
+    console.log("[WebRTC] Call WebRTC cleanup");
+
     if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(track => track.stop());
+      screenStreamRef.current.getTracks().forEach(track => {
+        try { track.stop(); } catch (e) {}
+      });
       screenStreamRef.current = null;
     }
     originalVideoTrackRef.current = null;
 
     if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(track => track.stop());
+      localStreamRef.current.getTracks().forEach(track => {
+        try { track.stop(); } catch (e) {}
+      });
       localStreamRef.current = null;
     }
-    if (localStream) {
-      localStream.getTracks().forEach(track => track.stop());
-      setLocalStream(null);
-    }
-    
-    Object.values(peerConnectionsRef.current).forEach(pc => {
+    localStreamPromiseRef.current = null;
+
+    if (localVideoRef.current) {
       try {
-        (pc as any).close();
+        localVideoRef.current.srcObject = null;
       } catch (e) {}
+    }
+
+    Object.keys(peerConnectionsRef.current).forEach((key) => {
+      const pId = Number(key);
+      const pc = peerConnectionsRef.current[pId];
+      if (pc) {
+        try {
+          pc.onicecandidate = null;
+          pc.ontrack = null;
+          pc.oniceconnectionstatechange = null;
+          pc.onconnectionstatechange = null;
+          pc.onsignalingstatechange = null;
+          pc.onicegatheringstatechange = null;
+          pc.onnegotiationneeded = null;
+          pc.close();
+        } catch (e) {}
+      }
     });
     peerConnectionsRef.current = {};
     iceCandidateQueueRef.current = {};
-    
+    pendingOffersRef.current = {};
+    makingOfferRef.current = {};
+
+    Object.keys(remoteVideoRefs.current).forEach((key) => {
+      const el = remoteVideoRefs.current[Number(key)];
+      if (el) {
+        try { el.srcObject = null; } catch (e) {}
+      }
+    });
+    remoteVideoRefs.current = {};
+
+    if (localAudioCtxRef.current) {
+      try {
+        if (localAudioCtxRef.current.state !== 'closed') {
+          localAudioCtxRef.current.close().catch(() => {});
+        }
+      } catch (e) {}
+      localAudioCtxRef.current = null;
+    }
+  };
+
+  const cleanupActiveCall = () => {
+    stopRinging();
+    playCallDisconnectSound();
+
+    if (localStream) {
+      localStream.getTracks().forEach(track => {
+        try { track.stop(); } catch (e) {}
+      });
+      setLocalStream(null);
+    }
+
+    cleanupWebRTCResources();
+
     if (callTimerRef.current) {
       clearInterval(callTimerRef.current);
       callTimerRef.current = null;
@@ -1339,7 +1487,7 @@ export default function Chats({
       clearInterval(analyserIntervalRef.current);
       analyserIntervalRef.current = null;
     }
-    
+
     setActiveCall(null);
     setIncomingCall(null);
     setCallDuration(0);
@@ -1354,6 +1502,20 @@ export default function Chats({
     }, 1500);
   };
 
+  useEffect(() => {
+    const handleBrowserUnload = () => {
+      if (activeCallRef.current || localStreamRef.current || Object.keys(peerConnectionsRef.current).length > 0) {
+        cleanupWebRTCResources();
+      }
+    };
+    window.addEventListener('beforeunload', handleBrowserUnload);
+    window.addEventListener('pagehide', handleBrowserUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBrowserUnload);
+      window.removeEventListener('pagehide', handleBrowserUnload);
+    };
+  }, []);
+
   const setupSimulatedAnalyser = () => {
     if (analyserIntervalRef.current) clearInterval(analyserIntervalRef.current);
     analyserIntervalRef.current = setInterval(() => {
@@ -1362,51 +1524,103 @@ export default function Chats({
     }, 120);
   };
 
-  const startLocalStream = async (video: boolean) => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: video ? { width: 640, height: 480, facingMode: 'user' } : false
-      });
-      localStreamRef.current = stream;
-      setLocalStream(stream);
-      if (isMuted) {
-        stream.getAudioTracks().forEach(track => {
-          track.enabled = false;
-        });
+  const startLocalStream = async (video: boolean): Promise<MediaStream | null> => {
+    if (localStreamRef.current) {
+      const hasLiveTracks = localStreamRef.current.getTracks().some(t => t.readyState === 'live');
+      if (hasLiveTracks) {
+        if (video && localStreamRef.current.getVideoTracks().length === 0) {
+          try {
+            const vidStream = await navigator.mediaDevices.getUserMedia({
+              video: { width: 640, height: 480, facingMode: 'user' }
+            });
+            vidStream.getVideoTracks().forEach(vt => {
+              vt.enabled = isCameraEnabledRef.current;
+              localStreamRef.current!.addTrack(vt);
+            });
+            const updatedStream = new MediaStream(localStreamRef.current.getTracks());
+            localStreamRef.current = updatedStream;
+            setLocalStream(updatedStream);
+            if (localVideoRef.current) {
+              localVideoRef.current.srcObject = updatedStream;
+            }
+          } catch (vidErr) {
+            console.warn("[WebRTC] Could not add video track to existing audio stream:", vidErr);
+          }
+        }
+        return localStreamRef.current;
       }
-      if (!isCameraEnabled && video) {
-        stream.getVideoTracks().forEach(track => {
-          track.enabled = false;
-        });
-      }
-      if (localVideoRef.current && video) {
-        localVideoRef.current.srcObject = stream;
-      }
-      
-      try {
-        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 32;
-        source.connect(analyser);
-        const bufferLength = analyser.frequencyBinCount;
-        const dataArray = new Uint8Array(bufferLength);
-        
-        analyserIntervalRef.current = setInterval(() => {
-          analyser.getByteFrequencyData(dataArray);
-          const heights = Array.from(dataArray).slice(0, 10).map(val => Math.max(10, Math.floor(val / 3)));
-          setAudioAnalyserData(heights);
-        }, 100);
-      } catch (ae) {
-        setupSimulatedAnalyser();
-      }
-      return stream;
-    } catch (err) {
-      console.warn("getUserMedia blocked or failed, using simulated stream tracks", err);
-      setupSimulatedAnalyser();
-      return null;
     }
+
+    if (localStreamPromiseRef.current) {
+      return localStreamPromiseRef.current;
+    }
+
+    localStreamPromiseRef.current = (async () => {
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: video ? { width: 640, height: 480, facingMode: 'user' } : false
+          });
+        } catch (primaryErr) {
+          if (video) {
+            console.warn("[WebRTC] Video+Audio getUserMedia failed, retrying audio-only:", primaryErr);
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          } else {
+            throw primaryErr;
+          }
+        }
+
+        localStreamRef.current = stream;
+        setLocalStream(stream);
+        if (isMutedRef.current) {
+          stream.getAudioTracks().forEach(track => {
+            track.enabled = false;
+          });
+        }
+        if (!isCameraEnabledRef.current && video) {
+          stream.getVideoTracks().forEach(track => {
+            track.enabled = false;
+          });
+        }
+        if (localVideoRef.current && video) {
+          localVideoRef.current.srcObject = stream;
+        }
+
+        try {
+          if (localAudioCtxRef.current && localAudioCtxRef.current.state !== 'closed') {
+            localAudioCtxRef.current.close().catch(() => {});
+          }
+          const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+          localAudioCtxRef.current = audioCtx;
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 32;
+          source.connect(analyser);
+          const bufferLength = analyser.frequencyBinCount;
+          const dataArray = new Uint8Array(bufferLength);
+
+          if (analyserIntervalRef.current) clearInterval(analyserIntervalRef.current);
+          analyserIntervalRef.current = setInterval(() => {
+            analyser.getByteFrequencyData(dataArray);
+            const heights = Array.from(dataArray).slice(0, 10).map(val => Math.max(10, Math.floor(val / 3)));
+            setAudioAnalyserData(heights);
+          }, 100);
+        } catch (ae) {
+          setupSimulatedAnalyser();
+        }
+        return stream;
+      } catch (err) {
+        console.warn("getUserMedia blocked or failed, using simulated stream tracks", err);
+        setupSimulatedAnalyser();
+        return null;
+      } finally {
+        localStreamPromiseRef.current = null;
+      }
+    })();
+
+    return localStreamPromiseRef.current;
   };
 
   const processQueuedIceCandidates = async (partnerId: number, pc: RTCPeerConnection) => {
@@ -1425,19 +1639,161 @@ export default function Chats({
     }
   };
 
+  const parseSdpPayload = (rawSdp: any, defaultType: 'offer' | 'answer'): RTCSessionDescriptionInit => {
+    if (typeof rawSdp === 'string') {
+      const trimmed = rawSdp.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && parsed.sdp) {
+            return { type: parsed.type || defaultType, sdp: parsed.sdp };
+          }
+        } catch (e) {
+          // treat as raw SDP text
+        }
+      }
+      return { type: defaultType, sdp: rawSdp };
+    }
+    if (rawSdp && typeof rawSdp === 'object') {
+      return { type: rawSdp.type || defaultType, sdp: rawSdp.sdp || '' };
+    }
+    return { type: defaultType, sdp: '' };
+  };
+
+  const createOrGetPeerConnection = (partnerId: number, callIdOverride?: number, chatIdOverride?: number): RTCPeerConnection => {
+    let pc = peerConnectionsRef.current[partnerId];
+    if (pc && pc.signalingState !== 'closed') {
+      return pc;
+    }
+
+    pc = new RTCPeerConnection(RTC_CONFIGURATION);
+    peerConnectionsRef.current[partnerId] = pc;
+    console.log(`[WebRTC] Configured RTCPeerConnection for partnerId=${partnerId}`);
+
+    pc.onsignalingstatechange = () => {
+      console.log(`[WebRTC] Signaling state (partnerId=${partnerId}):`, pc.signalingState);
+    };
+    pc.oniceconnectionstatechange = () => {
+      console.log(`[WebRTC] ICE connection state (partnerId=${partnerId}):`, pc.iceConnectionState);
+    };
+    pc.onconnectionstatechange = () => {
+      console.log(`[WebRTC] Peer connection state (partnerId=${partnerId}):`, pc.connectionState);
+    };
+    pc.onicegatheringstatechange = () => {
+      console.log(`[WebRTC] ICE gathering state (partnerId=${partnerId}):`, pc.iceGatheringState);
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && activeCallRef.current) {
+        const resolvedCallId = Number(callIdOverride || activeCallRef.current.id || activeCallRef.current.Id);
+        const resolvedChatId = parseInt(String(chatIdOverride || activeCallRef.current.chatId || activeCallRef.current.ChatId));
+        const currentUid = Number(currentUserIdRef.current);
+        console.log(`[WebRTC] ICE candidate generated (partnerId=${partnerId}):`, {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex
+        });
+
+        const candidateDto = {
+          callId: resolvedCallId,
+          CallId: resolvedCallId,
+          chatId: resolvedChatId,
+          ChatId: resolvedChatId,
+          personId: currentUid,
+          PersonId: currentUid,
+          candidate: event.candidate.candidate,
+          Candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          SdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex,
+          SdpMLineIndex: event.candidate.sdpMLineIndex
+        };
+
+        const token = localStorage.getItem('auth_token') || '';
+        homeSecurityHubConnection.invoke("IceCandidate", candidateDto, token)
+          .catch(err => console.warn("[WebRTC] Failed to send IceCandidate via SignalR:", err));
+      }
+    };
+
+    pc.ontrack = (event) => {
+      console.log(`[WebRTC] Remote track received (partnerId=${partnerId}):`, event.track.kind, event.track.id);
+      if (event.streams && event.streams[0]) {
+        const incomingStream = event.streams[0];
+        setRemoteStreams(prev => ({
+          ...prev,
+          [partnerId]: new MediaStream(incomingStream.getTracks())
+        }));
+      } else if (event.track) {
+        setRemoteStreams(prev => {
+          const existing = prev[partnerId];
+          const tracks = existing ? existing.getTracks().filter(t => t.id !== event.track.id) : [];
+          tracks.push(event.track);
+          return {
+            ...prev,
+            [partnerId]: new MediaStream(tracks)
+          };
+        });
+      }
+    };
+
+    return pc;
+  };
+
+  const attachLocalTracksToPeer = (pc: RTCPeerConnection, stream: MediaStream) => {
+    const senders = pc.getSenders();
+    stream.getTracks().forEach(track => {
+      const alreadyAdded = senders.some(s => s.track === track);
+      if (!alreadyAdded) {
+        if (track.kind === 'video' && isScreenSharingRef.current && screenStreamRef.current) {
+          const screenTrack = screenStreamRef.current.getVideoTracks()[0];
+          if (screenTrack && !senders.some(s => s.track === screenTrack)) {
+            pc.addTrack(screenTrack, screenStreamRef.current);
+            return;
+          }
+        }
+        pc.addTrack(track, stream);
+      }
+    });
+  };
+
+  const sendOfferToPartner = async (partnerId: number, pc: RTCPeerConnection) => {
+    const call = activeCallRef.current;
+    if (!call) return;
+    const currentUid = Number(currentUserIdRef.current);
+    const callId = Number(call.id || call.Id);
+    const chatId = parseInt(call.chatId || call.ChatId);
+    const token = localStorage.getItem('auth_token') || '';
+
+    makingOfferRef.current[partnerId] = true;
+    try {
+      const offer = await pc.createOffer();
+      console.log(`[WebRTC] WebRTC offer created (partnerId=${partnerId})`);
+      await pc.setLocalDescription(offer);
+      console.log(`[WebRTC] Local SDP (Offer, partnerId=${partnerId}):`, offer.sdp);
+
+      const offerDto = {
+        callId,
+        CallId: callId,
+        chatId,
+        ChatId: chatId,
+        personId: currentUid,
+        PersonId: currentUid,
+        sdp: offer.sdp || '',
+        Sdp: offer.sdp || ''
+      };
+
+      await homeSecurityHubConnection.invoke("Offer", offerDto, token);
+      console.log(`[WebRTC Caller] Offer sent via SignalR for partnerId=${partnerId}, callId=${callId}`);
+    } finally {
+      makingOfferRef.current[partnerId] = false;
+    }
+  };
+
   const initiateWebRTCOffer = async (targetPartnerId?: number) => {
     console.log("[WebRTC Caller] Initiating WebRTC Offer(s)... targetPartnerId =", targetPartnerId);
     try {
-      const token = localStorage.getItem('auth_token') || '';
-      const RTC_CONFIG = {
-        iceServers: [
-          {
-            urls: "stun:stun.l.google.com:19302"
-          }
-        ]
-      };
-
       const call = activeCallRef.current;
+      if (!call) return;
       const currentUid = Number(currentUserIdRef.current);
 
       let partnerIds: number[] = [];
@@ -1459,7 +1815,19 @@ export default function Chats({
             partnerIds = [fallbackPartnerId];
           }
         }
+
+        if (partnerIds.length === 0) {
+          const chatId = call?.chatId || call?.ChatId;
+          const matchingChat = chatId ? localChatListRef.current.find(c => String(c.id) === String(chatId)) : activeChatRef.current;
+          if (matchingChat?.participants) {
+            partnerIds = matchingChat.participants
+              .map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id))
+              .filter((pId: number) => pId !== 0 && pId !== currentUid);
+          }
+        }
       }
+
+      partnerIds = Array.from(new Set(partnerIds.filter(id => id > 0 && id !== currentUid)));
 
       if (partnerIds.length === 0) {
         console.log("[WebRTC Caller] No remote partners found to offer.");
@@ -1467,93 +1835,20 @@ export default function Chats({
       }
 
       const isVideoCall = call?.type === 2 || call?.Type === 2;
-      let stream = localStreamRef.current || localStream;
+      let stream = localStreamRef.current;
       if (!stream) {
         stream = await startLocalStream(isVideoCall);
       }
 
+      const callId = Number(call.id || call.Id);
+      const chatId = parseInt(call.chatId || call.ChatId);
+
       for (const partnerId of partnerIds) {
-        let pc = peerConnectionsRef.current[partnerId];
-        if (!pc || pc.signalingState === 'closed') {
-          pc = new RTCPeerConnection(RTC_CONFIG);
-          peerConnectionsRef.current[partnerId] = pc;
-        }
-        console.log(`[WebRTC Caller] Configured RTCPeerConnection for partnerId=${partnerId}`);
-
-        pc.onsignalingstatechange = () => {
-          console.log(`[WebRTC Peer ${partnerId}] Signaling state changed: ${pc.signalingState}`);
-        };
-        pc.oniceconnectionstatechange = () => {
-          console.log(`[WebRTC Peer ${partnerId}] ICE connection state changed: ${pc.iceConnectionState}`);
-        };
-        pc.onconnectionstatechange = () => {
-          console.log(`[WebRTC Peer ${partnerId}] Connection state changed: ${pc.connectionState}`);
-        };
-        pc.onicegatheringstatechange = () => {
-          console.log(`[WebRTC Peer ${partnerId}] ICE gathering state changed: ${pc.iceGatheringState}`);
-        };
-
+        const pc = createOrGetPeerConnection(partnerId, callId, chatId);
         if (stream) {
-          const senders = pc.getSenders();
-          stream.getTracks().forEach(track => {
-            if (!senders.some(s => s.track === track)) {
-              pc.addTrack(track, stream!);
-            }
-          });
-          console.log(`[WebRTC Caller] Added ${stream.getTracks().length} local track(s) for partnerId=${partnerId}.`);
+          attachLocalTracksToPeer(pc, stream);
         }
-
-        pc.onicecandidate = (event) => {
-          if (event.candidate && activeCallRef.current) {
-            console.log(`[WebRTC Caller] Generated ICE candidate for partnerId=${partnerId}:`, event.candidate.candidate);
-            const candidateDto = {
-              callId: Number(activeCallRef.current.id || activeCallRef.current.Id),
-              CallId: Number(activeCallRef.current.id || activeCallRef.current.Id),
-              chatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
-              ChatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
-              personId: currentUid,
-              PersonId: currentUid,
-              candidate: event.candidate.candidate,
-              Candidate: event.candidate.candidate,
-              sdpMid: event.candidate.sdpMid,
-              SdpMid: event.candidate.sdpMid,
-              sdpMLineIndex: event.candidate.sdpMLineIndex,
-              SdpMLineIndex: event.candidate.sdpMLineIndex
-            };
-            homeSecurityHubConnection.invoke("IceCandidate", candidateDto, token)
-              .catch(err => console.warn("[WebRTC Caller] Failed to send IceCandidate via SignalR:", err));
-          }
-        };
-
-        pc.ontrack = (event) => {
-          console.log(`[WebRTC Caller] Remote track received from partnerId=${partnerId}:`, event.track.kind, event.streams[0]);
-          if (event.streams && event.streams[0]) {
-            setRemoteStreams(prev => ({
-              ...prev,
-              [partnerId]: event.streams[0]
-            }));
-          }
-        };
-
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        console.log(`[WebRTC Caller] Local description set (Offer SDP, type=${offer.type}) for partnerId=${partnerId}.`);
-
-        if (activeCallRef.current) {
-          const offerDto = {
-            callId: Number(activeCallRef.current.id || activeCallRef.current.Id),
-            CallId: Number(activeCallRef.current.id || activeCallRef.current.Id),
-            chatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
-            ChatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
-            personId: currentUid,
-            PersonId: currentUid,
-            sdp: JSON.stringify(offer),
-            Sdp: JSON.stringify(offer)
-          };
-
-          await homeSecurityHubConnection.invoke("Offer", offerDto, token);
-          console.log(`[WebRTC Caller] Offer sent via SignalR to partnerId=${partnerId}, callId=${offerDto.callId}`);
-        }
+        await sendOfferToPartner(partnerId, pc);
       }
     } catch (err) {
       console.warn("[WebRTC Caller] Failed to initiate WebRTC Offer:", err);
@@ -1561,7 +1856,7 @@ export default function Chats({
   };
 
   const handleOffer = async (dto: any) => {
-    console.log("[WebRTC Receiver] Received SDP Offer DTO:", dto);
+    console.log("[WebRTC Receiver] Received SDP Offer DTO:", { callId: dto?.callId ?? dto?.CallId, chatId: dto?.chatId ?? dto?.ChatId, personId: dto?.personId ?? dto?.PersonId });
     if (!dto) return;
 
     const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
@@ -1571,120 +1866,76 @@ export default function Chats({
       return;
     }
 
+    const activeCallId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+    const dtoCallId = Number(dto.callId || dto.CallId || 0);
+    if (activeCallId && dtoCallId && activeCallId !== dtoCallId) {
+      console.log(`[WebRTC Receiver] Ignored SDP Offer for different callId=${dtoCallId} (active=${activeCallId})`);
+      return;
+    }
+
     const partnerId = dtoPersonId || Number(dto.callerPersonId || dto.CallerPersonId || activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0);
+    if (!partnerId) return;
+
+    // Wait to obtain media/answer if the user hasn't accepted the ringing incoming call yet
+    if (callStateRef.current === 'ringing_incoming') {
+      console.log(`[WebRTC Receiver] Call is still ringing incoming; queueing offer from partnerId=${partnerId} until accepted.`);
+      pendingOffersRef.current[partnerId] = dto;
+      return;
+    }
 
     try {
       const token = localStorage.getItem('auth_token') || '';
-      const RTC_CONFIG = {
-        iceServers: [
-          {
-            urls: "stun:stun.l.google.com:19302"
-          }
-        ]
-      };
+      const callId = Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id);
+      const chatId = parseInt(String(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId));
 
-      let pc = peerConnectionsRef.current[partnerId];
-      if (!pc || pc.signalingState === 'closed') {
-        pc = new RTCPeerConnection(RTC_CONFIG);
-        peerConnectionsRef.current[partnerId] = pc;
-      }
-      console.log(`[WebRTC Receiver] Configured RTCPeerConnection for partnerId=${partnerId}`);
+      const pc = createOrGetPeerConnection(partnerId, callId, chatId);
 
-      pc.onsignalingstatechange = () => {
-        console.log(`[WebRTC Peer ${partnerId}] Signaling state changed: ${pc.signalingState}`);
-      };
-      pc.oniceconnectionstatechange = () => {
-        console.log(`[WebRTC Peer ${partnerId}] ICE connection state changed: ${pc.iceConnectionState}`);
-      };
-      pc.onconnectionstatechange = () => {
-        console.log(`[WebRTC Peer ${partnerId}] Connection state changed: ${pc.connectionState}`);
-      };
-      pc.onicegatheringstatechange = () => {
-        console.log(`[WebRTC Peer ${partnerId}] ICE gathering state changed: ${pc.iceGatheringState}`);
-      };
-
-      // Get local media & Add local tracks
-      const isVideoCall = activeCallRef.current?.type === 2 || activeCallRef.current?.Type === 2 || dto.type === 2;
-      let stream = localStreamRef.current || localStream;
-      if (!stream) {
-        stream = await startLocalStream(isVideoCall);
-      }
-      if (stream) {
-        const senders = pc.getSenders();
-        stream.getTracks().forEach(track => {
-          if (!senders.some(s => s.track === track)) {
-            pc.addTrack(track, stream!);
-          }
-        });
-        console.log(`[WebRTC Receiver] Added local track(s) for partnerId=${partnerId}.`);
-      }
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          console.log(`[WebRTC Receiver] Generated ICE candidate for partnerId=${partnerId}:`, event.candidate.candidate);
-          const candidateDto = {
-            callId: Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id),
-            CallId: Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id),
-            chatId: parseInt(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId),
-            ChatId: parseInt(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId),
-            personId: currentUid,
-            PersonId: currentUid,
-            candidate: event.candidate.candidate,
-            Candidate: event.candidate.candidate,
-            sdpMid: event.candidate.sdpMid,
-            SdpMid: event.candidate.sdpMid,
-            sdpMLineIndex: event.candidate.sdpMLineIndex,
-            SdpMLineIndex: event.candidate.sdpMLineIndex
-          };
-          homeSecurityHubConnection.invoke("IceCandidate", candidateDto, token)
-            .catch(err => console.warn("[WebRTC Receiver] Failed to send IceCandidate via SignalR:", err));
+      // Polite-peer glare resolution
+      const offerCollision = makingOfferRef.current[partnerId] || pc.signalingState !== 'stable';
+      const isPolite = currentUid > partnerId;
+      if (offerCollision) {
+        if (!isPolite) {
+          console.log(`[WebRTC Receiver] Ignoring colliding offer from partnerId=${partnerId} (impolite peer).`);
+          return;
         }
-      };
+        console.log(`[WebRTC Receiver] Rolling back local offer to accept colliding offer from partnerId=${partnerId} (polite peer).`);
+        await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit).catch(() => {});
+      }
 
-      pc.ontrack = (event) => {
-        console.log(`[WebRTC Receiver] Remote track received from partnerId=${partnerId}:`, event.track.kind, event.streams[0]);
-        if (event.streams && event.streams[0]) {
-          setRemoteStreams(prev => ({
-            ...prev,
-            [partnerId]: event.streams[0]
-          }));
-        }
-      };
-
-      // Set received SDP as remote description
       const rawSdp = dto.sdp || dto.Sdp;
-      let offerDescription: RTCSessionDescriptionInit;
-      if (typeof rawSdp === 'string') {
-        try {
-          const parsed = JSON.parse(rawSdp);
-          offerDescription = typeof parsed === 'object' && parsed.type ? parsed : { type: 'offer', sdp: rawSdp };
-        } catch (e) {
-          offerDescription = { type: 'offer', sdp: rawSdp };
-        }
-      } else {
-        offerDescription = rawSdp;
-      }
+      const offerDescription = parseSdpPayload(rawSdp, 'offer');
+      console.log(`[WebRTC] Remote SDP received (Offer, partnerId=${partnerId}):`, offerDescription.sdp);
 
       await pc.setRemoteDescription(new RTCSessionDescription(offerDescription));
-      console.log(`[WebRTC Receiver] Remote description set for offer from partnerId=${partnerId}.`);
 
       // Flush queued ICE candidates
       await processQueuedIceCandidates(partnerId, pc);
 
+      // Obtain local media stream & add local tracks
+      const isVideoCall = activeCallRef.current?.type === 2 || activeCallRef.current?.Type === 2 || dto.type === 2;
+      let stream = localStreamRef.current;
+      if (!stream) {
+        stream = await startLocalStream(isVideoCall);
+      }
+      if (stream) {
+        attachLocalTracksToPeer(pc, stream);
+      }
+
       // Create an answer & set local description
       const answer = await pc.createAnswer();
+      console.log(`[WebRTC] WebRTC answer created (partnerId=${partnerId})`);
       await pc.setLocalDescription(answer);
-      console.log(`[WebRTC Receiver] Local description set (Answer SDP).`);
+      console.log(`[WebRTC] Local SDP (Answer, partnerId=${partnerId}):`, answer.sdp);
 
       const answerDto = {
-        callId: Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id),
-        CallId: Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id),
-        chatId: parseInt(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId),
-        ChatId: parseInt(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId),
+        callId,
+        CallId: callId,
+        chatId,
+        ChatId: chatId,
         personId: currentUid,
         PersonId: currentUid,
-        sdp: JSON.stringify(answer),
-        Sdp: JSON.stringify(answer)
+        sdp: answer.sdp || '',
+        Sdp: answer.sdp || ''
       };
 
       await homeSecurityHubConnection.invoke("Answer", answerDto, token);
@@ -1695,7 +1946,7 @@ export default function Chats({
   };
 
   const handleAnswer = async (dto: any) => {
-    console.log("[WebRTC Caller] Received SDP Answer DTO:", dto);
+    console.log("[WebRTC Caller] Received SDP Answer DTO:", { callId: dto?.callId ?? dto?.CallId, chatId: dto?.chatId ?? dto?.ChatId, personId: dto?.personId ?? dto?.PersonId });
     if (!dto) return;
 
     const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
@@ -1705,25 +1956,22 @@ export default function Chats({
       return;
     }
 
+    const activeCallId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+    const dtoCallId = Number(dto.callId || dto.CallId || 0);
+    if (activeCallId && dtoCallId && activeCallId !== dtoCallId) {
+      console.log(`[WebRTC Caller] Ignored SDP Answer for different callId=${dtoCallId} (active=${activeCallId})`);
+      return;
+    }
+
     try {
       const partnerId = dtoPersonId || Number(dto.callerPersonId || dto.CallerPersonId || activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0);
-      const pc = peerConnectionsRef.current[partnerId] || Object.values(peerConnectionsRef.current)[0];
+      const pc = peerConnectionsRef.current[partnerId];
       if (pc) {
         const rawSdp = dto.sdp || dto.Sdp;
-        let answerDescription: RTCSessionDescriptionInit;
-        if (typeof rawSdp === 'string') {
-          try {
-            const parsed = JSON.parse(rawSdp);
-            answerDescription = typeof parsed === 'object' && parsed.type ? parsed : { type: 'answer', sdp: rawSdp };
-          } catch (e) {
-            answerDescription = { type: 'answer', sdp: rawSdp };
-          }
-        } else {
-          answerDescription = rawSdp;
-        }
+        const answerDescription = parseSdpPayload(rawSdp, 'answer');
+        console.log(`[WebRTC] Remote SDP received (Answer, partnerId=${partnerId}):`, answerDescription.sdp);
 
         await pc.setRemoteDescription(new RTCSessionDescription(answerDescription));
-        console.log(`[WebRTC Caller] Remote description set for Answer from partnerId=${partnerId}.`);
 
         // Flush queued ICE candidates
         await processQueuedIceCandidates(partnerId, pc);
@@ -1736,13 +1984,17 @@ export default function Chats({
   };
 
   const handleIceCandidate = async (dto: any) => {
-    console.log("[WebRTC] Received ICE Candidate DTO:", dto);
     if (!dto) return;
 
     const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
     const currentUid = Number(currentUserIdRef.current);
     if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
-      console.log("[WebRTC] Ignored ICE Candidate originating from self.");
+      return;
+    }
+
+    const activeCallId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+    const dtoCallId = Number(dto.callId || dto.CallId || 0);
+    if (activeCallId && dtoCallId && activeCallId !== dtoCallId) {
       return;
     }
 
@@ -1764,13 +2016,15 @@ export default function Chats({
         }
       }
 
+      console.log(`[WebRTC] ICE candidate received (partnerId=${partnerId}):`, candStr);
+
       const candidateInit: RTCIceCandidateInit = {
         candidate: candStr,
         sdpMid: sdpMid,
         sdpMLineIndex: sdpMLineIndex !== null && sdpMLineIndex !== undefined ? Number(sdpMLineIndex) : undefined
       };
 
-      const pc = peerConnectionsRef.current[partnerId] || Object.values(peerConnectionsRef.current)[0];
+      const pc = peerConnectionsRef.current[partnerId];
 
       if (pc && pc.remoteDescription && pc.remoteDescription.type) {
         await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
@@ -1787,26 +2041,33 @@ export default function Chats({
     }
   };
 
-  const proceedWithStartCall = async (type: number) => {
-    if (!activeChat) return;
+  const proceedWithStartCall = async (type: number, overrideChat?: ChatRoom | null) => {
+    const targetChat = overrideChat || activeChat;
+    if (!targetChat) return;
     try {
       triggerHaptic('call');
-      const response = await startCall(parseInt(activeChat.id), type);
+      const isVideoCall = type === 2;
+      setIsMuted(false);
+      setIsScreenSharing(false);
+      setIsCameraEnabled(isVideoCall);
+
+      const response = await startCall(parseInt(targetChat.id), type);
       const callData = response?.data ?? response?.Data ?? response;
       if (callData) {
         setActiveCall(callData);
         setCallState('ringing_outgoing');
-        startLocalStream(type === 2);
+        startLocalStream(isVideoCall);
       }
     } catch (err) {
       console.error("Failed to start call", err);
-      alert("Could not start call. Please try again.");
+      triggerToast("Could not start call. Please try again.");
     }
   };
 
-  const handleTriggerStartCall = async (type: number) => {
-    if (!activeChat) return;
-    proceedWithStartCall(type);
+  const handleTriggerStartCall = async (type: number, overrideChat?: ChatRoom | null) => {
+    const targetChat = overrideChat || activeChat;
+    if (!targetChat) return;
+    proceedWithStartCall(type, targetChat);
   };
 
   const proceedWithAcceptCall = async () => {
@@ -1815,6 +2076,7 @@ export default function Chats({
       triggerHaptic('medium');
       const token = localStorage.getItem('auth_token') || '';
       const callId = activeCall.id || activeCall.Id;
+      const isVideoCall = activeCall.type === 2 || activeCall.Type === 2;
       
       await acceptCall(Number(callId))
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
@@ -1833,6 +2095,10 @@ export default function Chats({
         }
       }
 
+      setIsMuted(false);
+      setIsScreenSharing(false);
+      setIsCameraEnabled(isVideoCall);
+
       const connectedCall = {
         ...activeCall,
         status: 2,
@@ -1850,11 +2116,10 @@ export default function Chats({
         setCallDuration(prev => prev + 1);
       }, 1000);
 
-      await startLocalStream(activeCall.type === 2 || activeCall.Type === 2);
+      await startLocalStream(isVideoCall);
 
       updateCallInLogs(connectedCall);
 
-      // Invoke SignalR ToggleCallItems, Offer, and IceCandidate as requested
       const toggleDto = {
         callId: Number(callId),
         CallId: Number(callId),
@@ -1862,20 +2127,36 @@ export default function Chats({
         ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
         personId: Number(currentUserIdRef.current),
         PersonId: Number(currentUserIdRef.current),
-        isMuted: isMuted,
-        IsMuted: isMuted,
-        isCameraEnabled: isCameraEnabled,
-        IsCameraEnabled: isCameraEnabled,
-        isSharing: isScreenSharing,
-        IsSharing: isScreenSharing
+        isMuted: isMutedRef.current,
+        IsMuted: isMutedRef.current,
+        isCameraEnabled: isCameraEnabledRef.current,
+        IsCameraEnabled: isCameraEnabledRef.current,
+        isSharing: isScreenSharingRef.current,
+        IsSharing: isScreenSharingRef.current
       };
       if (String(homeSecurityHubConnection.state) === 'Connected') {
         await homeSecurityHubConnection.invoke("ToggleCallItems", toggleDto, token).catch(e => console.warn("ToggleCallItems error on accept:", e));
       }
 
-      setTimeout(() => {
-        initiateWebRTCOffer();
-      }, 300);
+      // Process any SDP offers that arrived while the incoming call was ringing
+      const queuedOffers = Object.values(pendingOffersRef.current);
+      if (queuedOffers.length > 0) {
+        pendingOffersRef.current = {};
+        for (const pendingOffer of queuedOffers) {
+          await handleOffer(pendingOffer);
+        }
+      }
+
+      // In group calls, initiate offers deterministically to already-connected peers with higher personId
+      const currentUid = Number(currentUserIdRef.current);
+      const participants = connectedCall.participants || connectedCall.Participants || [];
+      for (const p of participants) {
+        const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+        const pStatus = p.status !== undefined ? p.status : p.Status;
+        if (pId && pId !== currentUid && (pStatus === 1 || pStatus === 'Connected') && currentUid < pId && !peerConnectionsRef.current[pId]) {
+          await initiateWebRTCOffer(pId);
+        }
+      }
     } catch (err) {
       console.error("Failed to accept call", err);
     }
@@ -1938,7 +2219,7 @@ export default function Chats({
   const handleToggleMic = async () => {
     if (!activeCall) return;
     try {
-      const nextMuted = !isMuted;
+      const nextMuted = !isMutedRef.current;
       setIsMuted(nextMuted);
       
       const stream = localStreamRef.current || localStream;
@@ -1954,14 +2235,14 @@ export default function Chats({
         chatId: parseInt(activeCall.chatId || activeCall.ChatId),
         personId: Number(currentUserIdRef.current),
         isMuted: nextMuted,
-        isCameraEnabled: isCameraEnabled,
-        isSharing: isScreenSharing,
+        isCameraEnabled: isCameraEnabledRef.current,
+        isSharing: isScreenSharingRef.current,
         CallId: Number(activeCall.id || activeCall.Id), 
         ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
         PersonId: Number(currentUserIdRef.current),
         IsMuted: nextMuted,
-        IsCameraEnabled: isCameraEnabled,
-        IsSharing: isScreenSharing
+        IsCameraEnabled: isCameraEnabledRef.current,
+        IsSharing: isScreenSharingRef.current
       }, token).catch(() => console.warn("Failed to invoke ToggleCallItems"));
     } catch (err) {
       console.warn("Failed to toggle microphone", err);
@@ -1971,14 +2252,37 @@ export default function Chats({
   const handleToggleCamera = async () => {
     if (!activeCall) return;
     try {
-      const nextCam = !isCameraEnabled;
+      const nextCam = !isCameraEnabledRef.current;
       setIsCameraEnabled(nextCam);
       
       let streamToUse = localStreamRef.current || localStream;
+      let addedNewTrack = false;
       if (nextCam && (!streamToUse || streamToUse.getVideoTracks().length === 0)) {
-        const newStream = await startLocalStream(true);
-        if (newStream) {
-          streamToUse = newStream;
+        if (streamToUse) {
+          try {
+            const vidStream = await navigator.mediaDevices.getUserMedia({
+              video: { width: 640, height: 480, facingMode: 'user' }
+            });
+            const newVidTrack = vidStream.getVideoTracks()[0];
+            if (newVidTrack) {
+              streamToUse.addTrack(newVidTrack);
+              const updatedStream = new MediaStream(streamToUse.getTracks());
+              localStreamRef.current = updatedStream;
+              setLocalStream(updatedStream);
+              streamToUse = updatedStream;
+              addedNewTrack = true;
+            }
+          } catch (camErr) {
+            console.warn("Failed to enable camera track:", camErr);
+            setIsCameraEnabled(false);
+            return;
+          }
+        } else {
+          const newStream = await startLocalStream(true);
+          if (newStream) {
+            streamToUse = newStream;
+            addedNewTrack = true;
+          }
         }
       } else if (streamToUse) {
         streamToUse.getVideoTracks().forEach(track => {
@@ -1986,22 +2290,24 @@ export default function Chats({
         });
       }
       
-      if (streamToUse && !isScreenSharing) {
+      if (streamToUse && !isScreenSharingRef.current) {
         const videoTrack = streamToUse.getVideoTracks()[0];
         if (videoTrack) {
-          Object.values(peerConnectionsRef.current).forEach((pc: RTCPeerConnection) => {
+          for (const [pIdStr, pc] of (Object.entries(peerConnectionsRef.current) as [string, RTCPeerConnection][])) {
+            const pId = Number(pIdStr);
             const senders = pc.getSenders();
-            const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+            const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => !s.track && pc.getTransceivers().some(t => t.sender === s && t.receiver.track?.kind === 'video'));
             if (videoSender) {
-              videoSender.replaceTrack(videoTrack).catch(err => console.warn("replaceTrack failed", err));
-            } else {
+              await videoSender.replaceTrack(videoTrack).catch(err => console.warn("replaceTrack failed", err));
+            } else if (addedNewTrack || !senders.some(s => s.track === videoTrack)) {
               try {
-                pc.addTrack(videoTrack, streamToUse!);
+                pc.addTrack(videoTrack, streamToUse);
+                await sendOfferToPartner(pId, pc);
               } catch (e) {
-                console.warn("addTrack failed", e);
+                console.warn("addTrack/renegotiate failed", e);
               }
             }
-          });
+          }
         }
       }
       
@@ -2010,15 +2316,15 @@ export default function Chats({
         callId: Number(activeCall.id || activeCall.Id), 
         chatId: parseInt(activeCall.chatId || activeCall.ChatId),
         personId: Number(currentUserIdRef.current),
-        isMuted: isMuted,
+        isMuted: isMutedRef.current,
         isCameraEnabled: nextCam,
-        isSharing: isScreenSharing,
+        isSharing: isScreenSharingRef.current,
         CallId: Number(activeCall.id || activeCall.Id), 
         ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
         PersonId: Number(currentUserIdRef.current),
-        IsMuted: isMuted,
+        IsMuted: isMutedRef.current,
         IsCameraEnabled: nextCam,
-        IsSharing: isScreenSharing
+        IsSharing: isScreenSharingRef.current
       }, token).catch(() => console.warn("Failed to invoke ToggleCallItems"));
     } catch (err) {
       console.warn("Failed to toggle camera", err);
@@ -2042,7 +2348,7 @@ export default function Chats({
       }
     }
 
-    if (restoreTrack && restoreTrack.readyState !== 'ended' && isCameraEnabled) {
+    if (restoreTrack && restoreTrack.readyState !== 'ended' && isCameraEnabledRef.current) {
       Object.values(peerConnectionsRef.current).forEach((pc: RTCPeerConnection) => {
         const senders = pc.getSenders();
         const videoSender = senders.find(s => s.track && s.track.kind === 'video');
@@ -2067,14 +2373,14 @@ export default function Chats({
         callId: Number(activeCallRef.current.id || activeCallRef.current.Id),
         chatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
         personId: Number(currentUserIdRef.current),
-        isMuted: isMuted,
-        isCameraEnabled: isCameraEnabled,
+        isMuted: isMutedRef.current,
+        isCameraEnabled: isCameraEnabledRef.current,
         isSharing: false,
         CallId: Number(activeCallRef.current.id || activeCallRef.current.Id),
         ChatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
         PersonId: Number(currentUserIdRef.current),
-        IsMuted: isMuted,
-        IsCameraEnabled: isCameraEnabled,
+        IsMuted: isMutedRef.current,
+        IsCameraEnabled: isCameraEnabledRef.current,
         IsSharing: false
       }, token).catch(() => console.warn("Failed to invoke ToggleCallItems on screen share stop"));
     }
@@ -2083,7 +2389,7 @@ export default function Chats({
   const handleToggleScreenShare = async () => {
     if (!activeCall) return;
     try {
-      if (isScreenSharing) {
+      if (isScreenSharingRef.current) {
         await stopScreenShareAndRestore();
         return;
       }
@@ -2105,40 +2411,42 @@ export default function Chats({
           originalVideoTrackRef.current = currentLocalStream.getVideoTracks()[0];
         }
 
-        Object.values(peerConnectionsRef.current).forEach((pc: RTCPeerConnection) => {
+        setIsScreenSharing(true);
+        triggerToast("Screen Sharing Active");
+
+        for (const [pIdStr, pc] of (Object.entries(peerConnectionsRef.current) as [string, RTCPeerConnection][])) {
+          const pId = Number(pIdStr);
           const senders = pc.getSenders();
-          const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+          const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => !s.track && pc.getTransceivers().some(t => t.sender === s && t.receiver.track?.kind === 'video'));
           if (videoSender) {
-            videoSender.replaceTrack(screenTrack).catch(err => console.warn("replaceTrack screen failed", err));
+            await videoSender.replaceTrack(screenTrack).catch(err => console.warn("replaceTrack screen failed", err));
           } else {
             try {
-              pc.addTrack(screenTrack, screenStream!);
+              pc.addTrack(screenTrack, screenStream);
+              await sendOfferToPartner(pId, pc);
             } catch (e) {
-              console.warn("addTrack screen failed", e);
+              console.warn("addTrack/renegotiate screen failed", e);
             }
           }
-        });
+        }
 
         screenTrack.onended = async () => {
           await stopScreenShareAndRestore();
         };
-
-        setIsScreenSharing(true);
-        triggerToast("Screen Sharing Active");
 
         const token = localStorage.getItem('auth_token') || '';
         await homeSecurityHubConnection.invoke("ToggleCallItems", { 
           callId: Number(activeCall.id || activeCall.Id), 
           chatId: parseInt(activeCall.chatId || activeCall.ChatId),
           personId: Number(currentUserIdRef.current),
-          isMuted: isMuted,
-          isCameraEnabled: isCameraEnabled,
+          isMuted: isMutedRef.current,
+          isCameraEnabled: isCameraEnabledRef.current,
           isSharing: true,
           CallId: Number(activeCall.id || activeCall.Id), 
           ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
           PersonId: Number(currentUserIdRef.current),
-          IsMuted: isMuted,
-          IsCameraEnabled: isCameraEnabled,
+          IsMuted: isMutedRef.current,
+          IsCameraEnabled: isCameraEnabledRef.current,
           IsSharing: true
         }, token).catch(() => console.warn("Failed to invoke ToggleCallItems"));
       }
@@ -3246,11 +3554,17 @@ export default function Chats({
             setCallDuration(prev => prev + 1);
           }, 1000);
           
-          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === Number(currentUserIdRef.current);
+          const currentUid = Number(currentUserIdRef.current);
+          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+          const joinedPersonId = Number(callDto.personId || callDto.PersonId || 0);
           if (isCaller) {
             setTimeout(() => {
-              initiateWebRTCOffer();
-            }, 500);
+              initiateWebRTCOffer(joinedPersonId && joinedPersonId !== currentUid ? joinedPersonId : undefined);
+            }, 300);
+          } else if (joinedPersonId && joinedPersonId !== currentUid && currentUid < joinedPersonId && !peerConnectionsRef.current[joinedPersonId]) {
+            setTimeout(() => {
+              initiateWebRTCOffer(joinedPersonId);
+            }, 300);
           }
           updateCallInLogs(callDto);
         }
@@ -3260,6 +3574,16 @@ export default function Chats({
         if (callDto) {
           setActiveCall(callDto);
           updateCallInLogs(callDto);
+          const currentUid = Number(currentUserIdRef.current);
+          const joinedPersonId = Number(callDto.personId || callDto.PersonId || callDto.joinedPersonId || callDto.JoinedPersonId || 0);
+          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+          if (joinedPersonId && joinedPersonId !== currentUid && !peerConnectionsRef.current[joinedPersonId]) {
+            if (isCaller || currentUid < joinedPersonId) {
+              setTimeout(() => {
+                initiateWebRTCOffer(joinedPersonId);
+              }, 300);
+            }
+          }
         }
       } else if (eventName === "CallParticipantLeft" || eventName === "ParticipantLeft") {
         console.log(`[SignalR Event: UpdateChat] Participant Left received (${eventName}):`, payload);
@@ -3350,11 +3674,17 @@ export default function Chats({
         setCallDuration(prev => prev + 1);
       }, 1000);
       
-      const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === Number(currentUserIdRef.current);
+      const currentUid = Number(currentUserIdRef.current);
+      const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+      const joinedPersonId = Number(callDto.personId || callDto.PersonId || callDto.joinedPersonId || callDto.JoinedPersonId || 0);
       if (isCaller) {
         setTimeout(() => {
-          initiateWebRTCOffer();
-        }, 500);
+          initiateWebRTCOffer(joinedPersonId && joinedPersonId !== currentUid ? joinedPersonId : undefined);
+        }, 300);
+      } else if (joinedPersonId && joinedPersonId !== currentUid && currentUid < joinedPersonId && !peerConnectionsRef.current[joinedPersonId]) {
+        setTimeout(() => {
+          initiateWebRTCOffer(joinedPersonId);
+        }, 300);
       }
       updateCallInLogs(callDto);
     };
@@ -3370,17 +3700,8 @@ export default function Chats({
       const savedCall = activeCallRef.current;
 
       // Clean up individual peer connection and remote stream for the left participant
-      if (leftPersonId && peerConnectionsRef.current[Number(leftPersonId)]) {
-        try {
-          peerConnectionsRef.current[Number(leftPersonId)].close();
-        } catch (e) {}
-        delete peerConnectionsRef.current[Number(leftPersonId)];
-        delete iceCandidateQueueRef.current[Number(leftPersonId)];
-        setRemoteStreams(prev => {
-          const copy = { ...prev };
-          delete copy[Number(leftPersonId)];
-          return copy;
-        });
+      if (leftPersonId) {
+        closeSinglePeerConnection(Number(leftPersonId));
       }
 
       // If current user is the one who left, or if call ended globally
@@ -5621,9 +5942,9 @@ export default function Chats({
                                   const foundChat = localChatList.find(c => String(c.id) === String(log.chatId || log.ChatId));
                                   if (foundChat) {
                                     setActiveChat(foundChat);
-                                    handleTriggerStartCall(isVideo ? 2 : 1);
+                                    handleTriggerStartCall(isVideo ? 2 : 1, foundChat);
                                   } else {
-                                    alert("Open the chat to call this user.");
+                                    triggerToast("Open the chat to call this user.");
                                   }
                                 }}
                                 className="p-2 bg-zinc-50 hover:bg-emerald-50 text-zinc-500 hover:text-emerald-600 rounded-full transition-all border border-zinc-200"
@@ -7788,8 +8109,8 @@ export default function Chats({
               {callState === 'connected' && (
                 <div className="w-full h-full flex flex-col items-center justify-between relative">
                   
-                  {/* Video Streams Container */}
-                  {(activeCall.type === 2 || activeCall.Type === 2) ? (
+                  {/* Video Streams Container (also shown if screen sharing or remote video track is active in an audio call) */}
+                  {(activeCall.type === 2 || activeCall.Type === 2 || isScreenSharing || Object.values(remoteStreams).some((s: MediaStream) => s && s.getVideoTracks().some(t => t.readyState === 'live')) || (activeCall.participants || []).some((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId) && (p.isSharing || p.IsSharing))) ? (
                     <div className="w-full h-full absolute inset-0 z-0 bg-black flex items-center justify-center overflow-hidden rounded-3xl">
                       {/* Direct Video Call Header - Fully transparent, caller image, bolder name, timer right below */}
                       {!activeCall.isGroup && !activeCall.IsGroup && (() => {
@@ -7975,7 +8296,9 @@ export default function Chats({
                           const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl;
                           const rStream = remoteStreams[Number(partnerId)];
                           const isParticipantCameraEnabled = partner ? (partner.isCameraEnabled !== undefined ? partner.isCameraEnabled : (partner.IsCameraEnabled !== undefined ? partner.IsCameraEnabled : true)) : true;
-                          const showVideo = rStream && isParticipantCameraEnabled;
+                          const isParticipantSharing = partner ? (partner.isSharing !== undefined ? partner.isSharing : (partner.IsSharing !== undefined ? partner.IsSharing : false)) : false;
+                          const hasRemoteVideoTrack = !!(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
+                          const showVideo = rStream && (isParticipantSharing || (isParticipantCameraEnabled && hasRemoteVideoTrack));
                           const pStatus = partner ? (partner.status !== undefined ? partner.status : partner.Status) : 1;
                           
                           return showVideo ? (

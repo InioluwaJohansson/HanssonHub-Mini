@@ -6,17 +6,14 @@ import {
   Play, 
   Radio, 
   ChevronRight, 
-  ShieldCheck, 
-  ShieldAlert, 
-  Activity, 
-  Sun, 
-  Lock, 
+  Gauge,
   Layers
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useData } from '../context/DataContext';
 import { ViewType } from '../components/BottomNav';
 import { triggerHaptic } from '../utils/haptics';
+import { isUtilityVisibleForRole, UtilityType, UtilityComponent } from '../utils/utilityHelpers';
 
 interface FacilitiesProps {
   key?: React.Key;
@@ -24,12 +21,23 @@ interface FacilitiesProps {
 }
 
 export default function Facilities({ onNavigate }: FacilitiesProps) {
-  const { doors, cameras, actions, externals } = useData();
+  const { doors, cameras, actions, externals, utilities } = useData();
 
   const allDoorsLocked = doors.length > 0 && doors.every(d => d.isLocked);
   const activeActionsCount = actions.filter(a => a.actionActive ?? a.ActionActive ?? a.isActive ?? a.IsActive ?? false).length;
   const triggeredExternalsCount = externals.filter(e => e.isTriggered ?? e.IsTriggered).length;
   const activeExternalsCount = externals.filter(e => e.isActive ?? e.IsActive).length;
+
+  const visibleUtilities = utilities.filter(u => !u.isDeleted && isUtilityVisibleForRole(u.utilityType));
+  const activeUtilitiesCount = visibleUtilities.filter(u => u.isActive).length;
+  const emergencyAlertsCount = visibleUtilities.filter(
+    u =>
+      u.utilityType === UtilityType.Emergency &&
+      (u.isActive ||
+        u.utilityComponent === UtilityComponent.EmergencyMild ||
+        u.utilityComponent === UtilityComponent.EmergencySevere ||
+        u.utilityComponent === UtilityComponent.EmergencyCritical)
+  ).length;
 
   const handleCardClick = (view: ViewType) => {
     triggerHaptic('medium');
@@ -97,6 +105,26 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
         { label: 'Total Externals', value: externals.length > 0 ? externals.length : '5 Devices' },
         { label: 'Alert State', value: triggeredExternalsCount > 0 ? `${triggeredExternalsCount} Triggered` : 'All Clear' }
       ]
+    },
+    {
+      id: 'utilities',
+      title: 'Utilities & Telemetry',
+      badge: emergencyAlertsCount > 0
+        ? `${emergencyAlertsCount} Emergency!`
+        : `${activeUtilitiesCount}/${visibleUtilities.length} Active`,
+      badgeColor: emergencyAlertsCount > 0
+        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border-rose-200 dark:border-rose-800 animate-pulse'
+        : 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+      icon: Gauge,
+      iconColor: emergencyAlertsCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-sky-600 dark:text-sky-400',
+      iconBg: emergencyAlertsCount > 0
+        ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800'
+        : 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800',
+      description: 'Emergency utilities monitoring, severity controls, and linked response actions.',
+      stats: [
+        { label: 'Emergency Utilities', value: visibleUtilities.length },
+        { label: 'Alert Status', value: emergencyAlertsCount > 0 ? `${emergencyAlertsCount} Active` : 'Normal' }
+      ]
     }
   ];
 
@@ -108,7 +136,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
           <Building2 size={30} className="text-purple-600" /> Facilities
         </h3>
         <p className="text-xs text-zinc-500 font-medium tracking-wide">
-          Manage hardware subsystems, surveillance, entryways, and external perimeters
+          Manage hardware subsystems, surveillance, entryways, utilities, and external perimeters
         </p>
       </div>
 
@@ -121,7 +149,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
           <div>
             <p className="text-sm font-black text-zinc-900 dark:text-white">Facility Infrastructure</p>
             <p className="text-xs text-zinc-500 font-medium mt-0.5">
-              4 Subsystems Integrated & Operational
+              5 Subsystems Integrated & Operational
             </p>
           </div>
         </div>

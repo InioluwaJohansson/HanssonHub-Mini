@@ -6,7 +6,7 @@ export interface AppNotification {
   title: string;
   message: string;
   photoUrl?: string;
-  type?: 'message' | 'door' | 'action' | 'external' | 'security' | 'info';
+  type?: 'message' | 'door' | 'action' | 'external' | 'utility' | 'security' | 'info';
   status?: 'locked' | 'unlocked' | 'open' | 'closed' | 'triggered' | 'active' | 'inactive' | 'success' | 'warn';
   badge?: string;
   chatId?: string;

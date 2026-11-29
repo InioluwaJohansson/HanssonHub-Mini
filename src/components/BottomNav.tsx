@@ -2,7 +2,7 @@ import { LayoutDashboard, Building2, MessageCircle, FileText } from 'lucide-reac
 import { getUserDetails } from '../utils/api';
 import { triggerHaptic } from '../utils/haptics';
 
-export type ViewType = 'dashboard' | 'facilities' | 'cameras' | 'doors' | 'actions' | 'externals' | 'chats' | 'logs' | 'settings';
+export type ViewType = 'dashboard' | 'facilities' | 'cameras' | 'doors' | 'actions' | 'externals' | 'utilities' | 'chats' | 'logs' | 'settings';
 
 type NavItemProps = {
   icon: any;
@@ -40,7 +40,8 @@ export function BottomNav({ currentView, setView }: { currentView: ViewType, set
     currentView === 'cameras' || 
     currentView === 'doors' || 
     currentView === 'actions' || 
-    currentView === 'externals';
+    currentView === 'externals' ||
+    currentView === 'utilities';
 
   return (
     <nav className="h-[72px] border-t border-black bg-white flex items-center justify-around px-2 pb-safe z-40 relative shrink-0 shadow-[0_-4px_20px_rgba(0,0,0,0.02)]">

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Search, Activity, Trash2, Edit, Plus, CheckCircle, AlertCircle, Sparkles, HelpCircle, LoaderCircle, ChevronLeft, Filter, ArrowUpDown, ChevronDown } from 'lucide-react';
+import { Play, Search, Activity, Trash2, Edit, Plus, CheckCircle, AlertCircle, Sparkles, HelpCircle, LoaderCircle, ChevronLeft, Filter, ArrowUpDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { StyledSelect } from '../components/StyledSelect';
 import { getAllActions, activateDeactivateAction } from '../utils/api';
 import { homeSecurityHubConnection } from '../utils/signalr';
 import { triggerHaptic } from '../utils/haptics';
@@ -323,50 +324,37 @@ export default function Actions({ onBack }: ActionsProps) {
           />
         </div>
 
-        {/* Dropdown Filters (No segmented tab display) */}
-        <div className="flex items-center gap-2">
-          {/* Status Filter Dropdown */}
-          <div className="relative flex-1">
-            <div className="flex items-center gap-1.5 px-3 py-2 bg-zinc-100/90 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-200 transition-colors">
-              <Filter size={14} className="text-zinc-400 shrink-0" />
-              <select
-                aria-label="Filter Actions by Status"
-                value={filterStatus}
-                onChange={(e) => {
-                  triggerHaptic('selection');
-                  setFilterStatus(e.target.value as any);
-                }}
-                className="w-full bg-transparent text-xs font-bold text-zinc-800 dark:text-zinc-100 focus:outline-none cursor-pointer appearance-none pr-4"
-              >
-                <option value="all" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">All Actions ({totalCount})</option>
-                <option value="active" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">Active Only ({activeCount})</option>
-                <option value="inactive" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">Disabled Only ({totalCount - activeCount})</option>
-              </select>
-              <ChevronDown size={14} className="text-zinc-400 pointer-events-none absolute right-2.5" />
-            </div>
-          </div>
+        {/* Styled Dropdown Filters */}
+        <div className="grid grid-cols-2 gap-2">
+          <StyledSelect
+            ariaLabel="Filter Actions by Status"
+            value={filterStatus}
+            onChange={(val) => setFilterStatus(val)}
+            icon={Filter}
+            accentColor="indigo"
+            menuTitle="Filter by Status"
+            options={[
+              { value: 'all', label: 'All Actions', count: totalCount, dotColor: 'bg-indigo-500' },
+              { value: 'active', label: 'Active Only', count: activeCount, dotColor: 'bg-emerald-500' },
+              { value: 'inactive', label: 'Disabled Only', count: totalCount - activeCount, dotColor: 'bg-zinc-400' },
+            ]}
+          />
 
-          {/* Sort Order Dropdown */}
-          <div className="relative flex-1">
-            <div className="flex items-center gap-1.5 px-3 py-2 bg-zinc-100/90 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-200 transition-colors">
-              <ArrowUpDown size={14} className="text-zinc-400 shrink-0" />
-              <select
-                aria-label="Sort Actions Order"
-                value={sortBy}
-                onChange={(e) => {
-                  triggerHaptic('selection');
-                  setSortBy(e.target.value as any);
-                }}
-                className="w-full bg-transparent text-xs font-bold text-zinc-800 dark:text-zinc-100 focus:outline-none cursor-pointer appearance-none pr-4"
-              >
-                <option value="default" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">Default Sort</option>
-                <option value="name_asc" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">Name (A – Z)</option>
-                <option value="name_desc" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">Name (Z – A)</option>
-                <option value="status" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">Active First</option>
-              </select>
-              <ChevronDown size={14} className="text-zinc-400 pointer-events-none absolute right-2.5" />
-            </div>
-          </div>
+          <StyledSelect
+            ariaLabel="Sort Actions Order"
+            value={sortBy}
+            onChange={(val) => setSortBy(val)}
+            icon={ArrowUpDown}
+            accentColor="indigo"
+            align="right"
+            menuTitle="Sort Actions"
+            options={[
+              { value: 'default', label: 'Default Sort' },
+              { value: 'name_asc', label: 'Name (A – Z)' },
+              { value: 'name_desc', label: 'Name (Z – A)' },
+              { value: 'status', label: 'Active First' },
+            ]}
+          />
         </div>
       </div>
 
