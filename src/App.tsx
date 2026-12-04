@@ -817,7 +817,7 @@ export default function App() {
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
               className="flex flex-col h-full bg-white relative w-full overflow-hidden"
             >
-              <Header onLogout={handleLogout} setView={changeViewWithTransition} />
+              <Header setView={changeViewWithTransition} />
               
               {/* Snapchat-style Horizontal Bar Loading Indicator just below app header */}
               {isPulling && (

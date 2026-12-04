@@ -750,6 +750,34 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           </div>
 
           <div className="flex flex-col gap-3 pt-1">
+            {/* Standard Logout (current device) */}
+            <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400">
+                  <LogOut size={18} />
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout</p>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out from this device</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  if (onLogout) {
+                    onLogout();
+                  } else {
+                    window.dispatchEvent(new Event('app_logout'));
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <LogOut size={13} />
+                <span>Logout</span>
+              </button>
+            </div>
+
             {/* Logout from all devices */}
             <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
               <div className="flex items-center gap-3">
