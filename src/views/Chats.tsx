@@ -4,19 +4,26 @@ import {
   Play, Pause, Square, Users, MessageSquarePlus, CheckCheck, UserPlus, 
   CirclePlus, LoaderCircle, Trash2, Edit2, Info, Plus, UserMinus,
   Reply, Forward, Copy, Check, Lock, Calendar, AlertCircle, Repeat,
-  FileText, Download, Image, ChevronDown, Clock,
+  FileText, Download, Image, ChevronDown, Clock, Maximize2,
   Phone, Video, PhoneOff, MicOff, VideoOff, Camera, ArrowDownLeft, ArrowUpRight, Volume2, VolumeX, PhoneCall, Monitor
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  createDirectChat, createGroupChat, getChatById, getMyChats, 
+  api, createDirectChat, createGroupChat, getChatById, getMyChats, 
   removeParticipant, addParticipants, sendMessage, editMessage, 
   getChatMessages, deleteMessage, getUnreadCount, getUserDetails,
   getStoredAppNamesList, updateGroupChat, deleteChat,
-  sendTypingStatus, joinChatRoom, getBaseUrl, getImageUrl,
+  sendTypingStatus, joinChatRoom, getAttachmentFilePointer,
   startCall, endCall, getCallLogs, acceptCall, rejectCall,
   getServerTime, parseServerDate, extractServerMessageData
 } from '../utils/api';
+import { AuthImage, AuthVideo, useAuthFile } from '../components/AuthMedia';
+import {
+  fetchAuthenticatedFile,
+  downloadAuthenticatedFile,
+  setActiveMediaScope,
+  FilePriority
+} from '../utils/fileLoader';
 import { MessageType } from '../types/chat';
 import { saveData, getData, getAllData, STORES, clearStore } from '../utils/db';
 import { homeSecurityHubConnection, startHomeSecurityHub } from '../utils/signalr';
@@ -60,80 +67,125 @@ const getCroppedImg = (imageSrc: string, pixelCrop: any): Promise<File> => {
   });
 };
 
-function VoicePlayer({ mediaUrl, duration }: { mediaUrl?: string; duration?: number }) {
+function VoicePlayer({ mediaUrl, duration, scope }: { mediaUrl?: string; duration?: number; scope?: string }) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playRequested, setPlayRequested] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalDuration, setTotalDuration] = useState(duration || 5);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const intervalRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (mediaUrl && !mediaUrl.includes('GkXfo69Chu1')) {
-      const audio = new Audio(mediaUrl);
-      audioRef.current = audio;
-
-      const handleLoadedMetadata = () => {
-        if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
-          setTotalDuration(Math.round(audio.duration));
-        }
-      };
-
-      const handleEnded = () => {
-        setIsPlaying(false);
-        setCurrentTime(0);
-        if (intervalRef.current) clearInterval(intervalRef.current);
-      };
-
-      const handlePause = () => {
-        setIsPlaying(false);
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-          intervalRef.current = null;
-        }
-      };
-
-      audio.addEventListener('loadedmetadata', handleLoadedMetadata);
-      audio.addEventListener('ended', handleEnded);
-      audio.addEventListener('pause', handlePause);
-
-      return () => {
-        audio.pause();
-        audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
-        audio.removeEventListener('ended', handleEnded);
-        audio.removeEventListener('pause', handlePause);
-        if (intervalRef.current) clearInterval(intervalRef.current);
-      };
+  const isMockPlaceholder = !mediaUrl || mediaUrl.includes('GkXfo69Chu1');
+  const { url: resolvedUrl, loading: isMediaLoading, error: mediaError, retry } = useAuthFile(
+    isMockPlaceholder ? undefined : mediaUrl,
+    {
+      priority: playRequested ? FilePriority.CRITICAL : FilePriority.CHAT_AUDIO_VIDEO,
+      scope,
+      enabled: !isMockPlaceholder,
     }
-  }, [mediaUrl]);
+  );
 
-  const handlePlayPause = () => {
-    triggerHaptic('light');
-    if (isPlaying) {
-      if (audioRef.current) {
-        audioRef.current.pause();
+  useEffect(() => {
+    if (!resolvedUrl) {
+      audioRef.current = null;
+      return;
+    }
+
+    const audio = new Audio(resolvedUrl);
+    audio.preload = 'auto';
+    audioRef.current = audio;
+
+    const handleLoadedMetadata = () => {
+      if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
+        setTotalDuration(Math.round(audio.duration));
       }
+    };
+
+    const handleTimeUpdate = () => {
+      setCurrentTime(audio.currentTime);
+    };
+
+    const handleEnded = () => {
+      setIsPlaying(false);
+      setPlayRequested(false);
+      setCurrentTime(0);
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
+
+    const handlePause = () => {
       setIsPlaying(false);
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
       }
+    };
+
+    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('ended', handleEnded);
+    audio.addEventListener('pause', handlePause);
+
+    if (playRequested) {
+      pauseAllAudio();
+      setCurrentlyPlaying(audio);
+      audio.play().then(() => {
+        setIsPlaying(true);
+        setPlayRequested(false);
+      }).catch((e) => {
+        console.warn('Async voice playback failed:', e);
+        setIsPlaying(false);
+        setPlayRequested(false);
+      });
+    }
+
+    return () => {
+      audio.pause();
+      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('ended', handleEnded);
+      audio.removeEventListener('pause', handlePause);
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
+  }, [resolvedUrl]);
+
+  const handlePlayPause = () => {
+    triggerHaptic('light');
+    if (mediaError) {
+      retry();
+      setPlayRequested(true);
+      return;
+    }
+
+    if (isPlaying) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      setIsPlaying(false);
+      setPlayRequested(false);
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    } else if (!isMockPlaceholder && !audioRef.current) {
+      setPlayRequested(true);
     } else {
       pauseAllAudio();
       setCurrentlyPlaying(audioRef.current);
-      setIsPlaying(true);
       if (audioRef.current) {
-        audioRef.current.play().catch(e => {
-          console.warn("Real audio play failed, falling back to simulated playback", e);
+        audioRef.current.play().then(() => {
+          setIsPlaying(true);
+        }).catch(e => {
+          console.warn("Voice playback failed:", e);
+          setIsPlaying(false);
         });
-      }
-
-      if (intervalRef.current) clearInterval(intervalRef.current);
-      
-      const startTime = Date.now() - (currentTime * 1000);
-      intervalRef.current = window.setInterval(() => {
-        if (audioRef.current) {
-          setCurrentTime(audioRef.current.currentTime);
-        } else {
+      } else {
+        setIsPlaying(true);
+        if (intervalRef.current) clearInterval(intervalRef.current);
+        const startTime = Date.now() - (currentTime * 1000);
+        intervalRef.current = window.setInterval(() => {
           const elapsed = (Date.now() - startTime) / 1000;
           if (elapsed >= totalDuration) {
             setIsPlaying(false);
@@ -142,8 +194,8 @@ function VoicePlayer({ mediaUrl, duration }: { mediaUrl?: string; duration?: num
           } else {
             setCurrentTime(elapsed);
           }
-        }
-      }, 100);
+        }, 100);
+      }
     }
   };
 
@@ -154,8 +206,15 @@ function VoicePlayer({ mediaUrl, duration }: { mediaUrl?: string; duration?: num
       <button 
         onClick={handlePlayPause}
         className="w-8 h-8 rounded-full bg-indigo-600 hover:bg-indigo-700 active:scale-95 flex items-center justify-center text-white shrink-0 transition-all shadow-sm cursor-pointer"
+        title={isMediaLoading ? 'Loading voice note...' : isPlaying ? 'Pause' : 'Play'}
       >
-        {isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} className="ml-0.5" fill="currentColor" />}
+        {(isMediaLoading && !resolvedUrl) || playRequested ? (
+          <LoaderCircle size={14} className="animate-spin" />
+        ) : isPlaying ? (
+          <Pause size={14} fill="currentColor" />
+        ) : (
+          <Play size={14} className="ml-0.5" fill="currentColor" />
+        )}
       </button>
       <div className="flex-1 flex flex-col justify-center">
         <div className="w-full h-1.5 bg-zinc-200 rounded-full overflow-hidden relative">
@@ -295,20 +354,31 @@ const getPartitionLabel = (dateInput?: string | Date | number): string => {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
-function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: { mediaUrl?: string; fileName?: string; fileSize?: number; isMe?: boolean }) {
+function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false, scope }: { mediaUrl?: string; fileName?: string; fileSize?: number; isMe?: boolean; scope?: string }) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [userRequestedPlay, setUserRequestedPlay] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto download voice notes so they are ready on play
+  const { url: resolvedUrl, loading: isMediaLoading, progress: downloadProgress, error: mediaError, retry } = useAuthFile(mediaUrl, {
+    priority: userRequestedPlay ? FilePriority.CRITICAL : FilePriority.CHAT_AUDIO_VIDEO,
+    scope,
+    fileName,
+  });
+
+  // Load authenticated blob URL asynchronously into Audio element
   useEffect(() => {
-    if (!mediaUrl) return;
-    const audio = new Audio(mediaUrl);
+    if (!resolvedUrl) {
+      audioRef.current = null;
+      return;
+    }
+
+    const audio = new Audio(resolvedUrl);
     audio.preload = "auto";
-    audio.load(); // Fetch immediately
+    audio.load();
     audioRef.current = audio;
 
     const handleLoadedMetadata = () => {
@@ -323,6 +393,7 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
 
     const handleEnded = () => {
       setIsPlaying(false);
+      setUserRequestedPlay(false);
       setCurrentTime(0);
     };
 
@@ -335,8 +406,21 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('pause', handlePause);
 
-    if (audio.readyState >= 1) {
+    if (audio.readyState >= 1 && !isNaN(audio.duration) && isFinite(audio.duration)) {
       setDuration(audio.duration);
+    }
+
+    if (userRequestedPlay) {
+      pauseAllAudio();
+      setCurrentlyPlaying(audio);
+      audio.playbackRate = playbackRate;
+      audio.play().then(() => {
+        setIsPlaying(true);
+        setUserRequestedPlay(false);
+      }).catch(err => {
+        console.error("Async audio play failed:", err);
+        setUserRequestedPlay(false);
+      });
     }
 
     return () => {
@@ -346,13 +430,22 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('pause', handlePause);
     };
-  }, [mediaUrl]);
+  }, [resolvedUrl]);
 
   const togglePlay = () => {
-    if (!audioRef.current) return;
+    if (mediaError) {
+      setUserRequestedPlay(true);
+      retry();
+      return;
+    }
+    if (!audioRef.current) {
+      setUserRequestedPlay((prev) => !prev);
+      return;
+    }
     if (isPlaying) {
       audioRef.current.pause();
       setIsPlaying(false);
+      setUserRequestedPlay(false);
     } else {
       pauseAllAudio();
       setCurrentlyPlaying(audioRef.current);
@@ -389,11 +482,9 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // Coherent WhatsApp style waveform blocks/frequency bars
-  // Coherent WhatsApp style waveform blocks/frequency bars
   const bars = useMemo(() => {
     const seed = mediaUrl || fileName || "voice_note_seed";
-    const count = 28; // Standard WhatsApp number of blocks to prevent shrinking to 0px
+    const count = 28;
     const result: number[] = [];
     let h = 0;
     for (let i = 0; i < seed.length; i++) {
@@ -401,8 +492,7 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
       h |= 0;
     }
     for (let i = 0; i < count; i++) {
-      // Deterministic pseudo-random heights coherent with this voice note
-      const pseudoRandom = Math.abs(Math.sin(h + i * 17)) * 75 + 25; // 25% to 100%
+      const pseudoRandom = Math.abs(Math.sin(h + i * 17)) * 75 + 25;
       result.push(Math.round(pseudoRandom));
     }
     return result;
@@ -415,9 +505,11 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
       <button
         onClick={togglePlay}
         className="w-9 h-9 rounded-full bg-[#00a884] hover:bg-[#008f70] active:scale-95 flex items-center justify-center text-white shrink-0 transition-all shadow-md cursor-pointer"
-        title={isPlaying ? "Pause" : "Play"}
+        title={mediaError ? "Retry audio load" : isMediaLoading && !resolvedUrl ? `Loading ${downloadProgress}%` : isPlaying ? "Pause" : "Play"}
       >
-        {isPlaying ? (
+        {(isMediaLoading && !resolvedUrl) || userRequestedPlay ? (
+          <LoaderCircle size={14} className="animate-spin" />
+        ) : isPlaying ? (
           <Pause size={14} fill="currentColor" />
         ) : (
           <Play size={14} className="ml-0.5" fill="currentColor" />
@@ -450,7 +542,9 @@ function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false }: {
           })}
         </div>
         <div className="flex justify-between items-center text-[10px] font-bold font-mono text-zinc-650 dark:text-zinc-300">
-          <span>{formatTime(currentTime)}</span>
+          <span>
+            {mediaError ? 'Retry' : isMediaLoading && !resolvedUrl ? `${downloadProgress || 0}%` : formatTime(currentTime)}
+          </span>
           <span>{formatTime(duration)}</span>
         </div>
       </div>
@@ -715,7 +809,7 @@ export default function Chats({
   const [activeChat, setActiveChat] = useState<ChatRoom | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [messageText, setMessageText] = useState('');
-  const [replyTo, setReplyTo] = useState<{ id: string, text: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id: string, text: string, senderName?: string } | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [overlayMessage, setOverlayMessage] = useState<any>(null);
   const [previewItems, setPreviewItems] = useState<any[]>([]);
@@ -723,12 +817,12 @@ export default function Chats({
 
   const handleOpenMediaPreview = (items: any[], activeIdx: number) => {
     const formatted = items.map(item => {
-      const path = item.filePath || item.FilePath;
-      const url = getImageUrl(path);
+      const pointer = getAttachmentFilePointer(item);
       return {
         type: (item.isImg || item.type === MessageType.Image || (item.contentType && item.contentType.toLowerCase().includes('image'))) ? 'image' : 'video',
-        mediaUrl: url,
-        fileName: item.fileName || item.FileName || ''
+        mediaUrl: pointer,
+        fileName: item.fileName || item.FileName || '',
+        contentType: item.contentType || item.ContentType || ''
       };
     });
     setPreviewItems(formatted);
@@ -2776,6 +2870,7 @@ export default function Chats({
 
   const renderMsgAttachments = (msg: any) => {
     if (!msg.attachments || msg.attachments.length === 0) return null;
+    const chatScope = activeChat?.id ? `chat:${activeChat.id}` : undefined;
 
     // Split attachments into media and non-media
     const mediaItems: any[] = [];
@@ -2786,17 +2881,25 @@ export default function Chats({
       const cType = (att.contentType || att.ContentType || '').toLowerCase();
       const typeVal = att.type !== undefined ? att.type : att.Type;
 
-      const isImg = cType.includes('image') || 
+      const isAud = cType.includes('audio') ||
+                    typeVal === MessageType.Audio ||
+                    typeVal === 'Audio' ||
+                    typeVal === 2 ||
+                    (!cType.includes('video') && typeVal !== MessageType.Video && Boolean(name.toLowerCase().match(/\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/)));
+
+      const isImg = !isAud && (
+                    cType.includes('image') || 
                     typeVal === MessageType.Image || 
                     typeVal === 'Image' || 
                     typeVal === 1 ||
-                    name.toLowerCase().match(/\.(jpg|jpeg|png|gif|webp|svg|bmp)$/);
+                    Boolean(name.toLowerCase().match(/\.(jpg|jpeg|png|gif|webp|svg|bmp)$/)));
                     
-      const isVid = cType.includes('video') || 
+      const isVid = !isAud && !isImg && (
+                    cType.includes('video') || 
                     typeVal === MessageType.Video || 
                     typeVal === 'Video' || 
                     typeVal === 3 || 
-                    name.toLowerCase().match(/\.(mp4|webm|ogg|mov|avi|mkv)$/);
+                    Boolean(name.toLowerCase().match(/\.(mp4|m4v|webm|mov|avi|mkv)$/)));
 
       if (isImg || isVid) {
         mediaItems.push({ ...att, isImg, isVid });
@@ -2811,32 +2914,48 @@ export default function Chats({
     if (mediaItems.length > 0) {
       if (mediaItems.length === 1) {
         const att = mediaItems[0];
-        const path = att.filePath || att.FilePath;
-        const url = getImageUrl(path);
+        const pointer = getAttachmentFilePointer(att);
         const name = att.fileName || att.FileName || 'Attachment';
+        const cType = att.contentType || att.ContentType || '';
         
-        if (att.isImg && url) {
+        if (att.isImg && pointer) {
           renderedElements.push(
             <div key="media-0" className="relative overflow-hidden rounded-lg border border-black/10 shadow-sm max-w-full">
-              <img 
-                src={url} 
+              <AuthImage 
+                src={pointer}
+                fileName={name}
+                priority={FilePriority.CHAT_IMAGE}
+                scope={chatScope}
                 alt={name} 
-                className="rounded-lg max-h-56 object-cover w-full cursor-pointer hover:opacity-95 transition-opacity" 
-                referrerPolicy="no-referrer"
+                className="rounded-lg max-h-56 object-cover w-full cursor-pointer hover:opacity-95 transition-opacity min-h-[90px]" 
                 onClick={() => handleOpenMediaPreview(mediaItems, 0)}
               />
             </div>
           );
-        } else if (att.isVid && url) {
+        } else if (att.isVid && pointer) {
           renderedElements.push(
-            <div key="media-0" className="relative overflow-hidden rounded-lg border border-black/10 bg-black/5 p-1 max-w-full">
-              <video 
-                src={url} 
-                controls 
-                className="rounded-lg max-h-56 w-full object-contain cursor-pointer" 
-                preload="metadata"
-                onClick={() => handleOpenMediaPreview(mediaItems, 0)}
+            <div key="media-0" className="relative overflow-hidden rounded-lg border border-black/10 bg-black/5 max-w-full group/vid">
+              <AuthVideo
+                src={pointer}
+                fileName={name}
+                contentType={cType}
+                priority={FilePriority.CHAT_AUDIO_VIDEO}
+                scope={chatScope}
+                controls
+                preload="auto"
+                className="rounded-lg max-h-56 w-full object-contain"
               />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleOpenMediaPreview(mediaItems, 0);
+                }}
+                className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/55 hover:bg-black/80 text-white opacity-80 sm:opacity-0 sm:group-hover/vid:opacity-100 transition-opacity cursor-pointer shadow-sm"
+                title="Open fullscreen"
+              >
+                <Maximize2 size={13} />
+              </button>
             </div>
           );
         }
@@ -2845,9 +2964,9 @@ export default function Chats({
         renderedElements.push(
           <div key="media-gallery" className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden w-full h-36 border border-black/10 shadow-sm bg-black/5">
             {mediaItems.map((att, idx) => {
-              const path = att.filePath || att.FilePath;
-              const url = getImageUrl(path);
+              const pointer = getAttachmentFilePointer(att);
               const name = att.fileName || att.FileName || 'Attachment';
+              const cType = att.contentType || att.ContentType || '';
               return (
                 <div 
                   key={idx} 
@@ -2855,14 +2974,9 @@ export default function Chats({
                   onClick={() => handleOpenMediaPreview(mediaItems, idx)}
                 >
                   {att.isImg ? (
-                    <img src={url} alt={name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    <AuthImage src={pointer} fileName={name} priority={FilePriority.CHAT_IMAGE} scope={chatScope} alt={name} className="w-full h-full object-cover" />
                   ) : (
-                    <div className="w-full h-full relative flex items-center justify-center">
-                      <video src={url} className="w-full h-full object-cover" preload="metadata" />
-                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-                        <Play size={24} className="text-white" fill="currentColor" />
-                      </div>
-                    </div>
+                    <AuthVideo src={pointer} fileName={name} contentType={cType} priority={FilePriority.CHAT_AUDIO_VIDEO} scope={chatScope} controls={false} className="w-full h-full object-cover" posterOverlay />
                   )}
                 </div>
               );
@@ -2875,9 +2989,9 @@ export default function Chats({
           <div key="media-gallery" className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden w-full border border-black/10 shadow-sm bg-black/5">
             {/* First 2 items in top row */}
             {mediaItems.slice(0, 2).map((att, idx) => {
-              const path = att.filePath || att.FilePath;
-              const url = getImageUrl(path);
+              const pointer = getAttachmentFilePointer(att);
               const name = att.fileName || att.FileName || 'Attachment';
+              const cType = att.contentType || att.ContentType || '';
               return (
                 <div 
                   key={idx} 
@@ -2885,14 +2999,9 @@ export default function Chats({
                   onClick={() => handleOpenMediaPreview(mediaItems, idx)}
                 >
                   {att.isImg ? (
-                    <img src={url} alt={name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    <AuthImage src={pointer} fileName={name} priority={FilePriority.CHAT_IMAGE} scope={chatScope} alt={name} className="w-full h-full object-cover" />
                   ) : (
-                    <div className="w-full h-full relative flex items-center justify-center">
-                      <video src={url} className="w-full h-full object-cover" preload="metadata" />
-                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-                        <Play size={20} className="text-white" fill="currentColor" />
-                      </div>
-                    </div>
+                    <AuthVideo src={pointer} fileName={name} contentType={cType} priority={FilePriority.CHAT_AUDIO_VIDEO} scope={chatScope} controls={false} className="w-full h-full object-cover" posterOverlay />
                   )}
                 </div>
               );
@@ -2900,9 +3009,9 @@ export default function Chats({
             {/* 3rd item at the bottom takes full width (col-span-2) */}
             {(() => {
               const att = mediaItems[2];
-              const path = att.filePath || att.FilePath;
-              const url = getImageUrl(path);
+              const pointer = getAttachmentFilePointer(att);
               const name = att.fileName || att.FileName || 'Attachment';
+              const cType = att.contentType || att.ContentType || '';
               return (
                 <div 
                   key={2} 
@@ -2910,14 +3019,9 @@ export default function Chats({
                   onClick={() => handleOpenMediaPreview(mediaItems, 2)}
                 >
                   {att.isImg ? (
-                    <img src={url} alt={name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    <AuthImage src={pointer} fileName={name} priority={FilePriority.CHAT_IMAGE} scope={chatScope} alt={name} className="w-full h-full object-cover" />
                   ) : (
-                    <div className="w-full h-full relative flex items-center justify-center">
-                      <video src={url} className="w-full h-full object-cover" preload="metadata" />
-                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-                        <Play size={24} className="text-white" fill="currentColor" />
-                      </div>
-                    </div>
+                    <AuthVideo src={pointer} fileName={name} contentType={cType} priority={FilePriority.CHAT_AUDIO_VIDEO} scope={chatScope} controls={false} className="w-full h-full object-cover" posterOverlay />
                   )}
                 </div>
               );
@@ -2930,9 +3034,9 @@ export default function Chats({
         renderedElements.push(
           <div key="media-gallery" className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden w-full border border-black/10 shadow-sm bg-black/5">
             {mediaItems.slice(0, 4).map((att, idx) => {
-              const path = att.filePath || att.FilePath;
-              const url = getImageUrl(path);
+              const pointer = getAttachmentFilePointer(att);
               const name = att.fileName || att.FileName || 'Attachment';
+              const cType = att.contentType || att.ContentType || '';
               const isLast = idx === 3;
 
               return (
@@ -2942,14 +3046,9 @@ export default function Chats({
                   onClick={() => handleOpenMediaPreview(mediaItems, idx)}
                 >
                   {att.isImg ? (
-                    <img src={url} alt={name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    <AuthImage src={pointer} fileName={name} priority={FilePriority.CHAT_IMAGE} scope={chatScope} alt={name} className="w-full h-full object-cover" />
                   ) : (
-                    <div className="w-full h-full relative flex items-center justify-center">
-                      <video src={url} className="w-full h-full object-cover" preload="metadata" />
-                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-                        <Play size={20} className="text-white" fill="currentColor" />
-                      </div>
-                    </div>
+                    <AuthVideo src={pointer} fileName={name} contentType={cType} priority={FilePriority.CHAT_AUDIO_VIDEO} scope={chatScope} controls={false} className="w-full h-full object-cover" posterOverlay />
                   )}
                   
                   {isLast && hasMore && (
@@ -2967,8 +3066,7 @@ export default function Chats({
 
     // 2. Render Non-Media Items (Audio, PDF, Files, etc.)
     nonMediaItems.forEach((att, idx) => {
-      const path = att.filePath || att.FilePath;
-      const url = getImageUrl(path);
+      const pointer = getAttachmentFilePointer(att);
       const name = att.fileName || att.FileName || 'Attachment';
       const cType = (att.contentType || att.ContentType || '').toLowerCase();
       const typeVal = att.type !== undefined ? att.type : att.Type;
@@ -2982,7 +3080,7 @@ export default function Chats({
       if (isAud) {
         renderedElements.push(
           <div key={`non-media-${idx}`} className="w-full mt-1">
-            <AudioAttachmentPlayer mediaUrl={url} fileName={name} fileSize={att.fileSize || att.FileSize} isMe={msg.isMe} />
+            <AudioAttachmentPlayer mediaUrl={pointer} fileName={name} fileSize={att.fileSize || att.FileSize} isMe={msg.isMe} scope={chatScope} />
           </div>
         );
       } else {
@@ -2998,14 +3096,17 @@ export default function Chats({
               <p className="font-bold truncate text-zinc-800 dark:text-zinc-100">{name}</p>
               <p className="text-[10px] text-zinc-500">{att.fileSize || att.FileSize ? `${((att.fileSize || att.FileSize) / 1024).toFixed(1)} KB` : 'Document'}</p>
             </div>
-            <a 
-              href={url} 
-              download={name} 
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                downloadAuthenticatedFile(pointer, name).catch(() => triggerToast('Download failed'));
+              }}
               className="p-1.5 text-zinc-500 hover:text-[#53bdeb] dark:text-zinc-400 rounded-lg bg-white dark:bg-zinc-800 shadow-sm border border-zinc-200/50 hover:scale-105 transition-all cursor-pointer"
               title="Download File"
             >
               <Download size={12} />
-            </a>
+            </button>
           </div>
         );
       }
@@ -3036,12 +3137,7 @@ export default function Chats({
         triggerHaptic('incoming');
         
         // Silently mark as read when message is received
-        fetch(`https://kv5zhpcr-7190.uks1.devtunnels.ms/Home_Security/Message/MarkAsRead?chatId=${chatIdStr}`, {
-          method: 'GET',
-          headers: {
-            'accept': '*/*'
-          }
-        }).catch(() => {});
+        api.get(`/Message/MarkAsRead?chatId=${encodeURIComponent(chatIdStr)}`).catch(() => {});
 
         setOnlineUsers(prev => {
           if (!prev.has(senderId)) {
@@ -3055,31 +3151,48 @@ export default function Chats({
 
       // 1. If this message is for the currently active chat, append it to visual logs
       if (currentActive && chatIdStr === currentActive.id) {
-        setMessages(prev => {
-          const isMe = (msg.senderPersonId || msg.SenderPersonId) === currentUid;
-          if (isMe) return prev;
-          const msgId = (msg.id || msg.Id || '').toString();
-          if (!msgId || prev.some(m => m.id === msgId)) return prev;
-          
-          const serverDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
-          const mapped = {
-            id: msgId,
-            text: msg.content || msg.Content || '',
-            time: serverDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            sentAt: serverDate.toISOString(),
-            isMe: isMe,
-            senderName: msg.senderName || msg.SenderName || 'Anonymous',
-            type: msg.type === MessageType.Image ? 'image' : msg.type === MessageType.Audio ? 'audio' : 'text',
-            mediaUrl: msg.attachments && msg.attachments.length > 0 ? (msg.attachments[0].fileUrl || msg.attachments[0].filePath || msg.attachments[0].FilePath) : undefined,
-            attachments: msg.attachments || [],
-            replyToMessageId: msg.replyToMessageId || msg.ReplyToMessageId || msg.replyTo?.id || msg.ReplyTo?.Id,
-            replyTo: msg.replyTo || msg.ReplyTo
-          };
-          const next = [...prev, mapped];
-          saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
-          return next;
-        });
-        setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
+        const msgId = (msg.id || msg.Id || '').toString();
+        const isMe = (msg.senderPersonId || msg.SenderPersonId) === currentUid;
+        const msgTypeRaw = msg.type !== undefined ? msg.type : msg.Type;
+        const rawReplyId =
+          msg.replyMessageId ??
+          msg.ReplyMessageId ??
+          msg.replyToMessageId ??
+          msg.ReplyToMessageId ??
+          msg.replyTo?.id ??
+          msg.ReplyTo?.Id;
+        const validReplyId = rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0 ? Number(rawReplyId) : undefined;
+        const serverDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
+        const mapped = {
+          id: msgId,
+          text: msg.content || msg.Content || '',
+          time: serverDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          sentAt: serverDate.toISOString(),
+          isMe: isMe,
+          senderName: msg.senderName || msg.SenderName || 'Anonymous',
+          type:
+            msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
+            msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
+            msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
+            msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
+            'text',
+          mediaUrl: msg.attachments && msg.attachments.length > 0 ? getAttachmentFilePointer(msg.attachments[0]) : undefined,
+          attachments: msg.attachments || [],
+          replyMessageId: validReplyId,
+          replyToMessageId: validReplyId,
+          replyTo: msg.replyTo || msg.ReplyTo
+        };
+
+        if (!isMe && msgId) {
+          prefetchChatMedia([mapped], currentActive.id);
+          setMessages(prev => {
+            if (prev.some(m => m.id === msgId)) return prev;
+            const next = [...prev, mapped];
+            saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
+            return next;
+          });
+          setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
+        }
       }
 
       // 2. Clear typing status for this sender now that they successfully sent a message
@@ -4225,8 +4338,79 @@ export default function Chats({
     };
   }, [isRecording, recordingState]);
 
+  const getAttachmentCategory = (att: any): 'audio' | 'video' | 'image' | 'file' => {
+    const name = (att?.fileName || att?.FileName || '').toLowerCase();
+    const cType = (att?.contentType || att?.ContentType || '').toLowerCase();
+    const typeVal = att?.type !== undefined ? att?.type : att?.Type;
+    if (cType.includes('audio') || typeVal === MessageType.Audio || typeVal === 'Audio' || typeVal === 2 || (!cType.includes('video') && typeVal !== MessageType.Video && /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/.test(name))) {
+      return 'audio';
+    }
+    if (cType.includes('video') || typeVal === MessageType.Video || typeVal === 'Video' || typeVal === 3 || /\.(mp4|m4v|webm|mov|avi|mkv)$/.test(name)) {
+      return 'video';
+    }
+    if (cType.includes('image') || typeVal === MessageType.Image || typeVal === 'Image' || typeVal === 1 || /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/.test(name)) {
+      return 'image';
+    }
+    return 'file';
+  };
+
+  const prefetchChatMedia = (msgs: any[], chatId: string) => {
+    if (!Array.isArray(msgs) || msgs.length === 0) return;
+    const scope = `chat:${chatId}`;
+
+    // Pass 1 (Highest priority): Audio & Video files within the opened chat (newest first)
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      const atts = m.attachments || m.Attachments || [];
+      atts.forEach((att: any) => {
+        const pointer = getAttachmentFilePointer(att);
+        if (!pointer) return;
+        const category = getAttachmentCategory(att);
+        if (category === 'audio' || category === 'video') {
+          fetchAuthenticatedFile(pointer, {
+            priority: FilePriority.CHAT_AUDIO_VIDEO,
+            scope,
+            fileName: att.fileName || att.FileName,
+            contentType: att.contentType || att.ContentType,
+          }).catch(() => {});
+        }
+      });
+      if (atts.length === 0 && m.mediaUrl && (m.type === 'audio' || m.type === 'video')) {
+        fetchAuthenticatedFile(m.mediaUrl, {
+          priority: FilePriority.CHAT_AUDIO_VIDEO,
+          scope,
+        }).catch(() => {});
+      }
+    }
+
+    // Pass 2: Images within the opened chat (newest first)
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      const atts = m.attachments || m.Attachments || [];
+      atts.forEach((att: any) => {
+        const pointer = getAttachmentFilePointer(att);
+        if (!pointer) return;
+        if (getAttachmentCategory(att) === 'image') {
+          fetchAuthenticatedFile(pointer, {
+            priority: FilePriority.CHAT_IMAGE,
+            scope,
+            fileName: att.fileName || att.FileName,
+            contentType: att.contentType || att.ContentType,
+          }).catch(() => {});
+        }
+      });
+      if (atts.length === 0 && m.mediaUrl && m.type === 'image') {
+        fetchAuthenticatedFile(m.mediaUrl, {
+          priority: FilePriority.CHAT_IMAGE,
+          scope,
+        }).catch(() => {});
+      }
+    }
+  };
+
   // Handle active chat messages hook
   const loadActiveChatMessages = async (roomId: string) => {
+    setActiveMediaScope(`chat:${roomId}`);
     let hasCache = false;
     
     // Attempt to load from cache first
@@ -4234,6 +4418,7 @@ export default function Chats({
       const cached = await getData(STORES.MESSAGES, roomId);
       if (cached && (cached as any).list && (cached as any).list.length > 0) {
         setMessages((cached as any).list);
+        prefetchChatMedia((cached as any).list, roomId);
         hasCache = true;
         setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 50);
       }
@@ -4253,6 +4438,19 @@ export default function Chats({
         if (Array.isArray(r)) {
           const mappedMessages = r.map((msg: any) => {
             const parsedDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
+            const msgTypeRaw = msg.type !== undefined ? msg.type : msg.Type;
+            const rawReplyId =
+              msg.replyMessageId ??
+              msg.ReplyMessageId ??
+              msg.replyToMessageId ??
+              msg.ReplyToMessageId ??
+              msg.replyTo?.id ??
+              msg.ReplyTo?.Id;
+            const validReplyId =
+              rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0
+                ? Number(rawReplyId)
+                : undefined;
+
             return {
               id: msg.id.toString(),
               text: msg.content || '',
@@ -4260,14 +4458,21 @@ export default function Chats({
               sentAt: parsedDate.toISOString(),
               isMe: msg.senderPersonId === currentUserId,
               senderName: msg.senderName || 'Anonymous',
-              type: msg.type === MessageType.Image ? 'image' : msg.type === MessageType.Audio ? 'audio' : 'text',
-              mediaUrl: msg.attachments && msg.attachments.length > 0 ? (msg.attachments[0].fileUrl || msg.attachments[0].filePath) : undefined,
+              type:
+                msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
+                msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
+                msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
+                msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
+                'text',
+              mediaUrl: msg.attachments && msg.attachments.length > 0 ? getAttachmentFilePointer(msg.attachments[0]) : undefined,
               attachments: msg.attachments || [],
-              replyToMessageId: msg.replyToMessageId || msg.ReplyToMessageId || msg.replyTo?.id || msg.ReplyTo?.Id,
+              replyMessageId: validReplyId,
+              replyToMessageId: validReplyId,
               replyTo: msg.replyTo || msg.ReplyTo
             };
           });
           setMessages(mappedMessages);
+          prefetchChatMedia(mappedMessages, roomId);
           
           // Save to IndexedDB cache
           await saveData(STORES.MESSAGES, { chatId: roomId, list: mappedMessages });
@@ -4286,6 +4491,7 @@ export default function Chats({
   };
 
   useEffect(() => {
+    setActiveMediaScope(activeChat?.id ? `chat:${activeChat.id}` : null);
     if (activeChat?.id) {
       loadActiveChatMessages(activeChat.id);
     }
@@ -4314,6 +4520,8 @@ export default function Chats({
     triggerHaptic('send');
     const txt = messageText;
     const currentReplyTo = replyTo;
+    const parsedReplyId = currentReplyTo ? parseInt(currentReplyTo.id, 10) : undefined;
+    const validReplyId = parsedReplyId && !isNaN(parsedReplyId) && parsedReplyId > 0 ? parsedReplyId : undefined;
     
     // Optimistic update
     const tempId = Date.now().toString();
@@ -4327,7 +4535,9 @@ export default function Chats({
       senderName: 'You',
       type: 'text',
       attachments: [],
-      replyToMessageId: currentReplyTo ? parseInt(currentReplyTo.id) : 0,
+      replyMessageId: validReplyId,
+      replyToMessageId: validReplyId,
+      replyTo: currentReplyTo ? { id: currentReplyTo.id, text: currentReplyTo.text } : undefined,
       pending: true
     };
     
@@ -4342,7 +4552,7 @@ export default function Chats({
         content: txt,
         type: MessageType.Text,
         attachments: [],
-        replyToMessageId: currentReplyTo ? parseInt(currentReplyTo.id) : 0
+        replyToMessageId: validReplyId
       };
       
       const res = await sendMessage(payload);
@@ -4351,6 +4561,7 @@ export default function Chats({
       if (extracted) {
         triggerHaptic('success');
         playNotificationSound('messageSent');
+        const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
         
         // Replace localMessage with server response
         setMessages(prev => {
@@ -4360,7 +4571,8 @@ export default function Chats({
             text: extracted.content || txt,
             time: extracted.time,
             sentAt: extracted.sentAt,
-            replyToMessageId: extracted.replyToMessageId || (currentReplyTo ? parseInt(currentReplyTo.id) : 0),
+            replyMessageId: resolvedReplyId,
+            replyToMessageId: resolvedReplyId,
             replyTo: extracted.replyTo || currentReplyTo,
             pending: false
           } : m);
@@ -4474,7 +4686,13 @@ export default function Chats({
       } else {
         // General Attachment Input
         if (filesList.length > 1) {
-          // If multiple files are selected, send each file selected as a message immediately
+          // If multiple files are selected, capture active reply reference once and clear bar
+          const currentReplyTo = replyTo;
+          const parsedReplyId = currentReplyTo ? parseInt(currentReplyTo.id, 10) : undefined;
+          const validReplyId = parsedReplyId && !isNaN(parsedReplyId) && parsedReplyId > 0 ? parsedReplyId : undefined;
+          if (currentReplyTo) {
+            setReplyTo(null);
+          }
           filesList.forEach((file: any) => {
             let determinedType = MessageType.File;
             if (file.type.startsWith('image/')) {
@@ -4501,7 +4719,8 @@ export default function Chats({
                     thumbnailPath: "",
                     type: determinedType
                   }
-                ]
+                ],
+                replyToMessageId: validReplyId
               };
 
               try {
@@ -4511,6 +4730,7 @@ export default function Chats({
                   setMessages(prev => {
                     const msgId = extracted.id;
                     if (!msgId || prev.some(m => m.id === msgId)) return prev;
+                    const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
                     const mapped = {
                       id: msgId,
                       text: extracted.content || file.name,
@@ -4518,10 +4738,19 @@ export default function Chats({
                       sentAt: extracted.sentAt,
                       isMe: true,
                       senderName: extracted.senderName || 'You',
-                      type: extracted.type === MessageType.Image ? 'image' : extracted.type === MessageType.Audio ? 'audio' : 'text',
-                      mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? (extracted.attachments[0].fileUrl || extracted.attachments[0].filePath || extracted.attachments[0].FilePath) : undefined,
-                      attachments: extracted.attachments || []
+                      type:
+                        extracted.type === MessageType.Image ? 'image' :
+                        extracted.type === MessageType.Audio ? 'audio' :
+                        extracted.type === MessageType.Video ? 'video' :
+                        extracted.type === MessageType.File ? 'file' :
+                        'text',
+                      mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : undefined,
+                      attachments: extracted.attachments || [],
+                      replyMessageId: resolvedReplyId,
+                      replyToMessageId: resolvedReplyId,
+                      replyTo: extracted.replyTo || currentReplyTo
                     };
+                    prefetchChatMedia([mapped], activeChat!.id);
                     const next = [...prev, mapped];
                     saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
                     return next;
@@ -4640,13 +4869,15 @@ export default function Chats({
     }
 
     const currentReplyTo = replyTo;
+    const parsedReplyId = currentReplyTo ? parseInt(currentReplyTo.id, 10) : undefined;
+    const validReplyId = parsedReplyId && !isNaN(parsedReplyId) && parsedReplyId > 0 ? parsedReplyId : undefined;
 
     const body = {
       chatId: parseInt(activeChat.id),
       content: attachmentCaption || "",
       type: attachmentsToSend.length === 1 ? attachmentsToSend[0].type : MessageType.File,
       attachments: attachmentsToSend,
-      replyToMessageId: currentReplyTo ? parseInt(currentReplyTo.id) : 0
+      replyToMessageId: validReplyId
     };
 
     const tempId = "attach-temp-" + Date.now().toString();
@@ -4669,7 +4900,9 @@ export default function Chats({
         fileSize: att.fileSize,
         type: att.type
       })),
-      replyToMessageId: currentReplyTo ? parseInt(currentReplyTo.id) : 0,
+      replyMessageId: validReplyId,
+      replyToMessageId: validReplyId,
+      replyTo: currentReplyTo ? { id: currentReplyTo.id, text: currentReplyTo.text } : undefined,
       pending: true
     };
 
@@ -4698,6 +4931,7 @@ export default function Chats({
       const extracted = extractServerMessageData(res);
       if (extracted) {
         triggerHaptic('success');
+        const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
         setMessages(prev => {
           // Replace tempId with server response
           const next = prev.map(m => m.id === tempId ? {
@@ -4706,14 +4940,19 @@ export default function Chats({
             text: extracted.content || m.text,
             time: extracted.time,
             sentAt: extracted.sentAt,
-            replyToMessageId: extracted.replyToMessageId || (currentReplyTo ? parseInt(currentReplyTo.id) : 0),
+            replyMessageId: resolvedReplyId,
+            replyToMessageId: resolvedReplyId,
+            replyTo: extracted.replyTo || currentReplyTo,
             pending: false,
-            mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? (extracted.attachments[0].fileUrl || extracted.attachments[0].filePath || extracted.attachments[0].FilePath) : undefined,
+            mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : undefined,
             attachments: extracted.attachments || []
           } : m);
           saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
           return next;
         });
+        if (extracted.attachments && extracted.attachments.length > 0) {
+          prefetchChatMedia([{ attachments: extracted.attachments }], activeChat!.id);
+        }
 
         if (activeChat) {
           setLocalChatList(prevList => {
@@ -4761,6 +5000,8 @@ export default function Chats({
       
     const tempId = "voice-temp-" + Date.now().toString();
     const currentReplyTo = replyTo;
+    const parsedReplyId = currentReplyTo ? parseInt(currentReplyTo.id, 10) : undefined;
+    const validReplyId = parsedReplyId && !isNaN(parsedReplyId) && parsedReplyId > 0 ? parsedReplyId : undefined;
 
     const voiceNow = getServerTime();
     // Create a local optimistic voice message
@@ -4784,7 +5025,9 @@ export default function Chats({
           type: MessageType.Audio
         }
       ],
-      replyToMessageId: currentReplyTo ? parseInt(currentReplyTo.id) : 0,
+      replyMessageId: validReplyId,
+      replyToMessageId: validReplyId,
+      replyTo: currentReplyTo ? { id: currentReplyTo.id, text: currentReplyTo.text } : undefined,
       pending: true
     };
 
@@ -4808,7 +5051,7 @@ export default function Chats({
             type: MessageType.Audio
           }
         ],
-        replyToMessageId: currentReplyTo ? parseInt(currentReplyTo.id) : 0
+        replyToMessageId: validReplyId
       };
       
       const res = await sendMessage(body);
@@ -4816,20 +5059,26 @@ export default function Chats({
       const extracted = extractServerMessageData(res);
       if (extracted) {
         triggerHaptic('success');
+        const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
         setMessages(prev => {
           const next = prev.map(m => m.id === tempId ? {
             ...m,
             id: extracted.id || tempId,
             time: extracted.time,
             sentAt: extracted.sentAt,
-            replyToMessageId: extracted.replyToMessageId || (currentReplyTo ? parseInt(currentReplyTo.id) : 0),
+            replyMessageId: resolvedReplyId,
+            replyToMessageId: resolvedReplyId,
+            replyTo: extracted.replyTo || currentReplyTo,
             pending: false,
-            mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? (extracted.attachments[0].fileUrl || extracted.attachments[0].filePath || extracted.attachments[0].FilePath) : m.mediaUrl,
+            mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : m.mediaUrl,
             attachments: extracted.attachments || []
           } : m);
           saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
           return next;
         });
+        if (extracted.attachments && extracted.attachments.length > 0) {
+          prefetchChatMedia([{ attachments: extracted.attachments }], activeChat!.id);
+        }
 
         if (activeChat) {
           setLocalChatList(prevList => {
@@ -5141,7 +5390,7 @@ export default function Chats({
   const handleInitiateReply = (msg: any) => {
     setReplyTo({ 
       id: String(msg.id), 
-      text: msg.text || (msg.type === 'image' ? 'Image File' : msg.type === 'audio' ? 'Voice Message' : 'Message') 
+      text: msg.text || (msg.type === 'image' ? 'Image File' : msg.type === 'video' ? 'Video' : msg.type === 'audio' ? 'Voice Message' : 'Message') 
     });
   };
 
@@ -5271,7 +5520,7 @@ export default function Chats({
         swipeTriggeredRef.current = true;
         setReplyTo({ 
           id: msg.id, 
-          text: msg.text || (msg.type === 'image' ? 'Image File' : 'Voice Message') 
+          text: msg.text || (msg.type === 'image' ? 'Image File' : msg.type === 'video' ? 'Video' : msg.type === 'audio' ? 'Voice Message' : 'Attachment') 
         });
         setTimeout(() => {
           messageInputRef.current?.focus();
@@ -5311,12 +5560,15 @@ export default function Chats({
     triggerHaptic('send');
     setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, status: 'sending' } : m));
     setOverlayMessageId(null);
+    const rawMsgReplyId = msg.replyMessageId ?? msg.ReplyMessageId ?? msg.replyToMessageId ?? msg.ReplyToMessageId ?? msg.replyTo?.id;
+    const validReplyId = rawMsgReplyId && Number(rawMsgReplyId) > 0 ? Number(rawMsgReplyId) : undefined;
     try {
       const res = await sendMessage({
           chatId: Number(activeChat.id),
           content: msg.text,
-          type: msg.type === 'image' ? MessageType.Image : (msg.type === 'audio' ? MessageType.Audio : MessageType.Text),
-          attachments: msg.attachments || []
+          type: msg.type === 'image' ? MessageType.Image : msg.type === 'audio' ? MessageType.Audio : msg.type === 'video' ? MessageType.Video : MessageType.Text,
+          attachments: msg.attachments || [],
+          replyToMessageId: validReplyId
       });
       const extracted = extractServerMessageData(res);
       if (extracted) {
@@ -5607,7 +5859,13 @@ export default function Chats({
   const rawOverlayMsg = overlayMessageId ? messages.find(m => String(m.id) === String(overlayMessageId)) : null;
   const overlayMsg = useMemo(() => {
     if (!rawOverlayMsg) return null;
-    const replyId = rawOverlayMsg.replyToMessageId || rawOverlayMsg.ReplyToMessageId || rawOverlayMsg.replyTo?.id || rawOverlayMsg.ReplyTo?.Id;
+    const replyId =
+      rawOverlayMsg.replyMessageId ??
+      rawOverlayMsg.ReplyMessageId ??
+      rawOverlayMsg.replyToMessageId ??
+      rawOverlayMsg.ReplyToMessageId ??
+      rawOverlayMsg.replyTo?.id ??
+      rawOverlayMsg.ReplyTo?.Id;
     if (replyId && replyId !== 0 && replyId !== '0') {
       const refMsg = messages.find(m => String(m.id) === String(replyId));
       if (refMsg) {
@@ -5615,7 +5873,7 @@ export default function Chats({
           ...rawOverlayMsg,
           replyTo: {
             id: String(replyId),
-            text: refMsg.text || (refMsg.type === 'image' ? 'Image File 📷' : refMsg.type === 'audio' ? 'Voice Message 🎵' : 'Attachment 📄')
+            text: refMsg.text || (refMsg.type === 'image' ? 'Image File 📷' : refMsg.type === 'video' ? 'Video 🎥' : refMsg.type === 'audio' ? 'Voice Message 🎤' : 'Attachment 📄')
           }
         };
       } else {
@@ -5858,7 +6116,7 @@ export default function Chats({
                             <div className="flex items-start gap-3 flex-1 min-w-0">
                               <div className="w-10 h-10 rounded-full bg-zinc-100 flex items-center justify-center border border-zinc-200 text-zinc-700 font-extrabold relative overflow-hidden shrink-0 mt-0.5">
                                 {chatImg ? (
-                                  <img src={getImageUrl(chatImg)} alt={displayName} className="w-full h-full object-cover" />
+                                  <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{displayName ? displayName.charAt(0).toUpperCase() : '?'}</span>} />
                                 ) : (
                                   displayName ? displayName.charAt(0).toUpperCase() : '?'
                                 )}
@@ -6024,7 +6282,7 @@ export default function Chats({
                       {(() => {
                         if (chat.isGroup) {
                           return chat.imageUrl ? (
-                            <img src={getImageUrl(chat.imageUrl)} alt={chat.name} className="w-full h-full object-cover" />
+                            <AuthImage src={chat.imageUrl} alt={chat.name} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={20} />} />
                           ) : (
                             <Users size={20} />
                           );
@@ -6038,7 +6296,7 @@ export default function Chats({
                           const partnerImg = chat.imageUrl || chat.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                           const partnerName = personDetails?.name || personDetails?.Name || chat.name;
                           return partnerImg ? (
-                            <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                            <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span className="font-extrabold text-sm">{partnerName.charAt(0).toUpperCase()}</span>} />
                           ) : (
                             <span className="font-extrabold text-sm">{partnerName.charAt(0).toUpperCase()}</span>
                           );
@@ -6147,7 +6405,7 @@ export default function Chats({
                      {(() => {
                        if (activeChat.isGroup) {
                          return activeChat.imageUrl ? (
-                           <img src={getImageUrl(activeChat.imageUrl)} alt={activeChat.name} className="w-full h-full object-cover" />
+                           <AuthImage src={activeChat.imageUrl} alt={activeChat.name} className="w-full h-full object-cover" priority={FilePriority.CHAT_FILE} scope={`chat:${activeChat.id}`} fallback={<Users size={20} />} />
                          ) : (
                            <Users size={20} />
                          );
@@ -6161,7 +6419,7 @@ export default function Chats({
                          const partnerImg = activeChat.imageUrl || activeChat.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                          const partnerName = personDetails?.name || personDetails?.Name || activeChat.name;
                          return partnerImg ? (
-                           <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                           <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.CHAT_FILE} scope={`chat:${activeChat.id}`} fallback={<span className="font-extrabold text-sm">{partnerName.charAt(0).toUpperCase()}</span>} />
                          ) : (
                            <span className="font-extrabold text-sm">{partnerName.charAt(0).toUpperCase()}</span>
                          );
@@ -6305,28 +6563,55 @@ export default function Chats({
               ) : (
                 (() => {
                   // Resolve replyTo references from messages array
+                  const getReplySnippet = (m: any): string => {
+                    if (!m) return 'Referenced Message';
+                    if (m.text && String(m.text).trim()) return String(m.text);
+                    if (m.content && String(m.content).trim()) return String(m.content);
+                    const firstAtt = (m.attachments || m.Attachments || [])[0];
+                    if (m.type === 'image') return '📷 Photo';
+                    if (m.type === 'video') return '🎥 Video';
+                    if (m.type === 'audio') return '🎤 Voice Message';
+                    if (firstAtt?.fileName || firstAtt?.FileName) return `📎 ${firstAtt.fileName || firstAtt.FileName}`;
+                    return '📎 Attachment';
+                  };
+
                   const resolved = messages.map(msg => {
-                    const replyObj = msg.replyTo || msg.ReplyTo;
-                    const replyId = msg.replyToMessageId || msg.ReplyToMessageId || replyObj?.id || replyObj?.Id;
-                    const hasReply = (replyId && replyId !== 0 && replyId !== '0' && replyId !== 'null' && replyId !== 'undefined') || replyObj;
+                    const replyObj =
+                      msg.replyTo ||
+                      msg.ReplyTo ||
+                      msg.replyMessage ||
+                      msg.ReplyMessage ||
+                      msg.replyToMessage ||
+                      msg.ReplyToMessage;
+                    const replyId =
+                      msg.replyMessageId ??
+                      msg.ReplyMessageId ??
+                      msg.replyToMessageId ??
+                      msg.ReplyToMessageId ??
+                      replyObj?.id ??
+                      replyObj?.Id;
+                    const hasReply = (replyId !== undefined && replyId !== null && replyId !== 0 && replyId !== '0' && replyId !== 'null' && replyId !== 'undefined') || Boolean(replyObj);
                     
                     if (hasReply) {
                       const finalReplyId = replyId ? String(replyId) : '0';
-                      // Try to find referenced message in the loaded list
                       const refMsg = messages.find(m => String(m.id) === finalReplyId);
                       
-                      let displayText = 'Referenced Message 📄';
+                      let displayText = 'Referenced Message';
+                      let displaySender: string | undefined = undefined;
                       if (refMsg) {
-                        displayText = refMsg.text || (refMsg.type === 'image' ? 'Image File 📷' : refMsg.type === 'audio' ? 'Voice Message 🎵' : 'Attachment 📄');
+                        displayText = getReplySnippet(refMsg);
+                        displaySender = refMsg.isMe ? 'You' : refMsg.senderName;
                       } else if (replyObj) {
-                        displayText = replyObj.text || replyObj.Text || replyObj.content || replyObj.Content || 'Referenced Message 📄';
+                        displayText = replyObj.text || replyObj.Text || replyObj.content || replyObj.Content || getReplySnippet(replyObj);
+                        displaySender = replyObj.senderName || replyObj.SenderName;
                       }
                       
                       return {
                         ...msg,
                         replyTo: {
                           id: finalReplyId,
-                          text: displayText
+                          text: displayText,
+                          senderName: displaySender
                         }
                       };
                     }
@@ -6381,6 +6666,7 @@ export default function Chats({
                     lastDateStr = msgDateStr;
 
                     const showUnreadBanner = firstUnreadId && String(msg.id) === firstUnreadId;
+                    const chatScope = activeChat?.id ? `chat:${activeChat.id}` : undefined;
 
                     return (
                       <React.Fragment key={msg.id ? `msg-${msg.id}` : `msg-idx-${msgIdx}`}>
@@ -6401,7 +6687,26 @@ export default function Chats({
                           </div>
                         )}
 
-                        <div className={`flex w-full ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
+                        <div className={`group/msgrow flex items-center gap-1.5 w-full ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
+                          {msg.isMe && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                triggerHaptic('light');
+                                setReplyTo({
+                                  id: String(msg.id),
+                                  text: getReplySnippet(msg),
+                                  senderName: 'You',
+                                });
+                                setTimeout(() => messageInputRef.current?.focus(), 60);
+                              }}
+                              className="opacity-0 group-hover/msgrow:opacity-100 focus:opacity-100 p-1.5 rounded-full bg-white/85 dark:bg-zinc-800/85 text-zinc-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400 shadow-sm border border-zinc-200/70 dark:border-zinc-700/70 transition-opacity shrink-0 cursor-pointer"
+                              title="Reply to message"
+                            >
+                              <Reply size={13} />
+                            </button>
+                          )}
                           <div 
                             id={`msg-${msg.id}`}
                             onMouseDown={(e) => handleMessagePressStart(e, msg.id)}
@@ -6412,21 +6717,26 @@ export default function Chats({
                             onTouchEnd={() => handleMessagePressEnd(msg.id)}
                             onTouchMove={(e) => handleMessageMove(e, msg.id)}
                             onTouchCancel={() => handleMessagePressEnd(msg.id)}
-                            onContextMenu={(e) => e.preventDefault()}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setPressedMessageRect(rect);
+                              setOverlayMessageId(msg.id);
+                            }}
                             style={{
                               transform: swipingMessageId === String(msg.id) ? `translateX(${swipeOffset}px)` : 'none',
                               transition: swipingMessageId === String(msg.id) ? 'none' : 'transform 150ms cubic-bezier(0.16, 1, 0.3, 1)',
                               ...(highlightedMessageId === String(msg.id) ? {} : (msg.isMe ? { backgroundColor: chatThemeColor, borderColor: chatThemeColor } : {}))
                             }}
-                            className={`p-2.5 rounded-md shadow-sm max-w-[90%] inline-block relative border cursor-pointer select-none transition-all duration-300 active:scale-[0.99] ${
+                            className={`p-2.5 rounded-md shadow-sm max-w-[88%] inline-block relative border cursor-pointer select-none transition-all duration-300 active:scale-[0.99] ${
                               highlightedMessageId === String(msg.id)
-                                ? 'bg-yellow-105 border-yellow-405 ring-4 ring-yellow-400/50 scale-[1.02] shadow-md animate-pulse'
+                                ? 'bg-amber-100 dark:bg-amber-900/50 border-amber-400 text-zinc-900 dark:text-white ring-4 ring-amber-400/60 scale-[1.02] shadow-md'
                                 : (msg.isMe ? 'text-white' : 'bg-white border-zinc-200 dark:bg-[#1c1c1e] dark:border-zinc-800 dark:text-zinc-200 shadow-sm')
                             } ${msg.isMe ? 'rounded-tr-none' : 'rounded-tl-none'}`}
                           >
                             
                             {!msg.isMe && activeChat.isGroup && (
-                              <p className="text-[10px] font-bold text-indigo-600 mb-1">{msg.senderName}</p>
+                              <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mb-1">{msg.senderName}</p>
                             )}
 
                             {msg.replyTo && (
@@ -6435,10 +6745,19 @@ export default function Chats({
                                   e.stopPropagation();
                                   handleReplyClick(String(msg.replyTo!.id));
                                 }}
-                                className="mb-2 p-2 bg-black/5 hover:bg-black/10 border-l-4 border-emerald-500 rounded text-xs text-zinc-650 dark:text-zinc-300 truncate cursor-pointer transition-colors select-none"
-                                title="Click to view referenced message"
+                                className={`mb-2 p-2 border-l-4 border-emerald-400 rounded text-xs cursor-pointer transition-colors select-none ${
+                                  msg.isMe
+                                    ? 'bg-black/20 hover:bg-black/30 text-white/95'
+                                    : 'bg-black/5 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/10 text-zinc-700 dark:text-zinc-300'
+                                }`}
+                                title="Click to jump to referenced message"
                               >
-                                {msg.replyTo.text}
+                                {msg.replyTo.senderName && (
+                                  <span className={`block text-[10px] font-extrabold mb-0.5 ${msg.isMe ? 'text-emerald-200' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                    {msg.replyTo.senderName}
+                                  </span>
+                                )}
+                                <p className="truncate">{msg.replyTo.text}</p>
                               </div>
                             )}
 
@@ -6464,14 +6783,36 @@ export default function Chats({
                                     {renderMsgAttachments(msg)}
                                     {msg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>}
                                   </div>
+                                ) : msg.type === 'image' && msg.mediaUrl ? (
+                                  <div className="flex flex-col gap-2 max-w-sm">
+                                    <AuthImage
+                                      src={msg.mediaUrl}
+                                      priority={FilePriority.CHAT_IMAGE}
+                                      scope={chatScope}
+                                      alt="Image"
+                                      className="rounded-lg max-h-56 object-cover w-full cursor-pointer"
+                                      onClick={() => handleOpenMediaPreview([{ isImg: true, filePath: msg.mediaUrl }], 0)}
+                                    />
+                                    {msg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>}
+                                  </div>
+                                ) : msg.type === 'video' && msg.mediaUrl ? (
+                                  <div className="flex flex-col gap-2 max-w-sm">
+                                    <AuthVideo
+                                      src={msg.mediaUrl}
+                                      priority={FilePriority.CHAT_AUDIO_VIDEO}
+                                      scope={chatScope}
+                                      controls
+                                      preload="auto"
+                                      className="rounded-lg max-h-56 w-full object-contain"
+                                    />
+                                    {msg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>}
+                                  </div>
+                                ) : msg.type === 'audio' ? (
+                                  <VoicePlayer mediaUrl={msg.mediaUrl} duration={msg.duration} scope={chatScope} />
                                 ) : (
-                                  msg.type === 'text' && (
+                                  msg.text && (
                                     <p className={`text-xs break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>
                                   )
-                                )}
-                                
-                                {msg.type === 'audio' && !msg.attachments?.length && (
-                                  <VoicePlayer mediaUrl={msg.mediaUrl} duration={msg.duration} />
                                 )}
                               </>
                             )}
@@ -6494,6 +6835,25 @@ export default function Chats({
                             {/* Small tail */}
                             <div className={`absolute top-0 w-2.5 h-2.5 ${msg.isMe ? '-right-2.5' : '-left-2.5 bg-white dark:bg-[#1c1c1e]'}`} style={{ clipPath: msg.isMe ? 'polygon(0 0, 100% 0, 0 100%)' : 'polygon(100% 0, 0 0, 100% 100%)', backgroundColor: msg.isMe ? chatThemeColor : undefined }}></div>
                           </div>
+                          {!msg.isMe && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                triggerHaptic('light');
+                                setReplyTo({
+                                  id: String(msg.id),
+                                  text: getReplySnippet(msg),
+                                  senderName: msg.senderName,
+                                });
+                                setTimeout(() => messageInputRef.current?.focus(), 60);
+                              }}
+                              className="opacity-0 group-hover/msgrow:opacity-100 focus:opacity-100 p-1.5 rounded-full bg-white/85 dark:bg-zinc-800/85 text-zinc-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400 shadow-sm border border-zinc-200/70 dark:border-zinc-700/70 transition-opacity shrink-0 cursor-pointer"
+                              title="Reply to message"
+                            >
+                              <Reply size={13} />
+                            </button>
+                          )}
                         </div>
                       </React.Fragment>
                     );
@@ -6667,7 +7027,9 @@ export default function Chats({
               {replyTo && (
                 <div className="bg-zinc-100 dark:bg-[#1a1a1c] px-3 py-1.5 mb-2 rounded-lg border-l-4 border-emerald-500 flex justify-between items-center mr-12 shadow-sm text-xs">
                   <div className="truncate text-zinc-700 dark:text-zinc-300">
-                    <span className="font-bold text-emerald-600 block text-[10px] uppercase">Reply</span> 
+                    <span className="font-bold text-emerald-600 block text-[10px] uppercase">
+                      {replyTo.senderName ? `Replying to ${replyTo.senderName}` : 'Reply'}
+                    </span> 
                     {replyTo.text}
                   </div>
                   <button onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-white p-1">
@@ -6975,7 +7337,7 @@ export default function Chats({
                             {(() => {
                               if (activeChat.isGroup) {
                                 return activeChat.imageUrl ? (
-                                  <img src={getImageUrl(activeChat.imageUrl)} alt={activeChat.name} className="w-full h-full object-cover" />
+                                  <AuthImage src={activeChat.imageUrl} alt={activeChat.name} className="w-full h-full object-cover" priority={FilePriority.CHAT_FILE} fallback={<span>{activeChat.name.charAt(0).toUpperCase()}</span>} />
                                 ) : (
                                   activeChat.name.charAt(0).toUpperCase()
                                 );
@@ -6989,7 +7351,7 @@ export default function Chats({
                                 const partnerImg = activeChat.imageUrl || activeChat.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                                 const partnerName = personDetails?.name || personDetails?.Name || activeChat.name;
                                 return partnerImg ? (
-                                  <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                                  <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.CHAT_FILE} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
                                 ) : (
                                   partnerName.charAt(0).toUpperCase()
                                 );
@@ -7076,7 +7438,7 @@ export default function Chats({
                                           <div className="flex items-center gap-2">
                                               <div className="w-8 h-8 rounded-full bg-zinc-200 flex items-center justify-center font-bold text-xs text-zinc-700 overflow-hidden border border-zinc-300">
                                                   {person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl ? (
-                                                    <img src={getImageUrl(person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl)} alt={pName} className="w-full h-full object-cover" />
+                                                    <AuthImage src={person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
                                                   ) : (
                                                     pName.charAt(0).toUpperCase()
                                                   )}
@@ -7139,7 +7501,7 @@ export default function Chats({
                                     <div className="flex items-center gap-2">
                                       <div className="w-8 h-8 rounded-full bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 font-bold text-xs overflow-hidden">
                                         {pImg ? (
-                                          <img src={getImageUrl(pImg)} alt={fName} className="w-full h-full object-cover" />
+                                          <AuthImage src={pImg} alt={fName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{fName.charAt(0)}</span>} />
                                         ) : (
                                           fName.charAt(0)
                                         )}
@@ -7278,7 +7640,7 @@ export default function Chats({
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="w-7 h-7 rounded-full border border-zinc-200 overflow-hidden relative shrink-0 flex items-center justify-center bg-zinc-100 text-[9px] font-bold text-zinc-500 uppercase">
                               {pImg ? (
-                                <img src={getImageUrl(pImg)} alt={pName} className="w-full h-full object-cover" />
+                                <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.split(' ').map((n: string) => n[0]).join('').slice(0, 2)}</span>} />
                               ) : (
                                 pName.split(' ').map((n: string) => n[0]).join('').slice(0, 2)
                               )}
@@ -7472,11 +7834,12 @@ export default function Chats({
                         isSelected ? 'bg-white/20' : 'bg-zinc-100 text-zinc-600'
                       }`}>
                         {person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl ? (
-                          <img 
-                            src={getImageUrl(person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl)} 
+                          <AuthImage 
+                            src={person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl} 
                             alt={pName} 
                             className="w-full h-full object-cover" 
-                            referrerPolicy="no-referrer"
+                            priority={FilePriority.LOW}
+                            fallback={<span>{pName.charAt(0).toUpperCase()}</span>}
                           />
                         ) : (
                           pName.charAt(0).toUpperCase()
@@ -7608,7 +7971,7 @@ export default function Chats({
                 )}
                                 
                 {overlayMsg.type === 'audio' && !overlayMsg.attachments?.length && (
-                  <VoicePlayer mediaUrl={overlayMsg.mediaUrl} duration={overlayMsg.duration} />
+                  <VoicePlayer mediaUrl={overlayMsg.mediaUrl} duration={overlayMsg.duration} scope={activeChat?.id ? `chat:${activeChat.id}` : undefined} />
                 )}
 
                 <div className={`flex justify-between items-center gap-4 mt-1.5 w-full ${overlayMsg.isMe ? 'text-white/80' : 'text-zinc-500'}`}>
@@ -7649,7 +8012,7 @@ export default function Chats({
               {/* Reply */}
               <button 
                 onClick={() => {
-                  setReplyTo({ id: overlayMsg.id, text: overlayMsg.text || (overlayMsg.type === 'image' ? 'Image File' : 'Voice Message') });
+                  setReplyTo({ id: overlayMsg.id, text: overlayMsg.text || (overlayMsg.type === 'image' ? 'Image File' : overlayMsg.type === 'video' ? 'Video' : overlayMsg.type === 'audio' ? 'Voice Message' : 'Attachment') });
                   setOverlayMessageId(null);
                   setTimeout(() => {
                     messageInputRef.current?.focus();
@@ -7860,9 +8223,25 @@ export default function Chats({
           {/* Content */}
           <div className="w-full h-full flex items-center justify-center p-4">
             {overlayMessage.type === 'image' && overlayMessage.mediaUrl ? (
-              <img src={overlayMessage.mediaUrl || undefined} className="max-w-full max-h-full object-contain" />
+              <AuthImage
+                src={overlayMessage.mediaUrl}
+                fileName={overlayMessage.fileName}
+                priority={FilePriority.CRITICAL}
+                scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
+                className="max-w-full max-h-full object-contain"
+              />
             ) : overlayMessage.type === 'video' && overlayMessage.mediaUrl ? (
-              <video src={overlayMessage.mediaUrl || undefined} controls autoPlay className="max-w-full max-h-full object-contain outline-none" />
+              <AuthVideo
+                src={overlayMessage.mediaUrl}
+                fileName={overlayMessage.fileName}
+                contentType={overlayMessage.contentType}
+                priority={FilePriority.CRITICAL}
+                scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
+                controls
+                autoPlay
+                preload="auto"
+                className="max-w-full max-h-full object-contain outline-none"
+              />
             ) : null}
           </div>
         </div>
@@ -7939,7 +8318,7 @@ export default function Chats({
                           const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
                           const displayName = foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
                           return chatImg ? (
-                            <img src={getImageUrl(chatImg)} alt={displayName} className="w-full h-full object-cover" />
+                            <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={48} className="text-emerald-400" />} />
                           ) : (
                             <Users size={48} className="text-emerald-400" />
                           );
@@ -7953,7 +8332,7 @@ export default function Chats({
                           const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                           const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
                           return partnerImg ? (
-                            <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                            <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
                           ) : (
                             partnerName.charAt(0).toUpperCase()
                           );
@@ -7993,7 +8372,7 @@ export default function Chats({
                           return (
                             <div key={pId} className="w-10 h-10 rounded-full border-2 border-zinc-950 bg-zinc-800 flex items-center justify-center overflow-hidden font-bold text-xs" title={pName}>
                               {pImg ? (
-                                <img src={getImageUrl(pImg)} alt={pName} className="w-full h-full object-cover" />
+                                <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
                               ) : (
                                 pName.charAt(0).toUpperCase()
                               )}
@@ -8023,7 +8402,7 @@ export default function Chats({
                           const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
                           const displayName = foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
                           return chatImg ? (
-                            <img src={getImageUrl(chatImg)} alt={displayName} className="w-full h-full object-cover" />
+                            <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={48} className="text-indigo-400" />} />
                           ) : (
                             <Users size={48} className="text-indigo-400" />
                           );
@@ -8038,7 +8417,7 @@ export default function Chats({
                           const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                           const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
                           return partnerImg ? (
-                            <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                            <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
                           ) : (
                             partnerName.charAt(0).toUpperCase()
                           );
@@ -8092,7 +8471,7 @@ export default function Chats({
                           return (
                             <div key={pId} className="w-10 h-10 rounded-full border-2 border-zinc-950 bg-zinc-800 flex items-center justify-center overflow-hidden font-bold text-xs" title={pName}>
                               {pImg ? (
-                                <img src={getImageUrl(pImg)} alt={pName} className="w-full h-full object-cover" />
+                                <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
                               ) : (
                                 pName.charAt(0).toUpperCase()
                               )}
@@ -8128,7 +8507,17 @@ export default function Chats({
                           <div className="absolute top-16 left-6 right-6 z-20 flex items-center justify-between pointer-events-none select-none">
                             <div className="flex items-center gap-3 bg-transparent border-none pointer-events-auto">
                               {partnerImg ? (
-                                <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-11 h-11 rounded-full object-cover border border-zinc-700/50 shadow-lg" />
+                                <AuthImage
+                                  src={partnerImg}
+                                  alt={partnerName}
+                                  className="w-11 h-11 rounded-full object-cover border border-zinc-700/50 shadow-lg"
+                                  priority={FilePriority.NORMAL}
+                                  fallback={
+                                    <div className="w-11 h-11 rounded-full bg-zinc-800 border border-zinc-700/50 flex items-center justify-center font-black text-white text-base shadow-lg">
+                                      {partnerName.charAt(0).toUpperCase()}
+                                    </div>
+                                  }
+                                />
                               ) : (
                                 <div className="w-11 h-11 rounded-full bg-zinc-800 border border-zinc-700/50 flex items-center justify-center font-black text-white text-base shadow-lg">
                                   {partnerName.charAt(0).toUpperCase()}
@@ -8163,7 +8552,7 @@ export default function Chats({
                                 const chatImg = chatRoom?.imageUrl || chatRoom?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
                                 const displayName = chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
                                 return chatImg ? (
-                                  <img src={getImageUrl(chatImg)} alt={displayName} className="w-full h-full object-cover" />
+                                  <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={24} className="text-indigo-400" />} />
                                 ) : (
                                   <Users size={24} className="text-indigo-400" />
                                 );
@@ -8222,7 +8611,7 @@ export default function Chats({
                                     <div className="flex flex-col items-center text-center text-zinc-500 gap-2 p-4">
                                       <div className="w-12 h-12 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden mb-1">
                                         {pImg ? (
-                                          <img src={getImageUrl(pImg)} alt={pName} className="w-full h-full object-cover" />
+                                          <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
                                         ) : (
                                           pName.charAt(0).toUpperCase()
                                         )}
@@ -8316,7 +8705,7 @@ export default function Chats({
                             <div className="flex flex-col items-center text-center text-zinc-500 gap-4">
                               <div className="w-20 h-20 bg-zinc-800 border-2 border-emerald-500/30 rounded-full flex items-center justify-center text-4xl font-black overflow-hidden shadow-2xl">
                                 {pImg ? (
-                                  <img src={getImageUrl(pImg)} alt={pName} className="w-full h-full object-cover" />
+                                  <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
                                 ) : (
                                   pName.charAt(0).toUpperCase()
                                 )}
@@ -8352,7 +8741,7 @@ export default function Chats({
                                 const chatImg = chatRoom?.imageUrl || chatRoom?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
                                 const displayName = chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
                                 return chatImg ? (
-                                  <img src={getImageUrl(chatImg)} alt={displayName} className="w-full h-full object-cover" />
+                                  <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={28} className="text-indigo-400" />} />
                                 ) : (
                                   <Users size={28} className="text-indigo-400" />
                                 );
@@ -8439,7 +8828,7 @@ export default function Chats({
 
                                   <div className="w-14 h-14 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden relative">
                                     {pImg ? (
-                                      <img src={getImageUrl(pImg)} alt={pName} className="w-full h-full object-cover" />
+                                      <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
                                     ) : (
                                       pName.charAt(0).toUpperCase()
                                     )}
@@ -8518,7 +8907,7 @@ export default function Chats({
                                 const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                                 const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
                                 return partnerImg ? (
-                                  <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                                  <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
                                 ) : (
                                   partnerName.charAt(0).toUpperCase()
                                 );
@@ -8795,7 +9184,7 @@ export default function Chats({
                     const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
                     const displayName = foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
                     return chatImg ? (
-                      <img src={getImageUrl(chatImg)} alt={displayName} className="w-full h-full object-cover" />
+                      <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<Users size={16} className="text-emerald-400" />} />
                     ) : (
                       <Users size={16} className="text-emerald-400" />
                     );
@@ -8809,7 +9198,7 @@ export default function Chats({
                     const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                     const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
                     return partnerImg ? (
-                      <img src={getImageUrl(partnerImg)} alt={partnerName} className="w-full h-full object-cover" />
+                      <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
                     ) : (
                       partnerName.charAt(0).toUpperCase()
                     );

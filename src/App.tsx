@@ -15,12 +15,27 @@ import Utilities from './views/Utilities';
 import Chats from './views/Chats';
 import Settings from './views/Settings';
 import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections } from './utils/signalr';
-import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge } from 'lucide-react';
-import { refreshLoginToken, saveAppNamesList, getStoredAppNamesList, saveToken, saveBrowserId, getBrowserId, clearBrowserId, fetchAndSaveBrowserId } from './utils/api';
+import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge, ShieldAlert, CheckCircle2, X, MapPinOff, RefreshCw, Laptop, Smartphone } from 'lucide-react';
+import {
+  refreshLoginToken,
+  saveAppNamesList,
+  getStoredAppNamesList,
+  saveToken,
+  getImageUrl,
+  logoutUser,
+  checkLocationAvailability,
+  DeviceSessionDto,
+  normalizeDeviceSessionDto,
+  acceptDeviceSession,
+  revokeDeviceSession,
+  parseServerDate,
+} from './utils/api';
 import { playNotificationSound, stopAllSounds } from './utils/audio';
 import { triggerHaptic } from './utils/haptics';
 import { AppNotification } from './utils/notifications';
 import { clearAllStores, clearStore, STORES } from './utils/db';
+import { clearFileCache, FilePriority } from './utils/fileLoader';
+import { AuthImage } from './components/AuthMedia';
 
 import Logs from './views/Logs';
 import { useLogs } from './context/LogsContext';
@@ -52,7 +67,23 @@ export default function App() {
   });
   const [isPulling, setIsPulling] = useState(false);
   const scrollRef = useRef<HTMLElement>(null);
-  const handleLogoutRef = useRef<() => void>(() => {});
+  const handleLogoutRef = useRef<(skipApiLogout?: boolean) => Promise<void> | void>(() => {});
+  const isLoggingOutRef = useRef(false);
+  const deviceSessionUpdatedHandledRef = useRef(false);
+
+  const [locationBlocked, setLocationBlocked] = useState<{
+    blocked: boolean;
+    message: string;
+    checking: boolean;
+  }>({
+    blocked: false,
+    message: '',
+    checking: false,
+  });
+
+  const [verifyDevicePrompts, setVerifyDevicePrompts] = useState<DeviceSessionDto[]>([]);
+  const [verifyActionBusyId, setVerifyActionBusyId] = useState<string | null>(null);
+  const [verifyActionError, setVerifyActionError] = useState<string | null>(null);
 
   const [refreshKey, setRefreshKey] = useState(0);
   const [pullDistance, setPullDistance] = useState(0);
@@ -199,6 +230,30 @@ export default function App() {
     }
   }, []);
 
+  const runLocationCheck = useCallback(async () => {
+    setLocationBlocked((prev) => ({ ...prev, checking: true }));
+    const res = await checkLocationAvailability();
+    if (!res.allowed) {
+      setLocationBlocked({
+        blocked: true,
+        message: res.message || 'This App is not available in your location!',
+        checking: false,
+      });
+      homeSecurityHubConnection.stop().catch(() => {});
+    } else {
+      setLocationBlocked({
+        blocked: false,
+        message: '',
+        checking: false,
+      });
+    }
+  }, []);
+
+  // Check user's location whenever the page is loaded
+  useEffect(() => {
+    runLocationCheck();
+  }, [runLocationCheck]);
+
   useEffect(() => {
     // Attempt to refresh the token on interval
     const initTokenRefresh = async () => {
@@ -280,16 +335,8 @@ export default function App() {
         senderName = `User #${msgSenderId}`;
       }
 
-      // Resolve the sender's photo path using the specified storage URL if relative string
-      const resolvePhotoUrl = (photo?: string) => {
-        if (!photo) return '';
-        if (photo.startsWith('data:') || photo.startsWith('http://') || photo.startsWith('https://')) return photo;
-        const cleanPath = photo.startsWith('/') ? photo.slice(1) : photo;
-        const apiBase = localStorage.getItem('api_base_url') || 'https://kv5zhpcr-7190.uks1.devtunnels.ms';
-        return `${apiBase}/storage/${cleanPath}`;
-      };
-
-      const finalPhoto = resolvePhotoUrl(senderPhoto);
+      // Resolve the sender's photo pointer through GetFileData endpoint
+      const finalPhoto = senderPhoto ? (getImageUrl(senderPhoto) || '') : '';
 
       const text = msg.content || msg.Content || msg.text || msg.Text || (msg.type === 'image' || msg.type === 'Image' ? '📷 Image' : msg.type === 'audio' || msg.type === 'Audio' ? '🎵 Voice Note' : 'New message received');
 
@@ -338,7 +385,7 @@ export default function App() {
 
     const handleHighLevelLogOut = (data?: any) => {
       console.log("[HOME_SIGNALR_EVENT: HighLevelLogOut]", data);
-      handleLogoutRef.current();
+      handleLogoutRef.current(true);
     };
 
     const handleLogOut = (personId?: any) => {
@@ -346,86 +393,184 @@ export default function App() {
       try {
         const stored = localStorage.getItem('user_details');
         if (stored) {
-          let userObj = JSON.parse(stored);
+          const userObj = JSON.parse(stored);
           const myId = userObj?.id || userObj?.Id || userObj?.personId || userObj?.PersonId || userObj?.person_id;
           
           if (personId !== undefined && personId !== null && personId !== '' && myId) {
             if (String(myId) === String(personId)) {
-              handleLogoutRef.current();
+              handleLogoutRef.current(true);
             }
           } else {
-            handleLogoutRef.current();
+            handleLogoutRef.current(true);
           }
         } else {
-          handleLogoutRef.current();
+          handleLogoutRef.current(true);
         }
       } catch (err) {
         console.error("Error handling LogOut SignalR event:", err);
-        handleLogoutRef.current();
+        handleLogoutRef.current(true);
       }
     };
 
     const handleAppLogout = () => {
-      handleLogoutRef.current();
+      handleLogoutRef.current(false);
     };
     window.addEventListener('app_logout', handleAppLogout);
 
-    const handleRefreshedBrowserId = (...args: any[]) => {
-      console.log("[HOME_SIGNALR_EVENT: RefreshedBrowserId]", ...args);
-      if (!args || args.length === 0) return;
+    const getCurrentUserInfo = () => {
+      try {
+        const stored = localStorage.getItem('user_details');
+        if (!stored) return { myId: 0, isOwner: false };
+        const userObj = JSON.parse(stored);
+        const myId = Number(userObj?.id ?? userObj?.Id ?? userObj?.personId ?? userObj?.PersonId ?? 0);
+        const roleName = String(userObj?.RoleName || userObj?.roleName || userObj?.role || userObj?.Role || '').toLowerCase();
+        return { myId, isOwner: roleName === 'owner' };
+      } catch {
+        return { myId: 0, isOwner: false };
+      }
+    };
 
-      let targetUserId: any = null;
-      let payload: any = args[0];
-      if (args.length >= 2) {
-        targetUserId = args[0];
-        payload = args[1];
+    const extractDeviceSessionArgs = (args: any[]) => {
+      if (!args || args.length === 0) {
+        return { targetPersonId: null as any, dto: null as DeviceSessionDto | null };
+      }
+      let targetPersonId: any = null;
+      if (args.length >= 2 && (typeof args[0] === 'string' || typeof args[0] === 'number')) {
+        targetPersonId = args[0];
+      }
+      let dto: DeviceSessionDto | null = null;
+      for (let i = args.length - 1; i >= 0; i--) {
+        dto = normalizeDeviceSessionDto(args[i]);
+        if (dto) break;
+      }
+      return { targetPersonId, dto };
+    };
+
+    const enqueueVerifyPrompt = (dto: DeviceSessionDto) => {
+      if (dto.isTrusted || dto.isRevoked) return;
+      triggerHaptic('incoming');
+      playNotificationSound('messageReceived');
+      setVerifyActionError(null);
+      setVerifyDevicePrompts((prev) => {
+        const exists = prev.some((item) => item.sessionId === dto.sessionId);
+        if (exists) {
+          return prev.map((item) => (item.sessionId === dto.sessionId ? dto : item));
+        }
+        return [...prev, dto];
+      });
+    };
+
+    const handleOwnerDeviceSession = (eventType: 'Created' | 'Updated' | 'Accepted', ...args: any[]) => {
+      console.log(`[HOME_SIGNALR_EVENT: DeviceSession${eventType}]`, ...args);
+      const { isOwner } = getCurrentUserInfo();
+      if (!isOwner) return;
+
+      const { dto } = extractDeviceSessionArgs(args);
+      if (!dto) return;
+
+      try {
+        const rawList = localStorage.getItem('owner_device_sessions');
+        const list: (DeviceSessionDto & { eventType?: string; receivedAt?: string })[] = rawList ? JSON.parse(rawList) : [];
+        const entry = {
+          ...dto,
+          eventType,
+          receivedAt: new Date().toISOString(),
+        };
+        const filtered = list.filter((item) => item.sessionId !== dto.sessionId);
+        const nextList = [entry, ...filtered].slice(0, 25);
+        localStorage.setItem('owner_device_sessions', JSON.stringify(nextList));
+        window.dispatchEvent(new Event('device_session_event'));
+      } catch (err) {
+        console.warn('Failed to store owner device session event:', err);
       }
 
-      if (payload && typeof payload === 'object') {
-        if ('result' in payload && payload.result) payload = payload.result;
-        else if ('Result' in payload && payload.Result) payload = payload.Result;
+      if (eventType === 'Created') {
+        enqueueVerifyPrompt(dto);
+      } else if (eventType === 'Accepted' || dto.isTrusted || dto.isRevoked) {
+        setVerifyDevicePrompts((prev) => prev.filter((item) => item.sessionId !== dto.sessionId));
       }
 
-      if (targetUserId !== null && targetUserId !== undefined && targetUserId !== '') {
-        try {
-          const stored = localStorage.getItem('user_details');
-          if (stored) {
-            const userObj = JSON.parse(stored);
-            const myId = userObj?.id ?? userObj?.Id ?? userObj?.personId ?? userObj?.PersonId;
-            if (myId !== undefined && myId !== null && String(myId) !== String(targetUserId)) {
+      const deviceLabel = dto.deviceName || dto.deviceModel || 'Device';
+      const metaLabel = [dto.browserName, dto.operatingSystem].filter(Boolean).join(' · ') || 'Session activity';
+
+      triggerNotification({
+        id: `device-session-${eventType}-${dto.sessionId}-${Date.now()}`,
+        title: `Device Session ${eventType}`,
+        message: `${deviceLabel} · ${metaLabel}`,
+        type: 'security',
+        status: eventType === 'Accepted' ? 'success' : 'warn',
+        badge: 'Security',
+      });
+    };
+
+    const onDeviceSessionCreated = (...args: any[]) => handleOwnerDeviceSession('Created', ...args);
+    const onDeviceSessionUpdated = (...args: any[]) => {
+      if (deviceSessionUpdatedHandledRef.current) return;
+      deviceSessionUpdatedHandledRef.current = true;
+      homeSecurityHubConnection.off("DeviceSessionUpdated", onDeviceSessionUpdated);
+      homeSecurityHubConnection.off("deviceSessionUpdated", onDeviceSessionUpdated);
+      handleOwnerDeviceSession('Updated', ...args);
+    };
+    const onDeviceSessionAccepted = (...args: any[]) => handleOwnerDeviceSession('Accepted', ...args);
+
+    const handleVerifyDeviceSession = (...args: any[]) => {
+      console.log('[HOME_SIGNALR_EVENT: VerifyDeviceSession]', ...args);
+      const { targetPersonId, dto } = extractDeviceSessionArgs(args);
+      if (!dto) return;
+
+      // Only filter if explicit personId from user_details conflicts with target
+      try {
+        const stored = localStorage.getItem('user_details');
+        if (stored) {
+          const userObj = JSON.parse(stored);
+          const explicitPersonId = userObj?.personId ?? userObj?.PersonId;
+          if (explicitPersonId !== undefined && explicitPersonId !== null && Number(explicitPersonId) > 0) {
+            if (targetPersonId !== null && targetPersonId !== undefined && targetPersonId !== '' && String(targetPersonId) !== String(explicitPersonId)) {
+              return;
+            }
+            if (dto.personId > 0 && String(dto.personId) !== String(explicitPersonId)) {
               return;
             }
           }
-        } catch (e) {
-          // ignore parse error
+        }
+      } catch {
+        // ignore storage parse error
+      }
+
+      enqueueVerifyPrompt(dto);
+    };
+
+    const handleRevokeDeviceSession = (...args: any[]) => {
+      console.log('[HOME_SIGNALR_EVENT: RevokeDeviceSession]', ...args);
+      if (!args || args.length === 0) {
+        handleLogoutRef.current(true);
+        return;
+      }
+
+      let rawPayload = args.length >= 2 && typeof args[1] === 'object' ? args[1] : args[0];
+      if (rawPayload && typeof rawPayload === 'object') {
+        if ('result' in rawPayload && rawPayload.result) rawPayload = rawPayload.result;
+        else if ('Result' in rawPayload && rawPayload.Result) rawPayload = rawPayload.Result;
+      }
+
+      const { myId } = getCurrentUserInfo();
+      const targetPersonId =
+        rawPayload?.personId ??
+        rawPayload?.PersonId ??
+        (args.length >= 2 && (typeof args[0] === 'number' || typeof args[0] === 'string') ? args[0] : undefined);
+      const targetSessionId = rawPayload?.sessionId ?? rawPayload?.SessionId;
+
+      if (targetSessionId) {
+        setVerifyDevicePrompts((prev) => prev.filter((item) => item.sessionId !== String(targetSessionId)));
+      }
+
+      if (myId > 0 && targetPersonId !== undefined && targetPersonId !== null && targetPersonId !== '') {
+        if (String(targetPersonId) !== String(myId)) {
+          return;
         }
       }
 
-      let newBrowserId = '';
-      if (typeof payload === 'string') {
-        newBrowserId = payload;
-      } else if (payload && typeof payload === 'object') {
-        const payloadUserId = payload.userId ?? payload.UserId ?? payload.id ?? payload.Id ?? payload.personId ?? payload.PersonId;
-        if (payloadUserId !== undefined && payloadUserId !== null) {
-          try {
-            const stored = localStorage.getItem('user_details');
-            if (stored) {
-              const userObj = JSON.parse(stored);
-              const myId = userObj?.id ?? userObj?.Id ?? userObj?.personId ?? userObj?.PersonId;
-              if (myId !== undefined && myId !== null && String(myId) !== String(payloadUserId)) {
-                return;
-              }
-            }
-          } catch (e) {
-            // ignore
-          }
-        }
-        newBrowserId = String(payload.BrowserId ?? payload.browserId ?? '');
-      }
-
-      if (newBrowserId && newBrowserId !== 'undefined' && newBrowserId !== 'null') {
-        saveBrowserId(newBrowserId);
-      }
+      handleLogoutRef.current(true);
     };
 
     homeSecurityHubConnection.on("MessageSent", handleReceivedMessage);
@@ -435,8 +580,18 @@ export default function App() {
     homeSecurityHubConnection.on("highLevelLogOut", handleHighLevelLogOut);
     homeSecurityHubConnection.on("LogOut", handleLogOut);
     homeSecurityHubConnection.on("logOut", handleLogOut);
-    homeSecurityHubConnection.on("RefreshedBrowserId", handleRefreshedBrowserId);
-    homeSecurityHubConnection.on("refreshedBrowserId", handleRefreshedBrowserId);
+    homeSecurityHubConnection.on("DeviceSessionCreated", onDeviceSessionCreated);
+    homeSecurityHubConnection.on("deviceSessionCreated", onDeviceSessionCreated);
+    if (!deviceSessionUpdatedHandledRef.current) {
+      homeSecurityHubConnection.on("DeviceSessionUpdated", onDeviceSessionUpdated);
+      homeSecurityHubConnection.on("deviceSessionUpdated", onDeviceSessionUpdated);
+    }
+    homeSecurityHubConnection.on("DeviceSessionAccepted", onDeviceSessionAccepted);
+    homeSecurityHubConnection.on("deviceSessionAccepted", onDeviceSessionAccepted);
+    homeSecurityHubConnection.on("VerifyDeviceSession", handleVerifyDeviceSession);
+    homeSecurityHubConnection.on("verifyDeviceSession", handleVerifyDeviceSession);
+    homeSecurityHubConnection.on("RevokeDeviceSession", handleRevokeDeviceSession);
+    homeSecurityHubConnection.on("revokeDeviceSession", handleRevokeDeviceSession);
     
     return () => {
       window.removeEventListener('app_logout', handleAppLogout);
@@ -447,10 +602,18 @@ export default function App() {
       homeSecurityHubConnection.off("highLevelLogOut", handleHighLevelLogOut);
       homeSecurityHubConnection.off("LogOut", handleLogOut);
       homeSecurityHubConnection.off("logOut", handleLogOut);
-      homeSecurityHubConnection.off("RefreshedBrowserId", handleRefreshedBrowserId);
-      homeSecurityHubConnection.off("refreshedBrowserId", handleRefreshedBrowserId);
+      homeSecurityHubConnection.off("DeviceSessionCreated", onDeviceSessionCreated);
+      homeSecurityHubConnection.off("deviceSessionCreated", onDeviceSessionCreated);
+      homeSecurityHubConnection.off("DeviceSessionUpdated", onDeviceSessionUpdated);
+      homeSecurityHubConnection.off("deviceSessionUpdated", onDeviceSessionUpdated);
+      homeSecurityHubConnection.off("DeviceSessionAccepted", onDeviceSessionAccepted);
+      homeSecurityHubConnection.off("deviceSessionAccepted", onDeviceSessionAccepted);
+      homeSecurityHubConnection.off("VerifyDeviceSession", handleVerifyDeviceSession);
+      homeSecurityHubConnection.off("verifyDeviceSession", handleVerifyDeviceSession);
+      homeSecurityHubConnection.off("RevokeDeviceSession", handleRevokeDeviceSession);
+      homeSecurityHubConnection.off("revokeDeviceSession", handleRevokeDeviceSession);
     };
-  }, []);
+  }, [triggerNotification]);
 
   useEffect(() => {
     const applyTheme = () => {
@@ -496,7 +659,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (appState === 'app' && authVerified) {
+    if (appState === 'app' && authVerified && !locationBlocked.blocked) {
       const initHubAndUserOnline = async () => {
         await startHomeSecurityHub();
         try {
@@ -544,7 +707,7 @@ export default function App() {
     } else {
       homeSecurityHubConnection.stop();
     }
-  }, [appState, authVerified]);
+  }, [appState, authVerified, locationBlocked.blocked]);
 
   useEffect(() => {
     localStorage.setItem('app_state', appState);
@@ -669,26 +832,17 @@ export default function App() {
   }, [refreshData, fetchLogs]);
 
   useEffect(() => {
-    if (appState === 'app') {
-      const ensureBrowserIdAndFetch = async () => {
-        if (localStorage.getItem('auth_token') && !getBrowserId()) {
-          try {
-            await fetchAndSaveBrowserId();
-          } catch (err) {
-            console.warn("[BrowserId] Failed to fetch browser ID on app startup:", err);
-          }
-        }
-        fetchAllPostLoginData();
-      };
-      ensureBrowserIdAndFetch();
+    if (appState === 'app' && !locationBlocked.blocked) {
+      fetchAllPostLoginData();
     }
-  }, [appState, authVerified, fetchAllPostLoginData]);
+  }, [appState, authVerified, locationBlocked.blocked, fetchAllPostLoginData]);
 
   const handleLoginSuccess = () => {
     setAppStateWithTransition('auth', 1);
   };
 
   const handleAuthSuccess = () => {
+    localStorage.setItem('auth_verified', 'true');
     setAuthVerified(true);
     rebuildHubConnections().catch(err => console.warn("Failed to rebuild hubs on auth success:", err));
     setAppStateWithTransition('app', 1);
@@ -699,9 +853,11 @@ export default function App() {
 
   const handleAuthFailMax = () => {
     setAuthVerified(false);
+    setVerifyDevicePrompts([]);
     clearLogs();
     stopAllSounds();
-    clearBrowserId();
+    localStorage.removeItem('browser_id');
+    localStorage.removeItem('owner_device_sessions');
     clearAllStores().catch(err => console.warn("Failed to clear DB on auth fail:", err));
     localStorage.removeItem('auth_verified');
     localStorage.removeItem('app_state');
@@ -712,23 +868,72 @@ export default function App() {
     setAppStateWithTransition('login', -1);
   };
 
-  const handleLogout = () => {
-    setAuthVerified(false);
-    clearLogs();
-    stopAllSounds();
-    clearBrowserId();
-    clearAllStores().catch(err => console.warn("Failed to clear DB on logout:", err));
-    localStorage.removeItem('auth_verified');
-    localStorage.removeItem('app_state');
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('user_details');
-    localStorage.removeItem('app_names_list');
-    localStorage.removeItem('biometric_stored_token');
-    localStorage.removeItem('biometric_registered');
-    localStorage.removeItem('activeChatId');
-    localStorage.removeItem('current_view');
-    sessionStorage.clear();
-    setAppStateWithTransition('login', -1);
+  const handleLogout = async (skipApiLogout: boolean = false) => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
+    try {
+      if (!skipApiLogout && localStorage.getItem('auth_token')) {
+        try {
+          await logoutUser();
+        } catch (err) {
+          console.warn('POST /User/Logout failed:', err);
+        }
+      }
+
+      setAuthVerified(false);
+      setVerifyDevicePrompts([]);
+      deviceSessionUpdatedHandledRef.current = false;
+      clearLogs();
+      stopAllSounds();
+      clearFileCache();
+      homeSecurityHubConnection.stop().catch(() => {});
+      clearAllStores().catch(err => console.warn("Failed to clear DB on logout:", err));
+      localStorage.removeItem('browser_id');
+      localStorage.removeItem('owner_device_sessions');
+      localStorage.removeItem('auth_verified');
+      localStorage.removeItem('app_state');
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('user_details');
+      localStorage.removeItem('app_names_list');
+      localStorage.removeItem('biometric_stored_token');
+      localStorage.removeItem('biometric_registered');
+      localStorage.removeItem('activeChatId');
+      localStorage.removeItem('current_view');
+      sessionStorage.clear();
+      setAppStateWithTransition('login', -1);
+    } finally {
+      isLoggingOutRef.current = false;
+    }
+  };
+
+  const handleVerifyPromptAction = async (sessionId: string, action: 'accept' | 'revoke') => {
+    setVerifyActionBusyId(sessionId);
+    setVerifyActionError(null);
+    triggerHaptic('medium');
+    try {
+      if (action === 'accept') {
+        await acceptDeviceSession(sessionId);
+        triggerHaptic('success');
+      } else {
+        await revokeDeviceSession(sessionId);
+        triggerHaptic('warning');
+      }
+      setVerifyDevicePrompts((prev) => prev.filter((item) => item.sessionId !== sessionId));
+    } catch (err: any) {
+      triggerHaptic('warning');
+      setVerifyActionError(
+        err?.response?.data?.message ||
+          err?.response?.data?.Message ||
+          `Failed to ${action === 'accept' ? 'accept' : 'revoke'} device session.`
+      );
+    } finally {
+      setVerifyActionBusyId(null);
+    }
+  };
+
+  const handleDismissVerifyPrompt = (sessionId: string) => {
+    setVerifyActionError(null);
+    setVerifyDevicePrompts((prev) => prev.filter((item) => item.sessionId !== sessionId));
   };
 
   useEffect(() => {
@@ -948,11 +1153,11 @@ export default function App() {
               <div className="flex items-center gap-3.5 px-3.5 py-2.5 bg-transparent w-full">
                 <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 border border-black/10 dark:border-white/10 relative flex items-center justify-center bg-zinc-100 dark:bg-zinc-800">
                   {activeNotification.photoUrl ? (
-                    <img 
+                    <AuthImage 
                       src={activeNotification.photoUrl} 
+                      priority={FilePriority.NORMAL}
                       alt="" 
                       className="w-full h-full object-cover rounded-full pointer-events-none"
-                      referrerPolicy="no-referrer"
                     />
                   ) : activeNotification.type === 'door' ? (
                     <div className={`w-full h-full ${
@@ -1010,6 +1215,18 @@ export default function App() {
                         <Gauge size={18} />
                       )}
                     </div>
+                  ) : activeNotification.type === 'security' ? (
+                    <div className={`w-full h-full ${
+                      activeNotification.status === 'success'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    } flex items-center justify-center rounded-full`}>
+                      {activeNotification.status === 'success' ? (
+                        <CheckCircle2 size={18} />
+                      ) : (
+                        <ShieldAlert size={18} />
+                      )}
+                    </div>
                   ) : (
                     <div className="w-full h-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-black text-xs uppercase rounded-full">
                       {activeNotification.title ? activeNotification.title.charAt(0) : <MessageSquare size={18} />}
@@ -1035,6 +1252,160 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* High-Priority Centered Device Verification Modal (DeviceSessionCreated / VerifyDeviceSession) */}
+        <AnimatePresence>
+          {verifyDevicePrompts.length > 0 && (() => {
+            const session = verifyDevicePrompts[0];
+            const isBusy = verifyActionBusyId === session.sessionId;
+            const isMobile = String(session.deviceType || '').toLowerCase() === 'mobile';
+            const timeText = session.createdAt || session.lastSeen
+              ? parseServerDate(session.createdAt || session.lastSeen).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : '';
+
+            return (
+              <motion.div
+                key={`verify-modal-backdrop-${session.sessionId}`}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+              >
+                <motion.div
+                  key={`verify-modal-card-${session.sessionId}`}
+                  initial={{ scale: 0.92, opacity: 0, y: 16 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  exit={{ scale: 0.92, opacity: 0, y: 16 }}
+                  transition={{ type: 'spring', damping: 24, stiffness: 320 }}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="verify-device-modal-title"
+                  className="bg-white dark:bg-zinc-900 border-2 border-amber-400/80 dark:border-amber-600/80 rounded-3xl p-6 w-full max-w-sm shadow-[0_24px_60px_rgba(0,0,0,0.45)] relative flex flex-col gap-4"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleDismissVerifyPrompt(session.sessionId)}
+                    disabled={isBusy}
+                    aria-label="Dismiss verification modal"
+                    className="absolute top-4 right-4 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40"
+                  >
+                    <X size={18} />
+                  </button>
+
+                  <div className="flex flex-col items-center text-center gap-2 pt-1">
+                    <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center shadow-sm">
+                      {isMobile ? <Smartphone size={28} /> : <Laptop size={28} />}
+                    </div>
+                    <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                      High Priority Security Check
+                    </span>
+                    <h2
+                      id="verify-device-modal-title"
+                      className="text-lg font-black text-zinc-900 dark:text-zinc-100 leading-tight"
+                    >
+                      Verify Incoming Device
+                    </h2>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                      A new device session is requesting access. Confirm whether you trust this device.
+                    </p>
+                    {verifyDevicePrompts.length > 1 && (
+                      <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                        1 of {verifyDevicePrompts.length} pending device verifications
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="bg-zinc-50 dark:bg-zinc-800/75 border border-zinc-200 dark:border-zinc-700/70 rounded-2xl p-3.5 flex flex-col gap-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">Device</span>
+                      <span className="font-bold text-zinc-900 dark:text-zinc-100 text-right truncate">
+                        {session.deviceName || session.deviceModel || 'Unknown Device'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">Browser</span>
+                      <span className="font-bold text-zinc-800 dark:text-zinc-200 text-right truncate">
+                        {[session.browserName, session.browserVersion].filter(Boolean).join(' ') || 'Unknown Browser'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">System</span>
+                      <span className="font-bold text-zinc-800 dark:text-zinc-200 text-right truncate">
+                        {[session.operatingSystem, session.deviceType].filter(Boolean).join(' · ') || 'Unknown OS'}
+                      </span>
+                    </div>
+                    {(session.ipAddress || session.countryCode || timeText) && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">Details</span>
+                        <span className="font-medium text-zinc-600 dark:text-zinc-300 text-right truncate">
+                          {[session.ipAddress, session.countryCode, timeText].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {verifyActionError && (
+                    <p className="text-xs font-bold text-rose-600 dark:text-rose-400 text-center">
+                      {verifyActionError}
+                    </p>
+                  )}
+
+                  <div className="flex flex-col gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleVerifyPromptAction(session.sessionId, 'accept')}
+                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 cursor-pointer"
+                    >
+                      {isBusy ? <LoaderCircle size={15} className="animate-spin" /> : <CheckCircle2 size={16} />}
+                      <span>Trust device</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleVerifyPromptAction(session.sessionId, 'revoke')}
+                      className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.98] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 cursor-pointer"
+                    >
+                      {isBusy ? <LoaderCircle size={15} className="animate-spin" /> : <ShieldAlert size={16} />}
+                      <span>Revoke device</span>
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            );
+          })()}
+        </AnimatePresence>
+
+        {/* Location Availability Blocker */}
+        {locationBlocked.blocked && (
+          <div className="absolute inset-0 z-[600] bg-zinc-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-7 text-center">
+            <div className="w-16 h-16 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-5 shadow-sm border border-rose-200 dark:border-rose-900/50">
+              <MapPinOff size={32} />
+            </div>
+            <h2 className="text-xl font-black text-zinc-900 dark:text-zinc-100 mb-2">
+              Location Restricted
+            </h2>
+            <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 max-w-xs leading-relaxed mb-6">
+              {locationBlocked.message || 'This App is not available in your location!'}
+            </p>
+            <button
+              type="button"
+              onClick={runLocationCheck}
+              disabled={locationBlocked.checking}
+              className="px-5 py-3 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-bold text-xs flex items-center gap-2 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
+            >
+              {locationBlocked.checking ? (
+                <LoaderCircle size={15} className="animate-spin" />
+              ) : (
+                <RefreshCw size={15} />
+              )}
+              <span>{locationBlocked.checking ? 'Checking Location...' : 'Try Again'}</span>
+            </button>
+          </div>
+        )}
 
       </div>
     </div>

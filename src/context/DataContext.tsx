@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { getAllDoorsByDoorType, getAllCameras, getAllActions, getAllExternals, getAllUtilities } from '../utils/api';
+import { getAllDoorsByDoorType, getAllCameras, getAllActions, getAllExternals, getAllUtilities, getBaseUrl, getCameraHlsUrl } from '../utils/api';
 import { homeSecurityHubConnection } from '../utils/signalr';
 import { saveData, getAllData, STORES } from '../utils/db';
 import { triggerAppNotification } from '../utils/notifications';
@@ -265,7 +265,7 @@ const buildFullUrl = (url: string | undefined | null) => {
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     return trimmed;
   }
-  const baseUrl = "https://kv5zhpcr-7190.uks1.devtunnels.ms/storage/";
+  const baseUrl = `${getBaseUrl()}/storage/`;
   if (trimmed.startsWith('/')) {
     return `${baseUrl}${trimmed.substring(1)}`;
   }
@@ -343,12 +343,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Parse cameras
       const camerasData = camerasRes?.data ?? camerasRes?.Data ?? camerasRes ?? [];
       const mappedCameras = camerasData.map((c: any, index: number) => {
+        const camId = String(c.id ?? c.Id ?? index);
         const rawStream = c.liveStreamUrl ?? c.LiveStreamUrl ?? c.hlsUrl ?? c.HlsUrl ?? c.streamUrl ?? c.StreamUrl ?? c.videoUrl ?? c.VideoUrl ?? c.imgUrl ?? c.ImgUrl;
+        const resolvedStreamUrl = camId ? getCameraHlsUrl(camId) : buildFullUrl(rawStream);
         return {
-          id: String(c.id ?? c.Id ?? index),
-          name: c.cameraName ?? c.CameraName ?? c.name ?? c.Name ?? `Camera ${c.id ?? c.Id ?? index}`,
+          id: camId,
+          name: c.cameraName ?? c.CameraName ?? c.name ?? c.Name ?? `Camera ${camId}`,
           imgUrl: c.imgUrl ?? c.ImgUrl ?? c.imageUrl ?? c.ImageUrl ?? 'https://images.unsplash.com/photo-1558002038-1055907df827?q=80&w=1470&auto=format&fit=crop',
-          streamUrl: buildFullUrl(rawStream),
+          streamUrl: resolvedStreamUrl,
           cameraId: c.cameraId ?? c.CameraId ?? '',
           ipAddress: c.ipAddress ?? c.IpAddress ?? '',
           username: c.username ?? c.Username ?? null,
@@ -419,7 +421,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const cached = await getAllData(STORES.CAMERAS);
         if (Array.isArray(cached) && cached.length > 0) {
-          setCameras(cached as CameraData[]);
+          const normalizedCached = (cached as CameraData[]).map((c) => ({
+            ...c,
+            streamUrl: c.id ? getCameraHlsUrl(c.id) : c.streamUrl,
+          }));
+          setCameras(normalizedCached);
         }
       } catch (err) {
         console.warn('Cameras IndexedDB cache load failed:', err);
@@ -553,12 +559,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const handleCameraCreated = (data: any) => {
        setCameras(prev => {
+          const camId = String(data.id ?? data.Id);
           const rawStream = data.liveStreamUrl ?? data.LiveStreamUrl;
           const newCam: CameraData = {
-            id: String(data.id ?? data.Id),
-            name: data.cameraName ?? data.CameraName ?? data.name ?? data.Name ?? `Camera ${data.id ?? data.Id}`,
+            id: camId,
+            name: data.cameraName ?? data.CameraName ?? data.name ?? data.Name ?? `Camera ${camId}`,
             imgUrl: data.liveStreamUrl ?? data.LiveStreamUrl ?? 'https://images.unsplash.com/photo-1558002038-1055907df827?q=80&w=1470&auto=format&fit=crop',
-            streamUrl: buildFullUrl(rawStream),
+            streamUrl: camId ? getCameraHlsUrl(camId) : buildFullUrl(rawStream),
             cameraId: data.cameraId ?? data.CameraId ?? '',
             ipAddress: data.ipAddress ?? data.IpAddress ?? '',
             username: data.username ?? data.Username ?? null,
@@ -574,12 +581,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const handleCameraUpdated = (data: any) => {
        setCameras(prev => prev.map(c => {
          if (String(c.id) === String(data.id ?? data.Id)) {
+           const camId = String(data.id ?? data.Id ?? c.id);
            const rawStream = data.liveStreamUrl ?? data.LiveStreamUrl ?? c.streamUrl;
            return {
              ...c,
              name: data.cameraName ?? data.CameraName ?? data.name ?? data.Name ?? c.name,
              imgUrl: data.liveStreamUrl ?? data.LiveStreamUrl ?? c.imgUrl,
-             streamUrl: buildFullUrl(rawStream),
+             streamUrl: camId ? getCameraHlsUrl(camId) : buildFullUrl(rawStream),
              cameraId: data.cameraId ?? data.CameraId ?? c.cameraId,
              ipAddress: data.ipAddress ?? data.IpAddress ?? c.ipAddress,
              username: data.username ?? data.Username ?? c.username,

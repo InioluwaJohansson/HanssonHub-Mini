@@ -101,7 +101,7 @@ export default function Doors({ onBack }: DoorsProps) {
       <div className="flex flex-col gap-4">
         {doors.length > 0 ? (
           doors.filter(door => door.name?.toLowerCase().includes(searchQuery.toLowerCase())).map(door => (
-            <div key={door.id} className="border border-zinc-200 p-5 flex flex-col gap-4 bg-white rounded-2xl shadow-sm hover:shadow-md transition-shadow relative overflow-hidden">
+            <div key={door.id} className="border border-zinc-800 dark:border-zinc-200 p-5 flex flex-col gap-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:shadow-md transition-shadow relative overflow-hidden">
               <div className="flex justify-between items-center">
                 <div>
                   <p className="font-black text-zinc-900 text-base">{door.name}</p>
@@ -142,7 +142,7 @@ export default function Doors({ onBack }: DoorsProps) {
             </div>
           ))
         ) : (
-          <div className="flex flex-col items-center justify-center py-20 bg-zinc-50 rounded-3xl border border-dashed border-zinc-200 gap-4">
+          <div className="flex flex-col items-center justify-center py-20 bg-zinc-50 dark:bg-zinc-900 rounded-3xl border border-dashed border-zinc-800 dark:border-zinc-200 gap-4">
              <div className="p-4 bg-white rounded-full shadow-sm border border-zinc-100">
                 <DoorClosed size={48} className="text-zinc-300" />
              </div>

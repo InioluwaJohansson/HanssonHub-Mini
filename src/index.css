@@ -171,4 +171,11 @@ html.dark .bg-\[\#DCF8C6\] .text-emerald-700\/70 {
   animation: snap-loading 2s linear infinite;
 }
 
+/* Explicit contrast-adaptive card border support overriding legacy div.bg-white dark rules */
+html.dark .dark\:border-zinc-200,
+html.dark div.dark\:border-zinc-200 {
+  border-color: #e4e4e7 !important;
+}
+
+
 

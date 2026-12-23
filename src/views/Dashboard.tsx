@@ -1,12 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { Camera, ShieldCheck, ShieldAlert, FileText, LayoutDashboard, DoorClosed, Play, Pause, LoaderCircle, ChevronRight } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  ShieldCheck,
+  ShieldAlert,
+  FileText,
+  LayoutDashboard,
+  DoorClosed,
+  Play,
+  Pause,
+  LoaderCircle,
+  Radio,
+  Gauge,
+} from 'lucide-react';
 import { useLogs } from '../context/LogsContext';
 import { useData, parseActionSignalRPayload } from '../context/DataContext';
 import { motion } from 'motion/react';
-import { getImageUrl, activateDeactivateAction, getAllActions } from '../utils/api';
+import { activateDeactivateAction, getAllActions } from '../utils/api';
 import { formatRelativeTime } from '../utils/dateUtils';
 import { triggerHaptic } from '../utils/haptics';
 import { ViewType } from '../components/BottomNav';
+import { AuthImage } from '../components/AuthMedia';
+import { FilePriority } from '../utils/fileLoader';
+import { isUtilityVisibleForRole, UtilityType, UtilityComponent } from '../utils/utilityHelpers';
 
 interface DashboardProps {
   key?: React.Key;
@@ -15,8 +30,12 @@ interface DashboardProps {
 
 export default function Dashboard({ onNavigate }: DashboardProps) {
   const { logs, fetchLogs } = useLogs();
-  const { doors, cameras, actions, loading, setActions } = useData();
+  const { doors, cameras, actions, externals, utilities, loading, setActions } = useData();
   const [togglingActionId, setTogglingActionId] = useState<number | null>(null);
+  const [activeSlide, setActiveSlide] = useState(0);
+  const carouselRef = useRef<HTMLDivElement>(null);
+  const activeSlideRef = useRef(0);
+  const isCarouselPausedRef = useRef(false);
   
   useEffect(() => {
     if (logs.length === 0) {
@@ -67,7 +86,196 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
 
   // State checks
   const allDoorsLocked = doors.length > 0 && doors.every(d => d.isLocked);
+  const unlockedDoorsCount = doors.filter(d => !d.isLocked).length;
+  const activeActionsCount = actions.filter(a => a.actionActive ?? a.ActionActive ?? a.isActive ?? a.IsActive ?? false).length;
+  const triggeredExternalsCount = externals.filter(e => e.isTriggered ?? e.IsTriggered).length;
+  const activeExternalsCount = externals.filter(e => e.isActive ?? e.IsActive).length;
+  const visibleUtilities = utilities.filter(u => !u.isDeleted && isUtilityVisibleForRole(u.utilityType));
+  const activeUtilitiesCount = visibleUtilities.filter(u => u.isActive).length;
+  const emergencyAlertsCount = visibleUtilities.filter(
+    u =>
+      u.utilityType === UtilityType.Emergency &&
+      (u.isActive ||
+        u.utilityComponent === UtilityComponent.EmergencyMild ||
+        u.utilityComponent === UtilityComponent.EmergencySevere ||
+        u.utilityComponent === UtilityComponent.EmergencyCritical)
+  ).length;
   const recentLogs = logs.slice(0, 5);
+
+  const carouselCards: {
+    id: string;
+    title: string;
+    subtitle: string;
+    badge: string;
+    targetView: ViewType;
+    icon: React.ComponentType<{ size?: number }>;
+    cardClass: string;
+    iconBoxClass: string;
+    titleClass: string;
+    subtitleClass: string;
+    badgeClass: string;
+  }[] = [
+    {
+      id: 'security',
+      title: 'Security',
+      subtitle: allDoorsLocked ? 'All Secure' : 'Attention Required',
+      badge: allDoorsLocked ? 'Secured' : 'Doors Unlocked',
+      targetView: 'facilities',
+      icon: allDoorsLocked ? ShieldCheck : ShieldAlert,
+      cardClass: allDoorsLocked
+        ? 'border-zinc-800 dark:border-zinc-200 bg-emerald-50/70 dark:bg-emerald-950/30'
+        : 'border-zinc-800 dark:border-zinc-200 bg-amber-50/70 dark:bg-amber-950/30',
+      iconBoxClass: allDoorsLocked
+        ? 'border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400'
+        : 'border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400',
+      titleClass: allDoorsLocked ? 'text-emerald-950 dark:text-emerald-100' : 'text-amber-950 dark:text-amber-100',
+      subtitleClass: allDoorsLocked ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300',
+      badgeClass: allDoorsLocked
+        ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
+        : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200',
+    },
+    {
+      id: 'cameras',
+      title: 'Cameras',
+      subtitle: `${cameras.length} ${cameras.length === 1 ? 'Camera' : 'Cameras'} Online`,
+      badge: 'Live',
+      targetView: 'cameras',
+      icon: Camera,
+      cardClass: 'border-zinc-800 dark:border-zinc-200 bg-indigo-50/70 dark:bg-indigo-950/30',
+      iconBoxClass: 'border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400',
+      titleClass: 'text-indigo-950 dark:text-indigo-100',
+      subtitleClass: 'text-indigo-700 dark:text-indigo-300',
+      badgeClass: 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200',
+    },
+    {
+      id: 'doors',
+      title: 'Doors',
+      subtitle: `${doors.length} ${doors.length === 1 ? 'Door' : 'Doors'} Connected`,
+      badge: `${unlockedDoorsCount} Unlocked`,
+      targetView: 'doors',
+      icon: DoorClosed,
+      cardClass: 'border-zinc-800 dark:border-zinc-200 bg-purple-50/70 dark:bg-purple-950/30',
+      iconBoxClass: 'border-purple-200 dark:border-purple-800 text-purple-600 dark:text-purple-400',
+      titleClass: 'text-purple-950 dark:text-purple-100',
+      subtitleClass: 'text-purple-700 dark:text-purple-300',
+      badgeClass: 'bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-200',
+    },
+    {
+      id: 'actions',
+      title: 'Actions',
+      subtitle: `${actions.length} ${actions.length === 1 ? 'Action' : 'Actions'} Configured`,
+      badge: `${activeActionsCount} Active`,
+      targetView: 'actions',
+      icon: Play,
+      cardClass: 'border-zinc-800 dark:border-zinc-200 bg-blue-50/70 dark:bg-blue-950/30',
+      iconBoxClass: 'border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400',
+      titleClass: 'text-blue-950 dark:text-blue-100',
+      subtitleClass: 'text-blue-700 dark:text-blue-300',
+      badgeClass: 'bg-blue-100 dark:bg-blue-900/60 text-blue-800 dark:text-blue-200',
+    },
+    {
+      id: 'externals',
+      title: 'Externals',
+      subtitle: `${externals.length} ${externals.length === 1 ? 'External' : 'Externals'} Monitored`,
+      badge:
+        triggeredExternalsCount > 0
+          ? `${triggeredExternalsCount} Triggered`
+          : activeExternalsCount > 0
+          ? `${activeExternalsCount} Active`
+          : 'Perimeter Armed',
+      targetView: 'externals',
+      icon: Radio,
+      cardClass:
+        triggeredExternalsCount > 0
+          ? 'border-zinc-800 dark:border-zinc-200 bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-rose-500/30'
+          : 'border-zinc-800 dark:border-zinc-200 bg-teal-50/70 dark:bg-teal-950/30',
+      iconBoxClass:
+        triggeredExternalsCount > 0
+          ? 'border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400'
+          : 'border-teal-200 dark:border-teal-800 text-teal-600 dark:text-teal-400',
+      titleClass: triggeredExternalsCount > 0 ? 'text-rose-950 dark:text-rose-100' : 'text-teal-950 dark:text-teal-100',
+      subtitleClass: triggeredExternalsCount > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-teal-700 dark:text-teal-300',
+      badgeClass:
+        triggeredExternalsCount > 0
+          ? 'bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 animate-pulse'
+          : 'bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200',
+    },
+    {
+      id: 'utilities',
+      title: 'Utilities',
+      subtitle: `${visibleUtilities.length} Emergency ${visibleUtilities.length === 1 ? 'Utility' : 'Utilities'}`,
+      badge:
+        emergencyAlertsCount > 0
+          ? `${emergencyAlertsCount} Emergency`
+          : `${activeUtilitiesCount}/${visibleUtilities.length} Active`,
+      targetView: 'utilities',
+      icon: Gauge,
+      cardClass:
+        emergencyAlertsCount > 0
+          ? 'border-zinc-800 dark:border-zinc-200 bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-rose-500/30'
+          : 'border-zinc-800 dark:border-zinc-200 bg-sky-50/70 dark:bg-sky-950/30',
+      iconBoxClass:
+        emergencyAlertsCount > 0
+          ? 'border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400'
+          : 'border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400',
+      titleClass: emergencyAlertsCount > 0 ? 'text-rose-950 dark:text-rose-100' : 'text-sky-950 dark:text-sky-100',
+      subtitleClass: emergencyAlertsCount > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-sky-700 dark:text-sky-300',
+      badgeClass:
+        emergencyAlertsCount > 0
+          ? 'bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 animate-pulse'
+          : 'bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200',
+    },
+  ];
+
+  const scrollToSlide = (index: number) => {
+    const container = carouselRef.current;
+    if (!container) return;
+    const clamped = Math.max(0, Math.min(carouselCards.length - 1, index));
+    const slideEl = container.children[clamped] as HTMLElement | undefined;
+    if (slideEl) {
+      container.scrollTo({
+        left: slideEl.offsetLeft,
+        behavior: 'smooth',
+      });
+    }
+    activeSlideRef.current = clamped;
+    setActiveSlide(clamped);
+  };
+
+  const handleCarouselScroll = () => {
+    const container = carouselRef.current;
+    if (!container || container.children.length === 0) return;
+    const scrollLeft = container.scrollLeft;
+    let closestIdx = 0;
+    let minDist = Infinity;
+    for (let i = 0; i < container.children.length; i++) {
+      const child = container.children[i] as HTMLElement;
+      const dist = Math.abs(child.offsetLeft - scrollLeft);
+      if (dist < minDist) {
+        minDist = dist;
+        closestIdx = i;
+      }
+    }
+    if (closestIdx !== activeSlideRef.current) {
+      activeSlideRef.current = closestIdx;
+      setActiveSlide(closestIdx);
+    }
+  };
+
+  // Dynamically advance Facilities carousel cards automatically
+  useEffect(() => {
+    if (loading) return;
+    const totalSlides = carouselCards.length;
+    if (totalSlides <= 1) return;
+
+    const timer = window.setInterval(() => {
+      if (isCarouselPausedRef.current) return;
+      const nextIdx = (activeSlideRef.current + 1) % totalSlides;
+      scrollToSlide(nextIdx);
+    }, 3500);
+
+    return () => window.clearInterval(timer);
+  }, [loading, carouselCards.length]);
 
   if (loading) {
     return (
@@ -81,106 +289,90 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
   return (
     <div className="p-5 flex flex-col gap-3">
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="flex flex-col gap-1 mb-2">
-        <h3 className="text-3xl font-black text-zinc-800 flex items-center gap-2"><LayoutDashboard size={28} /> Dashboard</h3>
+        <h3 className="text-3xl font-black text-zinc-800 dark:text-zinc-100 flex items-center gap-2"><LayoutDashboard size={28} /> Dashboard</h3>
         <p className="text-xs text-zinc-500 font-medium tracking-wide">System overview and recent activity</p>
       </motion.div>
       
-      {/* Overview Stats Cards */}
-      <div className="grid grid-cols-1 gap-3">
-        {/* Card 1: Security Card (MUST be above Cameras card) */}
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }} 
-          animate={{ opacity: 1, scale: 1 }} 
-          transition={{ duration: 0.4, delay: 0.1 }}
-          onClick={() => {
-            if (onNavigate) {
-              triggerHaptic('medium');
-              onNavigate('facilities');
-            }
-          }}
-          className={`border p-4 flex items-center justify-between rounded-xl shadow-sm transition-all duration-300 ${onNavigate ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : ''} ${
-            allDoorsLocked 
-              ? 'border-emerald-100 bg-emerald-50/50 text-emerald-950' 
-              : 'border-amber-100 bg-amber-50/50 text-amber-950'
-          }`}
-        >
-          <div className="flex items-center gap-4">
-            <div className={`w-12 h-12 bg-white shadow-sm flex items-center justify-center rounded-xl border ${
-              allDoorsLocked ? 'border-emerald-100 text-emerald-600' : 'border-amber-100 text-amber-600'
-            }`}>
-              {allDoorsLocked ? <ShieldCheck size={24} /> : <ShieldAlert size={24} />}
-            </div>
-            <div>
-              <p className="font-bold tracking-tight">Security</p>
-              <p className={`text-xs font-bold tracking-tight mt-0.5 ${allDoorsLocked ? 'text-emerald-600' : 'text-amber-600'}`}>
-                {allDoorsLocked ? 'All Secure' : 'Attention Required'}
-              </p>
-            </div>
-          </div>
-          <span className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-md transition-colors duration-300 ${
-            allDoorsLocked ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-          }`}>
-            {allDoorsLocked ? 'Secured' : 'Doors Unlocked'}
+      {/* Overview Cards Carousel */}
+      <div
+        className="flex flex-col gap-2.5"
+        onMouseEnter={() => { isCarouselPausedRef.current = true; }}
+        onMouseLeave={() => { isCarouselPausedRef.current = false; }}
+        onTouchStart={() => { isCarouselPausedRef.current = true; }}
+        onTouchEnd={() => {
+          window.setTimeout(() => {
+            isCarouselPausedRef.current = false;
+          }, 2500);
+        }}
+      >
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+            Facilities ({activeSlide + 1}/{carouselCards.length})
           </span>
-        </motion.div>
+        </div>
 
-        {/* Card 2: Cameras Card */}
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }} 
-          animate={{ opacity: 1, scale: 1 }} 
-          transition={{ duration: 0.4, delay: 0.2 }}
-          onClick={() => {
-            if (onNavigate) {
-              triggerHaptic('medium');
-              onNavigate('cameras');
-            }
-          }}
-          className={`border border-indigo-100 p-4 bg-indigo-50/50 flex items-center justify-between rounded-xl shadow-sm transition-all ${onNavigate ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : ''}`}
+        <div
+          ref={carouselRef}
+          onScroll={handleCarouselScroll}
+          className="flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
         >
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 bg-white shadow-sm border border-indigo-100 flex items-center justify-center text-indigo-600 rounded-xl">
-              <Camera size={24} />
-            </div>
-            <div>
-              <p className="font-bold text-indigo-950 tracking-tight">Cameras</p>
-              <p className="text-xs text-indigo-600 font-medium tracking-tight mt-0.5">
-                {cameras.length} {cameras.length === 1 ? 'Camera' : 'Cameras'} Online
-              </p>
-            </div>
-          </div>
-          <span className="text-[10px] font-black uppercase px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-md">
-            Live
-          </span>
-        </motion.div>
+          {carouselCards.map((card, idx) => {
+            const Icon = card.icon;
+            return (
+              <motion.div
+                key={card.id}
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: 0.3, delay: idx * 0.04 }}
+                onClick={() => {
+                  if (onNavigate) {
+                    triggerHaptic('medium');
+                    onNavigate(card.targetView);
+                  }
+                }}
+                className={`w-[86%] shrink-0 snap-start border p-4 flex items-center justify-between rounded-2xl shadow-sm transition-all duration-300 ${
+                  onNavigate ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : ''
+                } ${card.cardClass}`}
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div
+                    className={`w-12 h-12 bg-white dark:bg-zinc-900 shadow-sm flex items-center justify-center rounded-xl border shrink-0 ${card.iconBoxClass}`}
+                  >
+                    <Icon size={24} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className={`font-black tracking-tight text-sm truncate ${card.titleClass}`}>{card.title}</p>
+                    <p className={`text-xs font-semibold tracking-tight mt-0.5 truncate ${card.subtitleClass}`}>
+                      {card.subtitle}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-md shrink-0 ml-2 ${card.badgeClass}`}
+                >
+                  {card.badge}
+                </span>
+              </motion.div>
+            );
+          })}
+        </div>
 
-        {/* Card 3: Doors Count Card */}
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }} 
-          animate={{ opacity: 1, scale: 1 }} 
-          transition={{ duration: 0.4, delay: 0.3 }}
-          onClick={() => {
-            if (onNavigate) {
-              triggerHaptic('medium');
-              onNavigate('doors');
-            }
-          }}
-          className={`border border-purple-100 p-4 bg-purple-50/50 flex items-center justify-between rounded-xl shadow-sm transition-all ${onNavigate ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : ''}`}
-        >
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 bg-white shadow-sm border border-purple-100 flex items-center justify-center text-purple-600 rounded-xl">
-              <DoorClosed size={24} />
-            </div>
-            <div>
-              <p className="font-bold text-purple-950 tracking-tight">Doors</p>
-              <p className="text-xs text-purple-600 font-medium tracking-tight mt-0.5">
-                {doors.length} {doors.length === 1 ? 'Door' : 'Doors'} Connected
-              </p>
-            </div>
-          </div>
-          <span className="text-[10px] font-black uppercase px-2.5 py-1 bg-purple-100 text-purple-800 rounded-md">
-            {doors.filter(d => !d.isLocked).length} Unlocked
-          </span>
-        </motion.div>
+        {/* Carousel Dot Indicators */}
+        <div className="flex items-center justify-center gap-1.5 pt-0.5">
+          {carouselCards.map((card, idx) => (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => scrollToSlide(idx)}
+              aria-label={`Go to ${card.title} card`}
+              className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                activeSlide === idx
+                  ? 'w-5 bg-indigo-600 dark:bg-indigo-400'
+                  : 'w-1.5 bg-zinc-300 dark:bg-zinc-700 hover:bg-zinc-400'
+              }`}
+            />
+          ))}
+        </div>
       </div>
 
       {/* Quick Actions Component (Displays at least 2 actions side-by-side) */}
@@ -204,10 +396,10 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
             return (
               <div 
                 key={actId ?? idx} 
-                className={`border p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm flex flex-col justify-between gap-3 relative overflow-hidden transition-all duration-200 ${
+                className={`border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm flex flex-col justify-between gap-3 relative overflow-hidden transition-all duration-200 ${
                   isActive 
-                    ? 'border-indigo-100 dark:border-indigo-950 ring-1 ring-indigo-50 dark:ring-indigo-950/30' 
-                    : 'border-zinc-200 dark:border-zinc-800'
+                    ? 'ring-1 ring-indigo-500/25' 
+                    : ''
                 }`}
               >
                 <div className="flex-1 min-w-0">
@@ -252,7 +444,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
           {actions.length < 2 && Array.from({ length: 2 - actions.length }).map((_, i) => (
             <div 
               key={`mock-${i}`} 
-              className="border border-dashed border-zinc-200 dark:border-zinc-800 p-3.5 bg-zinc-50/50 dark:bg-zinc-900/20 rounded-xl flex flex-col justify-center items-center gap-1.5 py-6"
+              className="border border-dashed border-zinc-800 dark:border-zinc-200 p-3.5 bg-zinc-50/50 dark:bg-zinc-900/20 rounded-xl flex flex-col justify-center items-center gap-1.5 py-6"
             >
               <Play size={18} className="text-zinc-300 dark:text-zinc-700" />
               <p className="text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-widest text-center">
@@ -279,17 +471,22 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
           <div className="flex flex-col gap-3">
             {recentLogs.map((log, index) => (
               <div key={log.Id ?? (log as any).id ?? index} className="flex flex-col">
-                <div className="bg-white p-3 rounded-xl border border-zinc-100 shadow-sm hover:shadow-md transition-shadow relative">
-                  <div className="flex items-center gap-3 mb-2 pb-2 border-b border-zinc-50">
+                <div className="bg-white dark:bg-zinc-900 p-3 rounded-xl border border-zinc-800 dark:border-zinc-200 shadow-sm hover:shadow-md transition-shadow relative">
+                  <div className="flex items-center gap-3 mb-2 pb-2 border-b border-zinc-100 dark:border-zinc-800">
                     {(() => {
                       const imageUrl = log.GetPersonDto?.GetPersonDetailsDto?.ImageUrl || (log as any).getPersonDto?.getPersonDetailsDto?.imageUrl;
                       const firstName = log.GetPersonDto?.GetPersonDetailsDto?.FirstName || (log as any).getPersonDto?.getPersonDetailsDto?.firstName || '?';
                       return imageUrl ? (
-                        <img 
-                          src={getImageUrl(imageUrl)} 
-                          alt="" 
-                          className="w-7 h-7 rounded-full border border-zinc-200 flex-shrink-0 object-cover" 
-                          referrerPolicy="no-referrer"
+                        <AuthImage
+                          src={imageUrl}
+                          alt={firstName}
+                          priority={FilePriority.LOW}
+                          className="w-7 h-7 rounded-full border border-zinc-200 flex-shrink-0 object-cover"
+                          fallback={
+                            <div className="w-7 h-7 rounded-full border border-zinc-200 flex-shrink-0 bg-slate-200 flex items-center justify-center font-bold text-slate-600 text-[10px] uppercase">
+                              {firstName.charAt(0)}
+                            </div>
+                          }
                         />
                       ) : (
                         <div className="w-7 h-7 rounded-full border border-zinc-200 flex-shrink-0 bg-slate-200 flex items-center justify-center font-bold text-slate-600 text-[10px] uppercase">
@@ -298,14 +495,14 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
                       );
                     })()}
                     <div className="flex-1 flex justify-between items-center">
-                      <p className="font-bold text-zinc-900 text-xs">{log.GetPersonDto?.GetPersonDetailsDto?.FirstName || (log as any).getPersonDto?.getPersonDetailsDto?.firstName} {log.GetPersonDto?.GetPersonDetailsDto?.LastName || (log as any).getPersonDto?.getPersonDetailsDto?.lastName}</p>
+                      <p className="font-bold text-zinc-900 dark:text-zinc-100 text-xs">{log.GetPersonDto?.GetPersonDetailsDto?.FirstName || (log as any).getPersonDto?.getPersonDetailsDto?.firstName} {log.GetPersonDto?.GetPersonDetailsDto?.LastName || (log as any).getPersonDto?.getPersonDetailsDto?.lastName}</p>
                       <p className="text-[9px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100 tracking-wider uppercase">{log.ActionType || (log as any).actionType}</p>
                     </div>
                   </div>
-                  <p className="text-xs text-zinc-600 font-medium">{log.LogDetails || (log as any).logDetails}</p>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-300 font-medium">{log.LogDetails || (log as any).logDetails}</p>
                   <div className="mt-2 flex justify-end">
-                     <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest block text-right">
-                       {formatRelativeTime(log.TimeOfAction || (log as any).timeOfAction)}
+                     <span className="text-[10px] font-bold text-zinc-400 lowercase tracking-widest block text-right">
+                       {formatRelativeTime(log.TimeOfAction || (log as any).timeOfAction).toLowerCase()}
                      </span>
                   </div>
                 </div>

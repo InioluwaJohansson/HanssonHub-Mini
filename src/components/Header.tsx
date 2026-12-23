@@ -1,7 +1,9 @@
 import { ViewType } from './BottomNav';
-import { getUserDetails, getImageUrl, getStoredAppNamesList } from '../utils/api';
+import { getUserDetails, getStoredAppNamesList } from '../utils/api';
 import { triggerHaptic } from '../utils/haptics';
 import ShieldHLogo from './ShieldHLogo';
+import { AuthImage } from './AuthMedia';
+import { FilePriority } from '../utils/fileLoader';
 
 export function Header({ setView }: { onLogout?: () => void; setView: (v: ViewType) => void }) {
   const user = getUserDetails();
@@ -37,6 +39,12 @@ export function Header({ setView }: { onLogout?: () => void; setView: (v: ViewTy
     }
   }
 
+  const initialsFallback = (
+    <span className="font-extrabold text-sm uppercase self-center tracking-tighter">
+      {name.charAt(0)}
+    </span>
+  );
+
   return (
     <header className="h-16 px-6 flex items-center justify-between bg-white shrink-0 relative z-40 shadow-[0_4px_0_0_#000]">
       <div className="text-xl text-zinc-900 select-none flex items-center tracking-tight gap-2.5">
@@ -57,11 +65,15 @@ export function Header({ setView }: { onLogout?: () => void; setView: (v: ViewTy
         className="w-8 h-8 rounded-full bg-[#3b82f6] text-white overflow-hidden border border-black flex justify-center items-center focus:outline-none transition-all hover:bg-blue-600 hover:scale-105 active:scale-95 shadow-sm cursor-pointer"
       >
         {image ? (
-          <img src={getImageUrl(image)} alt="User profile" className="w-full h-full object-cover" />
+          <AuthImage
+            src={image}
+            priority={FilePriority.NORMAL}
+            alt="User profile"
+            className="w-full h-full object-cover"
+            fallback={initialsFallback}
+          />
         ) : (
-          <span className="font-extrabold text-sm uppercase self-center tracking-tighter">
-            {name.charAt(0)}
-          </span>
+          initialsFallback
         )}
       </button>
     </header>

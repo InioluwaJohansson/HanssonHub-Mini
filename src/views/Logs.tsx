@@ -3,8 +3,9 @@ import { FileText, X, Activity, Clock, Info, Calendar, Search } from 'lucide-rea
 import { GetLogDto } from '../utils/mockData';
 import { useLogs } from '../context/LogsContext';
 import { motion } from 'motion/react';
-import { getImageUrl } from '../utils/api';
 import { formatRelativeTime } from '../utils/dateUtils';
+import { AuthImage } from '../components/AuthMedia';
+import { FilePriority } from '../utils/fileLoader';
 
 export default function Logs() {
   const { logs, hasMore, loading, fetchLogs, fetchLogsByDate, clearLogs } = useLogs();
@@ -126,24 +127,25 @@ export default function Logs() {
               initial={{ opacity: 0, x: -60 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-              className="border border-slate-200 p-4 bg-white rounded-xl shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-pointer flex items-center gap-4"
+              className="border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm hover:shadow-md transition-all cursor-pointer flex items-center gap-4"
               onClick={() => setSelectedLog(log)}
             >
               {(() => {
                 const imageUrl = log.GetPersonDto?.GetPersonDetailsDto?.ImageUrl || (log as any).getPersonDto?.getPersonDetailsDto?.imageUrl;
                 const firstName = log.GetPersonDto?.GetPersonDetailsDto?.FirstName || (log as any).getPersonDto?.getPersonDetailsDto?.firstName || '?';
-                return imageUrl ? (
-                  <img src={getImageUrl(imageUrl)} alt="" className="w-12 h-12 rounded-full border-2 border-slate-100 object-cover" />
-                ) : (
+                const initials = (
                   <div className="w-12 h-12 shrink-0 rounded-full border-2 border-slate-100 bg-slate-200 flex items-center justify-center font-bold text-slate-600 text-lg uppercase">
                     {firstName.charAt(0)}
                   </div>
                 );
+                return imageUrl ? (
+                  <AuthImage src={imageUrl} priority={FilePriority.LOW} alt="" className="w-12 h-12 shrink-0 rounded-full border-2 border-slate-100 object-cover" fallback={initials} />
+                ) : initials;
               })()}
               <div className="flex-1 min-w-0">
                 <div className="flex justify-between items-start">
                   <p className="text-sm font-bold text-slate-900 truncate">{log.GetPersonDto?.GetPersonDetailsDto?.FirstName || (log as any).getPersonDto?.getPersonDetailsDto?.firstName} {log.GetPersonDto?.GetPersonDetailsDto?.LastName || (log as any).getPersonDto?.getPersonDetailsDto?.lastName}</p>
-                  <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest shrink-0 ml-2 bg-slate-100 px-2 py-0.5 rounded-md">{formatRelativeTime(log.TimeOfAction || (log as any).timeOfAction)}</span>
+                  <span className="text-[10px] text-slate-500 font-bold lowercase tracking-widest shrink-0 ml-2 bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 rounded-md">{formatRelativeTime(log.TimeOfAction || (log as any).timeOfAction).toLowerCase()}</span>
                 </div>
                 <p className="text-xs font-semibold text-blue-600 mt-1">{log.ActionType || (log as any).actionType}</p>
               </div>
@@ -156,7 +158,7 @@ export default function Logs() {
           </div>
         )}
         {!loading && logs.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-20 bg-white rounded-3xl border border-dashed border-slate-200 gap-4">
+          <div className="flex flex-col items-center justify-center py-20 bg-white dark:bg-zinc-900 rounded-3xl border border-dashed border-zinc-800 dark:border-zinc-200 gap-4">
              <div className="p-4 bg-slate-50 rounded-full shadow-sm border border-slate-100">
                <FileText size={48} className="text-slate-300" />
              </div>
@@ -171,7 +173,7 @@ export default function Logs() {
       {selectedLog && (
         <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setSelectedLog(null)}>
           <div 
-            className="bg-white w-full max-w-sm rounded-[1.5rem] overflow-hidden shadow-2xl flex flex-col animate-in zoom-in-95 duration-200 border border-slate-200"
+            className="bg-white dark:bg-zinc-900 w-full max-w-sm rounded-[1.5rem] overflow-hidden shadow-2xl flex flex-col animate-in zoom-in-95 duration-200 border border-zinc-800 dark:border-zinc-200"
             onClick={(e) => e.stopPropagation()}
           >
             <header className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
@@ -187,13 +189,14 @@ export default function Logs() {
                   {(() => {
                     const imageUrl = selectedLog.GetPersonDto?.GetPersonDetailsDto?.ImageUrl || (selectedLog as any).getPersonDto?.getPersonDetailsDto?.imageUrl;
                     const firstName = selectedLog.GetPersonDto?.GetPersonDetailsDto?.FirstName || (selectedLog as any).getPersonDto?.getPersonDetailsDto?.firstName || '?';
-                    return imageUrl ? (
-                      <img src={getImageUrl(imageUrl)} alt="" className="w-16 h-16 rounded-full border-2 border-slate-200 shadow-sm object-cover" />
-                    ) : (
+                    const detailInitials = (
                       <div className="w-16 h-16 rounded-full border-2 border-slate-200 bg-slate-200 shadow-sm flex items-center justify-center font-bold text-slate-600 text-2xl uppercase">
                         {firstName.charAt(0)}
                       </div>
                     );
+                    return imageUrl ? (
+                      <AuthImage src={imageUrl} priority={FilePriority.NORMAL} alt="" className="w-16 h-16 rounded-full border-2 border-slate-200 shadow-sm object-cover" fallback={detailInitials} />
+                    ) : detailInitials;
                   })()}
                   <div className="absolute -bottom-1 -right-1 w-6 h-6 bg-emerald-500 rounded-full border-2 border-white flex items-center justify-center">
                     <Activity size={12} className="text-white" />
@@ -217,10 +220,10 @@ export default function Logs() {
                   <div className="mt-0.5"><Clock size={16} className="text-sky-600" /></div>
                   <div>
                     <p className="text-[10px] font-black text-sky-500 uppercase tracking-widest mb-0.5">Timestamp</p>
-                    <p className="text-sm font-medium text-sky-950">
-                      {formatRelativeTime(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction)}
-                      <span className="text-xs text-sky-700 font-normal block mt-0.5">
-                        {new Date(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction).toLocaleString()}
+                    <p className="text-sm font-medium text-sky-950 lowercase">
+                      {formatRelativeTime(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction).toLowerCase()}
+                      <span className="text-xs text-sky-700 font-normal block mt-0.5 lowercase">
+                        {new Date(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction).toLocaleString().toLowerCase()}
                       </span>
                     </p>
                   </div>

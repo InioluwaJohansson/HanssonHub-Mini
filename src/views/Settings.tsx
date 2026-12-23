@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut } from 'lucide-react';
+import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { isBiometricAvailable, authenticateBiometric, saveBiometricStoredToken, getBiometricStoredToken } from '../utils/biometrics';
-import { getToken, changePassword, changeAuthCode, getUserDetails, getBaseUrl, saveBaseUrl, api } from '../utils/api';
+import { getToken, changePassword, changeAuthCode, getUserDetails, getBaseUrl, saveBaseUrl, api, DeviceSessionDto, acceptDeviceSession, revokeDeviceSession } from '../utils/api';
 import { rebuildHubConnections, homeSecurityHubConnection, startHomeSecurityHub } from '../utils/signalr';
 import ConfirmAuthModal from '../components/ConfirmAuthModal';
 import { triggerHaptic } from '../utils/haptics';
@@ -63,9 +63,66 @@ function ModalInput({
   );
 }
 
-export default function Settings({ onBack, onLogout }: { onBack?: () => void, onLogout?: () => void, key?: string | React.Key }) {
+export default function Settings({ onBack, onLogout }: { onBack?: () => void, onLogout?: (skipApiLogout?: boolean) => Promise<void> | void, key?: string | React.Key }) {
   const userDetails = getUserDetails();
   const isOwner = String(userDetails?.RoleName || userDetails?.roleName || userDetails?.role || userDetails?.Role || '').toLowerCase() === 'owner';
+
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [ownerSessions, setOwnerSessions] = useState<(DeviceSessionDto & { eventType?: string; receivedAt?: string })[]>(() => {
+    try {
+      const raw = localStorage.getItem('owner_device_sessions');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [sessionActionBusy, setSessionActionBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOwner) return;
+    const syncOwnerSessions = () => {
+      try {
+        const raw = localStorage.getItem('owner_device_sessions');
+        setOwnerSessions(raw ? JSON.parse(raw) : []);
+      } catch {
+        setOwnerSessions([]);
+      }
+    };
+    window.addEventListener('device_session_event', syncOwnerSessions);
+    return () => {
+      window.removeEventListener('device_session_event', syncOwnerSessions);
+    };
+  }, [isOwner]);
+
+  const handleOwnerSessionAction = async (sessionId: string, action: 'accept' | 'revoke') => {
+    setSessionActionBusy(sessionId);
+    triggerHaptic('medium');
+    try {
+      if (action === 'accept') {
+        await acceptDeviceSession(sessionId);
+      } else {
+        await revokeDeviceSession(sessionId);
+      }
+      setOwnerSessions((prev) => {
+        const updated = prev.map((s) =>
+          s.sessionId === sessionId
+            ? {
+                ...s,
+                isTrusted: action === 'accept' ? true : s.isTrusted,
+                isRevoked: action === 'revoke' ? true : s.isRevoked,
+                eventType: action === 'accept' ? 'Accepted' : 'Revoked',
+              }
+            : s
+        );
+        localStorage.setItem('owner_device_sessions', JSON.stringify(updated));
+        return updated;
+      });
+    } catch (err) {
+      console.error(`Failed to ${action} device session:`, err);
+    } finally {
+      setSessionActionBusy(null);
+    }
+  };
 
   const [bioAvailable, setBioAvailable] = useState(false);
   const [bioEnabled, setBioEnabled] = useState(false);
@@ -398,7 +455,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
         }
 
         if (onLogout) {
-          onLogout();
+          await onLogout(false);
         } else {
           window.dispatchEvent(new Event('app_logout'));
         }
@@ -420,7 +477,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
         }
 
         if (onLogout) {
-          onLogout();
+          await onLogout(false);
         } else {
           window.dispatchEvent(new Event('app_logout'));
         }
@@ -737,6 +794,104 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           </div>
         )}
 
+        {/* Device Sessions Activity for Owners */}
+        {isOwner && ownerSessions.length > 0 && (
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-3.5 transition-colors">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
+                  <Monitor size={22} />
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Device Sessions</p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">Recent sign-in & session activity</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem('owner_device_sessions');
+                  setOwnerSessions([]);
+                }}
+                className="text-[11px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              {ownerSessions.map((session) => {
+                const isBusy = sessionActionBusy === session.sessionId;
+                return (
+                  <div
+                    key={session.sessionId}
+                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50 flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="p-2 rounded-lg bg-slate-200/70 dark:bg-zinc-700/60 text-slate-700 dark:text-zinc-200 shrink-0">
+                          {String(session.deviceType || '').toLowerCase() === 'mobile' ? (
+                            <Smartphone size={16} />
+                          ) : (
+                            <Laptop size={16} />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-zinc-100 truncate">
+                            {session.deviceName || session.deviceModel || 'Unknown Device'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                            {[session.browserName, session.browserVersion, session.operatingSystem].filter(Boolean).join(' · ') || 'Browser session'}
+                          </p>
+                          {(session.ipAddress || session.countryCode) && (
+                            <p className="text-[10px] text-slate-400 dark:text-zinc-500 mt-0.5 truncate">
+                              {[session.ipAddress, session.countryCode].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                          session.isRevoked
+                            ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                            : session.isTrusted
+                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {session.isRevoked ? 'Revoked' : session.isTrusted ? 'Trusted' : session.eventType || 'Pending'}
+                      </span>
+                    </div>
+
+                    {!session.isRevoked && (
+                      <div className="flex gap-2">
+                        {!session.isTrusted && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleOwnerSessionAction(session.sessionId, 'accept')}
+                            className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            {isBusy ? 'Processing...' : 'Accept'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleOwnerSessionAction(session.sessionId, 'revoke')}
+                          className="flex-1 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {isBusy ? 'Processing...' : 'Revoke'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Session Security & Logout Card */}
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
           <div className="flex items-center gap-3">
@@ -751,50 +906,57 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
 
           <div className="flex flex-col gap-3 pt-1">
             {/* Standard Logout (current device) */}
-            <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
+            <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400">
+                <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 shrink-0">
                   <LogOut size={18} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout</p>
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out from this device</p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isLoggingOut}
+                onClick={async () => {
                   triggerHaptic('medium');
-                  if (onLogout) {
-                    onLogout();
-                  } else {
-                    window.dispatchEvent(new Event('app_logout'));
+                  setIsLoggingOut(true);
+                  try {
+                    if (onLogout) {
+                      await onLogout(false);
+                    } else {
+                      window.dispatchEvent(new Event('app_logout'));
+                    }
+                  } finally {
+                    setIsLoggingOut(false);
                   }
                 }}
-                className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
               >
-                <LogOut size={13} />
-                <span>Logout</span>
+                {isLoggingOut ? <LoaderCircle size={13} className="animate-spin" /> : <LogOut size={13} />}
+                <span>{isLoggingOut ? 'Logging out...' : 'Logout'}</span>
               </button>
             </div>
 
             {/* Logout from all devices */}
-            <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
+            <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400">
+                <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 shrink-0">
                   <Smartphone size={18} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout From All Devices</p>
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out of all active sessions for your account</p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => {
                   triggerHaptic('heavy');
                   setShowLogoutDevicesConfirm(true);
                 }}
-                className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-95 text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 shadow-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-[0.99] text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
               >
                 <LogOut size={13} />
                 <span>Log Out</span>
@@ -803,12 +965,12 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
 
             {/* Logout all users (Owner only) */}
             {isOwner && (
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/40">
+              <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/40">
                 <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400">
+                  <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400 shrink-0">
                     <ShieldAlert size={18} />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Log Out All Users</p>
                       <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300">
@@ -819,11 +981,12 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => {
                     triggerHaptic('heavy');
                     setShowLogoutAllUsersConfirm(true);
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 shadow-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
                 >
                   <ShieldAlert size={13} />
                   <span>Log Out All</span>

@@ -15,9 +15,10 @@ activeHomeConnection.onreconnected(async () => {
   if (token) {
     try {
       await activeHomeConnection.invoke("AddPersonRole", token);
-      console.log('[SignalR] AddPersonRole invoked on reconnect.');
+      await activeHomeConnection.invoke("AddPerson", token);
+      console.log('[SignalR] AddPersonRole and AddPerson invoked on reconnect.');
     } catch (err) {
-      console.warn('[SignalR] Failed to invoke AddPersonRole on reconnect:', err);
+      console.warn('[SignalR] Failed to invoke AddPersonRole/AddPerson on reconnect:', err);
     }
   }
 });
@@ -46,7 +47,7 @@ export const homeSecurityHubConnection = new Proxy({}, {
         const methodMap = homeCallbackMap.get(methodName)!;
 
         const wrappedMethod = (...args: any[]) => {
-          console.log(`%c[SignalR HomeHub Event: "${methodName}"]`, 'color: #0088cc; font-weight: bold; font-size: 11px', 'Response:', args[0]);
+          console.log(`%c[SignalR HomeHub Event: "${methodName}"]`, 'color: #0088cc; font-weight: bold; font-size: 11px', 'Response:', ...args);
           newMethod(...args);
         };
         methodMap.set(newMethod, wrappedMethod);
@@ -139,9 +140,10 @@ export const rebuildHubConnections = async () => {
     if (token) {
       try {
         await activeHomeConnection.invoke("AddPersonRole", token);
-        console.log('[SignalR] AddPersonRole invoked on reconnect.');
+        await activeHomeConnection.invoke("AddPerson", token);
+        console.log('[SignalR] AddPersonRole and AddPerson invoked on reconnect.');
       } catch (err) {
-        console.warn('[SignalR] Failed to invoke AddPersonRole on reconnect:', err);
+        console.warn('[SignalR] Failed to invoke AddPersonRole/AddPerson on reconnect:', err);
       }
     }
   });
@@ -154,7 +156,7 @@ export const rebuildHubConnections = async () => {
     }
     const methodMap = homeCallbackMap.get(methodName)!;
     const wrappedMethod = (...args: any[]) => {
-      console.log(`%c[SignalR HomeHub Event: "${methodName}"]`, 'color: #0088cc; font-weight: bold; font-size: 11px', 'Response:', args[0]);
+      console.log(`%c[SignalR HomeHub Event: "${methodName}"]`, 'color: #0088cc; font-weight: bold; font-size: 11px', 'Response:', ...args);
       newMethod(...args);
     };
     methodMap.set(newMethod, wrappedMethod);

@@ -1,32 +1,30 @@
 import axios from 'axios';
+import { getDeviceSessionHeaders } from './deviceInfo';
+
+export const AUTH_CREDENTIALS_UPDATED_EVENT = 'hansson-auth-updated';
+
+const emitAuthCredentialsUpdated = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AUTH_CREDENTIALS_UPDATED_EVENT));
+  }
+};
 
 export const getBaseUrl = (): string => {
-  return localStorage.getItem('api_base_url') || 'https://kv5zhpcr-7190.uks1.devtunnels.ms';
+  return (localStorage.getItem('api_base_url') || 'https://kv5zhpcr-7190.uks1.devtunnels.ms').replace(/\/+$/, '');
 };
 //https://kv5zhpcr-7190.uks1.devtunnels.ms
 //https://q9l0xpmb-7190.uks1.devtunnels.ms/
 export const saveBaseUrl = (url: string) => {
   const cleanUrl = url.trim().replace(/\/+$/, '');
   localStorage.setItem('api_base_url', cleanUrl);
+  emitAuthCredentialsUpdated();
 };
 
 export const saveToken = (token: string) => {
   localStorage.setItem('auth_token', token);
+  emitAuthCredentialsUpdated();
 };
 
-export const saveBrowserId = (browserId: string) => {
-  if (browserId && typeof browserId === 'string') {
-    localStorage.setItem('browser_id', browserId.trim());
-  }
-};
-
-export const getBrowserId = (): string | null => {
-  return localStorage.getItem('browser_id');
-};
-
-export const clearBrowserId = () => {
-  localStorage.removeItem('browser_id');
-};
 
 export const getToken = () => {
   const theme = localStorage.getItem('app_theme');
@@ -141,8 +139,28 @@ export const extractServerMessageData = (res: any) => {
   const sentAt = parsedDate.toISOString();
   const formattedTime = parsedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-  const replyToMessageId = target.replyToMessageId || target.ReplyToMessageId || res.replyToMessageId || res.ReplyToMessageId;
-  const replyTo = target.replyTo || target.ReplyTo || res.replyTo || res.ReplyTo;
+  const rawReplyId =
+    target.replyMessageId ??
+    target.ReplyMessageId ??
+    target.replyToMessageId ??
+    target.ReplyToMessageId ??
+    res.replyMessageId ??
+    res.ReplyMessageId ??
+    res.replyToMessageId ??
+    res.ReplyToMessageId;
+  const replyMessageId = rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0 ? Number(rawReplyId) : undefined;
+  const replyToMessageId = replyMessageId;
+  const replyTo =
+    target.replyTo ||
+    target.ReplyTo ||
+    target.replyMessage ||
+    target.ReplyMessage ||
+    target.replyToMessage ||
+    target.ReplyToMessage ||
+    res.replyTo ||
+    res.ReplyTo ||
+    res.replyMessage ||
+    res.ReplyMessage;
   const attachments = target.attachments || target.Attachments || res.attachments || res.Attachments;
   const type = target.type ?? target.Type ?? res.type ?? res.Type;
   const senderPersonId = target.senderPersonId || target.SenderPersonId || res.senderPersonId || res.SenderPersonId;
@@ -153,6 +171,7 @@ export const extractServerMessageData = (res: any) => {
     content,
     sentAt,
     time: formattedTime,
+    replyMessageId,
     replyToMessageId,
     replyTo,
     attachments,
@@ -175,9 +194,11 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers['Authorization'] = `Bearer ${token}`;
   }
-  const browserId = getBrowserId();
-  if (browserId) {
-    config.headers['X-Browser-Id'] = browserId;
+  const deviceHeaders = getDeviceSessionHeaders();
+  for (const [key, value] of Object.entries(deviceHeaders)) {
+    if (value) {
+      config.headers[key] = value;
+    }
   }
   config.headers['accept'] = '*/*';
   return config;
@@ -216,36 +237,186 @@ export const loginUser = async (userName: string, password: string) => {
   return response.data;
 };
 
-export const fetchAndSaveBrowserId = async (): Promise<string | null> => {
-  const response = await api.get('/User/GetBrowserId', {
+export const logoutUser = async () => {
+  const response = await api.post('/User/Logout', '', {
     headers: {
       accept: '*/*',
     },
   });
-  const raw = response.data;
-  let browserId = '';
-  if (typeof raw === 'string') {
-    browserId = raw;
-  } else if (raw && typeof raw === 'object') {
-    browserId = String(
-      raw.browserId ??
-      raw.BrowserId ??
-      raw.data?.browserId ??
-      raw.data?.BrowserId ??
-      raw.Data?.browserId ??
-      raw.Data?.BrowserId ??
-      raw.data ??
-      raw.Data ??
-      raw.result ??
-      raw.Result ??
-      ''
-    );
+  return response.data;
+};
+
+export interface LocationCheckResult {
+  allowed: boolean;
+  message?: string;
+}
+
+export const checkLocationAvailability = async (): Promise<LocationCheckResult> => {
+  try {
+    const response = await api.get('/Country/GetLocation', {
+      headers: {
+        accept: '*/*',
+      },
+    });
+    const data = response.data;
+    if (data && typeof data === 'object') {
+      const status = data.status ?? data.Status;
+      if (status === false) {
+        return {
+          allowed: false,
+          message:
+            data.message ||
+            data.Message ||
+            'This App is not available in your location!',
+        };
+      }
+    }
+    return { allowed: true };
+  } catch (err: any) {
+    const errData = err?.response?.data;
+    if (errData && typeof errData === 'object') {
+      const status = errData.status ?? errData.Status;
+      if (status === false || err?.response?.status === 403) {
+        return {
+          allowed: false,
+          message:
+            errData.message ||
+            errData.Message ||
+            'This App is not available in your location!',
+        };
+      }
+    }
+    return { allowed: true };
   }
-  if (browserId && browserId !== 'undefined' && browserId !== 'null') {
-    saveBrowserId(browserId);
-    return browserId.trim();
+};
+
+export interface DeviceSessionDto {
+  id: number;
+  sessionId: string;
+  browserId: string;
+  personId: number;
+  deviceName?: string | null;
+  browserName?: string | null;
+  browserVersion?: string | null;
+  operatingSystem?: string | null;
+  deviceType?: string | null;
+  deviceModel?: string | null;
+  ipAddress?: string | null;
+  countryCode?: string | null;
+  createdAt?: string;
+  lastSeen?: string;
+  revokedAt?: string | null;
+  isRevoked: boolean;
+  isTrusted: boolean;
+}
+
+export const normalizeDeviceSessionDto = (raw: any): DeviceSessionDto | null => {
+  if (!raw) return null;
+
+  let current: any = raw;
+  if (typeof current === 'string') {
+    const trimmed = current.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        current = JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    } else {
+      return null;
+    }
   }
-  return null;
+
+  for (let depth = 0; depth < 3; depth++) {
+    if (!current || typeof current !== 'object') break;
+    const next =
+      current.result ??
+      current.Result ??
+      current.data ??
+      current.Data ??
+      current.deviceSession ??
+      current.DeviceSession ??
+      current.value ??
+      current.Value;
+    if (next && typeof next === 'object') {
+      current = next;
+    } else {
+      break;
+    }
+  }
+
+  if (!current || typeof current !== 'object') return null;
+
+  const rawSessionId =
+    current.sessionId ??
+    current.SessionId ??
+    current.id ??
+    current.Id ??
+    current.browserId ??
+    current.BrowserId;
+
+  const hasDeviceFields = Boolean(
+    current.deviceName ??
+      current.DeviceName ??
+      current.browserName ??
+      current.BrowserName ??
+      current.operatingSystem ??
+      current.OperatingSystem ??
+      current.deviceModel ??
+      current.DeviceModel
+  );
+
+  if (rawSessionId === undefined || rawSessionId === null || rawSessionId === '') {
+    if (!hasDeviceFields) return null;
+  }
+
+  const sessionId = String(rawSessionId ?? `session-${Date.now()}`);
+
+  return {
+    id: Number(current.id ?? current.Id ?? 0),
+    sessionId,
+    browserId: String(current.browserId ?? current.BrowserId ?? ''),
+    personId: Number(current.personId ?? current.PersonId ?? 0),
+    deviceName: current.deviceName ?? current.DeviceName ?? null,
+    browserName: current.browserName ?? current.BrowserName ?? null,
+    browserVersion: current.browserVersion ?? current.BrowserVersion ?? null,
+    operatingSystem: current.operatingSystem ?? current.OperatingSystem ?? null,
+    deviceType: current.deviceType ?? current.DeviceType ?? null,
+    deviceModel: current.deviceModel ?? current.DeviceModel ?? null,
+    ipAddress: current.ipAddress ?? current.IPAddress ?? current.ipaddress ?? null,
+    countryCode: current.countryCode ?? current.CountryCode ?? null,
+    createdAt: current.createdAt ?? current.CreatedAt,
+    lastSeen: current.lastSeen ?? current.LastSeen,
+    revokedAt: current.revokedAt ?? current.RevokedAt ?? null,
+    isRevoked: Boolean(current.isRevoked ?? current.IsRevoked ?? false),
+    isTrusted: Boolean(current.isTrusted ?? current.IsTrusted ?? false),
+  };
+};
+
+export const acceptDeviceSession = async (sessionId: string) => {
+  const response = await api.post(
+    `/DeviceSession/AcceptDeviceSession?sessionId=${encodeURIComponent(sessionId)}`,
+    '',
+    {
+      headers: {
+        accept: '*/*',
+      },
+    }
+  );
+  return response.data;
+};
+
+export const revokeDeviceSession = async (sessionId: string) => {
+  const response = await api.put(
+    `/DeviceSession/RevokeDeviceSession?sessionId=${encodeURIComponent(sessionId)}`,
+    '',
+    {
+      headers: {
+        accept: '*/*',
+      },
+    }
+  );
+  return response.data;
 };
 
 export const verifyAuthCode = async (authCode: string) => {
@@ -419,18 +590,30 @@ const blobToBase64 = (blob: Blob): Promise<string> => {
   });
 };
 
-export const sendMessage = async (data: { chatId: number; content?: string; type: number; attachments: any[]; replyToMessageId?: number }) => {
+export const sendMessage = async (data: {
+  chatId: number;
+  content?: string;
+  type: number;
+  attachments: any[];
+  replyToMessageId?: number | null;
+  replyMessageId?: number | null;
+}) => {
   const formData = new FormData();
+  const effectiveReplyId = data.replyToMessageId ?? data.replyMessageId;
   formData.append('ChatId', data.chatId.toString());
   formData.append('Content', data.content || '');
   formData.append('Type', data.type.toString());
-  formData.append('ReplyToMessageId', (data.replyToMessageId || 0).toString());
+  if (effectiveReplyId !== undefined && effectiveReplyId !== null && Number(effectiveReplyId) > 0) {
+    formData.append('ReplyToMessageId', Number(effectiveReplyId).toString());
+  }
 
   // Also append with prefix sendMessageDto. for maximum model binder compatibility
   formData.append('sendMessageDto.ChatId', data.chatId.toString());
   formData.append('sendMessageDto.Content', data.content || '');
   formData.append('sendMessageDto.Type', data.type.toString());
-  formData.append('sendMessageDto.ReplyToMessageId', (data.replyToMessageId || 0).toString());
+  if (effectiveReplyId !== undefined && effectiveReplyId !== null && Number(effectiveReplyId) > 0) {
+    formData.append('sendMessageDto.ReplyToMessageId', Number(effectiveReplyId).toString());
+  }
 
   if (data.attachments && data.attachments.length > 0) {
     for (let i = 0; i < data.attachments.length; i++) {
@@ -667,17 +850,82 @@ export const deleteUtility = async (utilityId: number | string) => {
   return response.data;
 };
 
+export const getAttachmentFilePointer = (att: any): string | undefined => {
+  if (!att) return undefined;
+  const raw = att.fileId ?? att.FileId ?? att.fileUrl ?? att.FileUrl ?? att.filePath ?? att.FilePath;
+  return raw ? String(raw) : undefined;
+};
+
+export const getRecordingFilePointer = (rec: any): string | undefined => {
+  if (!rec) return undefined;
+  const raw =
+    rec.fileId ??
+    rec.FileId ??
+    rec.recordingPath ??
+    rec.RecordingPath ??
+    rec.filePath ??
+    rec.FilePath ??
+    rec.url ??
+    rec.Url ??
+    rec.streamUrl ??
+    rec.StreamUrl;
+  return raw ? String(raw) : undefined;
+};
+
 export const getImageUrl = (img?: string) => {
   if (!img) return undefined;
-  if (img.startsWith('data:') || img.startsWith('http://') || img.startsWith('https://')) return img;
-  
-  // Check if it's base64 encoded string but doesn't have the data prefix
-  if (/^[a-zA-Z0-9+/=]+$/.test(img) && img.length > 100) {
-    return `data:image/jpeg;base64,${img}`;
+  const trimmed = img.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.includes('images.unsplash.com')) {
+    return trimmed;
   }
-  
-  const normalized = img.replace(/\\/g, '/');
-  const cleanPath = normalized.startsWith('/') ? normalized.slice(1) : normalized;
-  return `${getBaseUrl()}/storage/${cleanPath}`;
+
+  // Check if it's a long raw base64 encoded string without data prefix (not a fileId)
+  if (
+    trimmed.length > 150 &&
+    !trimmed.startsWith('FILE') &&
+    !trimmed.includes('/') &&
+    !trimmed.includes('?') &&
+    /^[a-zA-Z0-9+/=]+$/.test(trimmed)
+  ) {
+    return `data:image/jpeg;base64,${trimmed}`;
+  }
+
+  const fileIdMatch = trimmed.match(/[?&]fileId=([^&#]+)/i);
+  if (fileIdMatch && fileIdMatch[1]) {
+    let decoded = fileIdMatch[1];
+    try {
+      decoded = decodeURIComponent(fileIdMatch[1]);
+    } catch {
+      // keep raw
+    }
+    return `${getBaseUrl()}/Home_Security/Files/GetFileData?fileId=${encodeURIComponent(decoded)}`;
+  }
+
+  let fileId = trimmed;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      const qId = parsed.searchParams.get('fileId') || parsed.searchParams.get('FileId');
+      if (qId) {
+        fileId = qId;
+      } else {
+        const pathname = parsed.pathname.replace(/^\/+/, '');
+        fileId = pathname.toLowerCase().startsWith('storage/') ? pathname.slice('storage/'.length) : pathname;
+      }
+    } catch {
+      fileId = trimmed;
+    }
+  } else {
+    const normalized = trimmed.replace(/\\/g, '/').replace(/^\/+/, '');
+    fileId = normalized.toLowerCase().startsWith('storage/') ? normalized.slice('storage/'.length) : normalized;
+  }
+
+  return `${getBaseUrl()}/Home_Security/Files/GetFileData?fileId=${encodeURIComponent(fileId)}`;
 };
+
+export const getCameraHlsUrl = (cameraId: string | number): string => {
+  return `${getBaseUrl()}/Home_Security/Camera/${encodeURIComponent(String(cameraId))}/hls/live.m3u8`;
+};
+
 

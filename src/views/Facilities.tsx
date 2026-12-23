@@ -47,7 +47,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
   const facilityModules = [
     {
       id: 'cameras',
-      title: 'Cameras & Surveillance',
+      title: 'Cameras',
       badge: `${cameras.length} Active`,
       badgeColor: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border-purple-200 dark:border-purple-800',
       icon: Video,
@@ -60,7 +60,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
     },
     {
       id: 'doors',
-      title: 'Doors & Access Control',
+      title: 'Doors',
       badge: `${doors.filter(d => d.isLocked).length}/${doors.length} Locked`,
       badgeColor: allDoorsLocked 
         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -75,8 +75,8 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
     },
     {
       id: 'actions',
-      title: 'Automations & Actions',
-      badge: `${activeActionsCount} Active Macros`,
+      title: 'Actions',
+      badge: `${activeActionsCount} Active`,
       badgeColor: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
       icon: Play,
       iconColor: 'text-indigo-600 dark:text-indigo-400',
@@ -88,7 +88,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
     },
     {
       id: 'externals',
-      title: 'External Facilities',
+      title: 'Externals',
       badge: triggeredExternalsCount > 0
         ? `${triggeredExternalsCount} Triggered!`
         : `${activeExternalsCount > 0 ? `${activeExternalsCount} Active` : 'Perimeter Armed'}`,
@@ -108,7 +108,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
     },
     {
       id: 'utilities',
-      title: 'Utilities & Telemetry',
+      title: 'Utilities',
       badge: emergencyAlertsCount > 0
         ? `${emergencyAlertsCount} Emergency!`
         : `${activeUtilitiesCount}/${visibleUtilities.length} Active`,
@@ -141,7 +141,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
       </div>
 
       {/* Facilities Overview Status Card */}
-      <div className="border border-zinc-200/80 dark:border-zinc-800 bg-gradient-to-br from-zinc-50 to-zinc-100/60 dark:from-zinc-900 dark:to-zinc-800/50 p-4 rounded-2xl shadow-sm flex items-center justify-between">
+      <div className="border border-zinc-800 dark:border-zinc-200 bg-gradient-to-br from-zinc-50 to-zinc-100/60 dark:from-zinc-900 dark:to-zinc-800/50 p-4 rounded-2xl shadow-sm flex items-center justify-between">
         <div className="flex items-center gap-3.5">
           <div className="w-11 h-11 bg-white dark:bg-zinc-800 rounded-xl shadow-sm border border-zinc-200/80 dark:border-zinc-700 flex items-center justify-center text-purple-600 dark:text-purple-400">
             <Layers size={22} />
@@ -167,7 +167,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.25, delay: idx * 0.05 }}
               onClick={() => handleCardClick(mod.id as ViewType)}
-              className="border border-zinc-200 dark:border-zinc-800 p-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:shadow-md hover:border-zinc-300 dark:hover:border-zinc-700 active:scale-[0.99] transition-all cursor-pointer flex flex-col gap-3 group"
+              className="border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col gap-3 group"
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">

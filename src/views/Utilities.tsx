@@ -53,7 +53,7 @@ const getTypeMeta = (type: UtilityType, component?: UtilityComponent | null, isA
           icon: Siren,
           iconBg: 'bg-rose-100 dark:bg-rose-900/60 border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-300',
           badgeClass: 'bg-rose-600 text-white border-rose-500 animate-pulse',
-          accentBorder: 'border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20 ring-1 ring-rose-400/30',
+          accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-rose-50/40 dark:bg-rose-950/20 ring-2 ring-rose-500/40',
         };
       }
       if (isMild || isActive) {
@@ -61,14 +61,14 @@ const getTypeMeta = (type: UtilityType, component?: UtilityComponent | null, isA
           icon: ShieldAlert,
           iconBg: 'bg-amber-100 dark:bg-amber-900/50 border-amber-300 dark:border-amber-700 text-amber-600 dark:text-amber-300',
           badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800',
-          accentBorder: 'border-amber-200 dark:border-amber-800/60 bg-white dark:bg-zinc-900',
+          accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
         };
       }
       return {
         icon: Siren,
         iconBg: 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-500 dark:text-rose-400',
         badgeClass: 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     }
     case UtilityType.Water:
@@ -76,49 +76,49 @@ const getTypeMeta = (type: UtilityType, component?: UtilityComponent | null, isA
         icon: Droplets,
         iconBg: 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400',
         badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300 border-sky-200 dark:border-sky-800',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     case UtilityType.Gas:
       return {
         icon: Flame,
         iconBg: 'bg-orange-50 dark:bg-orange-950/60 border-orange-200 dark:border-orange-800 text-orange-600 dark:text-orange-400',
         badgeClass: 'bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300 border-orange-200 dark:border-orange-800',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     case UtilityType.Irrigation:
       return {
         icon: Sprout,
         iconBg: 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400',
         badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     case UtilityType.Electricity:
       return {
         icon: Zap,
         iconBg: 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400',
         badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     case UtilityType.HVAC:
       return {
         icon: Wind,
         iconBg: 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400',
         badgeClass: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     case UtilityType.Telecommunication:
       return {
         icon: Wifi,
         iconBg: 'bg-purple-50 dark:bg-purple-950/60 border-purple-200 dark:border-purple-800 text-purple-600 dark:text-purple-400',
         badgeClass: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border-purple-200 dark:border-purple-800',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
     default:
       return {
         icon: Gauge,
         iconBg: 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300',
         badgeClass: 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700',
-        accentBorder: 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900',
+        accentBorder: 'border-zinc-800 dark:border-zinc-200 bg-white dark:bg-zinc-900',
       };
   }
 };
@@ -620,7 +620,7 @@ export default function Utilities({ onBack }: UtilitiesProps) {
             );
           })
         ) : (
-          <div className="flex flex-col items-center justify-center py-16 bg-zinc-50 dark:bg-zinc-800/40 rounded-3xl border border-dashed border-zinc-200 dark:border-zinc-700 gap-3">
+          <div className="flex flex-col items-center justify-center py-16 bg-zinc-50 dark:bg-zinc-800/40 rounded-3xl border border-dashed border-zinc-800 dark:border-zinc-200 gap-3">
             <Siren size={40} className="text-zinc-300 dark:text-zinc-600" />
             <p className="text-sm font-bold text-zinc-900 dark:text-white">No emergency utilities found</p>
             <p className="text-xs text-zinc-400 text-center px-6">

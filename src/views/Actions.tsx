@@ -378,12 +378,10 @@ export default function Actions({ onBack }: ActionsProps) {
               return (
                 <div 
                   key={actId} 
-                  className={`border flex flex-col bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:shadow-md transition-all relative overflow-hidden ${
+                  className={`border border-zinc-800 dark:border-zinc-200 flex flex-col bg-white dark:bg-zinc-900 rounded-2xl shadow-sm hover:shadow-md transition-all relative overflow-hidden ${
                     isRecentlyTriggered 
-                      ? 'border-indigo-500 ring-2 ring-indigo-500/20' 
-                      : isActive 
-                      ? 'border-indigo-100 dark:border-indigo-900/40' 
-                      : 'border-zinc-200 dark:border-zinc-800'
+                      ? 'ring-2 ring-indigo-500/40' 
+                      : ''
                   }`}
                 >
                   <div 
@@ -442,7 +440,7 @@ export default function Actions({ onBack }: ActionsProps) {
             })}
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center py-20 bg-zinc-50 dark:bg-zinc-900/50 rounded-3xl border border-dashed border-zinc-200 dark:border-zinc-800 gap-4">
+          <div className="flex flex-col items-center justify-center py-20 bg-zinc-50 dark:bg-zinc-900/50 rounded-3xl border border-dashed border-zinc-800 dark:border-zinc-200 gap-4">
             <div className="p-4 bg-white dark:bg-zinc-800 rounded-full shadow-sm border border-zinc-100 dark:border-zinc-700">
               <Activity size={48} className="text-zinc-300 dark:text-zinc-600" />
             </div>

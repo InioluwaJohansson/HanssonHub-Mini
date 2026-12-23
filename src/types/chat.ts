@@ -45,6 +45,7 @@ export interface SendMessageDto {
   chatId: number;
   content?: string;
   type: MessageType;
+  replyToMessageId?: number | null;
   attachments: MessageAttachmentDto[];
 }
 
@@ -57,6 +58,7 @@ export interface ChatParticipantDto {
 }
 
 export interface GetMessageAttachmentDto {
+  fileId?: string;
   fileName: string;
   fileUrl?: string;
   filePath?: string;
@@ -73,6 +75,8 @@ export interface MessageDto {
   senderProfileImage?: string;
   content?: string;
   type: MessageType;
+  replyMessageId?: number | null;
+  replyToMessageId?: number | null;
   isEdited: boolean;
   isDeleted: boolean;
   sentAt: Date | string;
@@ -98,6 +102,8 @@ export interface RealtimeMessageDto {
   senderName: string;
   content?: string;
   type: MessageType;
+  replyMessageId?: number | null;
+  replyToMessageId?: number | null;
   sentAt: Date | string;
   attachments: MessageAttachmentDto[];
 }

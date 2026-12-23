@@ -521,12 +521,12 @@ export default function Externals({ onBack }: ExternalsProps) {
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className={`border p-4 rounded-2xl shadow-sm hover:shadow-md transition-all flex flex-col gap-3.5 ${
+                className={`border border-zinc-800 dark:border-zinc-200 p-4 rounded-2xl shadow-sm hover:shadow-md transition-all flex flex-col gap-3.5 ${
                   isTrig
-                    ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/80 ring-1 ring-rose-400/30'
+                    ? 'bg-rose-50/40 dark:bg-rose-950/20 ring-2 ring-rose-500/40'
                     : isAct
-                    ? 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
-                    : 'bg-zinc-50/70 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800/60 opacity-90'
+                    ? 'bg-white dark:bg-zinc-900'
+                    : 'bg-zinc-50/70 dark:bg-zinc-900/60 opacity-90'
                 }`}
               >
                 {/* Header Row */}
@@ -679,7 +679,7 @@ export default function Externals({ onBack }: ExternalsProps) {
             );
           })
         ) : (
-          <div className="flex flex-col items-center justify-center py-16 bg-zinc-50 dark:bg-zinc-800/40 rounded-3xl border border-dashed border-zinc-200 dark:border-zinc-700 gap-3">
+          <div className="flex flex-col items-center justify-center py-16 bg-zinc-50 dark:bg-zinc-800/40 rounded-3xl border border-dashed border-zinc-800 dark:border-zinc-200 gap-3">
             <Radio size={40} className="text-zinc-300 dark:text-zinc-600" />
             <p className="text-sm font-bold text-zinc-900 dark:text-white">No external devices match filter</p>
             <p className="text-xs text-zinc-400 text-center px-6">Check your search query or switch filter tab.</p>
