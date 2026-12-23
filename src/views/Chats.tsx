@@ -839,14 +839,57 @@ export default function Chats({
   const [activeCall, _setActiveCall] = useState<any | null>(null);
   const [incomingCall, _setIncomingCall] = useState<any | null>(null);
 
-  const enrichCallDto = (dto: any) => {
+  const getCurrentPersonId = () => {
+    if (currentUserIdRef.current && currentUserIdRef.current > 0) {
+      return Number(currentUserIdRef.current);
+    }
+    const u = getUserDetails();
+    const resolved = Number(u?.personId || u?.PersonId || u?.id || u?.Id || 0);
+    if (resolved > 0) {
+      currentUserIdRef.current = resolved;
+    }
+    return resolved;
+  };
+
+  const ensureChatGroupJoined = async (chatId: number | string | undefined | null) => {
+    const parsedId = Number(chatId);
+    if (!parsedId || isNaN(parsedId)) return;
+    try {
+      if (String(homeSecurityHubConnection.state) !== 'Connected') {
+        await startHomeSecurityHub();
+      }
+      if (String(homeSecurityHubConnection.state) === 'Connected') {
+        await homeSecurityHubConnection.invoke("JoinChat", parsedId);
+      }
+    } catch (err) {
+      console.warn(`[SignalR] Failed to ensure JoinChat for chatId=${parsedId}:`, err);
+    }
+  };
+
+  const invokeCallHub = async (methodName: 'Offer' | 'Answer' | 'IceCandidate' | 'ToggleCallItems', dto: any) => {
+    const token = localStorage.getItem('auth_token') || '';
+    if (!token) return;
+    try {
+      if (String(homeSecurityHubConnection.state) !== 'Connected') {
+        await startHomeSecurityHub();
+      }
+      if (String(homeSecurityHubConnection.state) === 'Connected') {
+        await homeSecurityHubConnection.invoke(methodName, dto, token);
+      }
+    } catch (err) {
+      console.warn(`[SignalR] Failed to invoke ${methodName}:`, err);
+    }
+  };
+
+  const enrichCallDto = (dto: any, existingCall?: any) => {
     if (!dto) return dto;
     const cid = dto.chatId || dto.ChatId;
-    let isGroup = dto.isGroup || dto.IsGroup || false;
+    let isGroup = dto.isGroup || dto.IsGroup || existingCall?.isGroup || existingCall?.IsGroup || false;
     let groupName = dto.chatName || dto.ChatName || dto.groupName || dto.GroupName;
     let imageUrl = dto.imageUrl || dto.ImageUrl;
 
-    const foundChat = cid ? localChatList.find(c => String(c.id) === String(cid)) : null;
+    const chatList = localChatListRef.current && localChatListRef.current.length > 0 ? localChatListRef.current : localChatList;
+    const foundChat = cid ? chatList.find(c => String(c.id) === String(cid)) : null;
     if (foundChat) {
       isGroup = isGroup || foundChat.isGroup || foundChat.IsGroup || false;
       if (!groupName) {
@@ -892,11 +935,17 @@ export default function Chats({
       });
     }
 
-    // Normalize each participant's properties for robust rendering
+    // Normalize each participant's properties while preserving existing media toggle states (isMuted/isCameraEnabled/isSharing)
+    const prevParticipants = existingCall?.participants || existingCall?.Participants || [];
     finalParticipants = finalParticipants.map((p: any) => {
       const pId = p.personId || p.PersonId || p.id || p.Id;
       const status = p.status !== undefined ? p.status : (p.Status !== undefined ? p.Status : 0);
+      const prevMatch = prevParticipants.find((ep: any) => Number(ep.personId || ep.PersonId || ep.id || ep.Id) === Number(pId));
+      const isMutedVal = p.isMuted !== undefined ? p.isMuted : (p.IsMuted !== undefined ? p.IsMuted : (prevMatch?.isMuted ?? prevMatch?.IsMuted ?? false));
+      const isCamVal = p.isCameraEnabled !== undefined ? p.isCameraEnabled : (p.IsCameraEnabled !== undefined ? p.IsCameraEnabled : (prevMatch?.isCameraEnabled ?? prevMatch?.IsCameraEnabled ?? true));
+      const isShareVal = p.isSharing !== undefined ? p.isSharing : (p.IsSharing !== undefined ? p.IsSharing : (prevMatch?.isSharing ?? prevMatch?.IsSharing ?? false));
       return {
+        ...prevMatch,
         ...p,
         personId: pId,
         PersonId: pId,
@@ -904,6 +953,12 @@ export default function Chats({
         Id: pId,
         status,
         Status: status,
+        isMuted: isMutedVal,
+        IsMuted: isMutedVal,
+        isCameraEnabled: isCamVal,
+        IsCameraEnabled: isCamVal,
+        isSharing: isShareVal,
+        IsSharing: isShareVal,
       };
     });
 
@@ -925,12 +980,12 @@ export default function Chats({
   const setActiveCall = (val: any) => {
     if (typeof val === 'function') {
       _setActiveCall((prev: any) => {
-        const res = enrichCallDto(val(prev));
+        const res = enrichCallDto(val(prev), prev);
         activeCallRef.current = res;
         return res;
       });
     } else {
-      const enriched = enrichCallDto(val);
+      const enriched = enrichCallDto(val, activeCallRef.current);
       activeCallRef.current = enriched;
       _setActiveCall(enriched);
     }
@@ -1299,9 +1354,12 @@ export default function Chats({
     if (isMissed) return;
     try {
       triggerHaptic('medium');
-      const token = localStorage.getItem('auth_token') || '';
       const callId = log.id || log.Id;
+      const callChatId = log.chatId || log.ChatId;
       const isVideoCall = log.type === 2 || log.Type === 2;
+      const currentUid = getCurrentPersonId();
+
+      await ensureChatGroupJoined(callChatId);
       
       await acceptCall(Number(callId))
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
@@ -1310,9 +1368,8 @@ export default function Chats({
         onNavigateToChats();
       }
 
-      const callChatId = log.chatId || log.ChatId;
       if (callChatId) {
-        const matchingChat = localChatList.find(c => Number(c.id) === Number(callChatId));
+        const matchingChat = localChatListRef.current.find(c => Number(c.id) === Number(callChatId));
         if (matchingChat) {
           setActiveChat(matchingChat);
         }
@@ -1346,10 +1403,10 @@ export default function Chats({
       const toggleDto = {
         callId: Number(callId),
         CallId: Number(callId),
-        chatId: parseInt(log.chatId || log.ChatId),
-        ChatId: parseInt(log.chatId || log.ChatId),
-        personId: Number(currentUserIdRef.current),
-        PersonId: Number(currentUserIdRef.current),
+        chatId: parseInt(callChatId),
+        ChatId: parseInt(callChatId),
+        personId: currentUid,
+        PersonId: currentUid,
         isMuted: isMutedRef.current,
         IsMuted: isMutedRef.current,
         isCameraEnabled: isCameraEnabledRef.current,
@@ -1357,9 +1414,7 @@ export default function Chats({
         isSharing: isScreenSharingRef.current,
         IsSharing: isScreenSharingRef.current
       };
-      if (String(homeSecurityHubConnection.state) === 'Connected') {
-        await homeSecurityHubConnection.invoke("ToggleCallItems", toggleDto, token).catch(e => console.warn("ToggleCallItems error on join:", e));
-      }
+      await invokeCallHub("ToggleCallItems", toggleDto);
 
       const queuedOffers = Object.values(pendingOffersRef.current);
       if (queuedOffers.length > 0) {
@@ -1369,16 +1424,7 @@ export default function Chats({
         }
       }
 
-      // Deterministic peer mesh initiation for already-connected peers with higher personId
-      const currentUid = Number(currentUserIdRef.current);
-      const participants = connectedCall.participants || connectedCall.Participants || [];
-      for (const p of participants) {
-        const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-        const pStatus = p.status !== undefined ? p.status : p.Status;
-        if (pId && pId !== currentUid && (pStatus === 1 || pStatus === 'Connected') && currentUid < pId && !peerConnectionsRef.current[pId]) {
-          await initiateWebRTCOffer(pId);
-        }
-      }
+      await reconcileConnectedPeers(activeCallRef.current || connectedCall);
     } catch (err) {
       console.error("Failed to join call from log", err);
     }
@@ -1564,12 +1610,14 @@ export default function Chats({
     stopRinging();
     playCallDisconnectSound();
 
-    if (localStream) {
-      localStream.getTracks().forEach(track => {
-        try { track.stop(); } catch (e) {}
-      });
-      setLocalStream(null);
-    }
+    setLocalStream(prev => {
+      if (prev) {
+        prev.getTracks().forEach(track => {
+          try { track.stop(); } catch (e) {}
+        });
+      }
+      return null;
+    });
 
     cleanupWebRTCResources();
 
@@ -1587,6 +1635,7 @@ export default function Chats({
     setCallDuration(0);
     setRemoteStreams({});
     setIsMuted(false);
+    setIsSpeakerMuted(false);
     setIsCameraEnabled(true);
     setIsScreenSharing(false);
     setIsCallMinimized(false);
@@ -1636,6 +1685,7 @@ export default function Chats({
             setLocalStream(updatedStream);
             if (localVideoRef.current) {
               localVideoRef.current.srcObject = updatedStream;
+              localVideoRef.current.play().catch(() => {});
             }
           } catch (vidErr) {
             console.warn("[WebRTC] Could not add video track to existing audio stream:", vidErr);
@@ -1680,6 +1730,7 @@ export default function Chats({
         }
         if (localVideoRef.current && video) {
           localVideoRef.current.srcObject = stream;
+          localVideoRef.current.play().catch(() => {});
         }
 
         try {
@@ -1781,7 +1832,7 @@ export default function Chats({
       if (event.candidate && activeCallRef.current) {
         const resolvedCallId = Number(callIdOverride || activeCallRef.current.id || activeCallRef.current.Id);
         const resolvedChatId = parseInt(String(chatIdOverride || activeCallRef.current.chatId || activeCallRef.current.ChatId));
-        const currentUid = Number(currentUserIdRef.current);
+        const currentUid = getCurrentPersonId();
         console.log(`[WebRTC] ICE candidate generated (partnerId=${partnerId}):`, {
           candidate: event.candidate.candidate,
           sdpMid: event.candidate.sdpMid,
@@ -1803,31 +1854,33 @@ export default function Chats({
           SdpMLineIndex: event.candidate.sdpMLineIndex
         };
 
-        const token = localStorage.getItem('auth_token') || '';
-        homeSecurityHubConnection.invoke("IceCandidate", candidateDto, token)
-          .catch(err => console.warn("[WebRTC] Failed to send IceCandidate via SignalR:", err));
+        invokeCallHub("IceCandidate", candidateDto);
       }
     };
 
     pc.ontrack = (event) => {
       console.log(`[WebRTC] Remote track received (partnerId=${partnerId}):`, event.track.kind, event.track.id);
-      if (event.streams && event.streams[0]) {
-        const incomingStream = event.streams[0];
-        setRemoteStreams(prev => ({
+      setRemoteStreams(prev => {
+        const existing = prev[partnerId];
+        const byId = new Map<string, MediaStreamTrack>();
+        if (existing) {
+          existing.getTracks().forEach(t => {
+            if (t.readyState !== 'ended') byId.set(t.id, t);
+          });
+        }
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach(t => {
+            if (t.readyState !== 'ended') byId.set(t.id, t);
+          });
+        }
+        if (event.track && event.track.readyState !== 'ended') {
+          byId.set(event.track.id, event.track);
+        }
+        return {
           ...prev,
-          [partnerId]: new MediaStream(incomingStream.getTracks())
-        }));
-      } else if (event.track) {
-        setRemoteStreams(prev => {
-          const existing = prev[partnerId];
-          const tracks = existing ? existing.getTracks().filter(t => t.id !== event.track.id) : [];
-          tracks.push(event.track);
-          return {
-            ...prev,
-            [partnerId]: new MediaStream(tracks)
-          };
-        });
-      }
+          [partnerId]: new MediaStream(Array.from(byId.values()))
+        };
+      });
     };
 
     return pc;
@@ -1848,15 +1901,22 @@ export default function Chats({
         pc.addTrack(track, stream);
       }
     });
+    // Also attach active screen-share video track in audio-only calls where stream lacks video tracks
+    if (isScreenSharingRef.current && screenStreamRef.current) {
+      screenStreamRef.current.getVideoTracks().forEach(screenTrack => {
+        if (screenTrack.readyState === 'live' && !pc.getSenders().some(s => s.track === screenTrack)) {
+          pc.addTrack(screenTrack, screenStreamRef.current!);
+        }
+      });
+    }
   };
 
   const sendOfferToPartner = async (partnerId: number, pc: RTCPeerConnection) => {
     const call = activeCallRef.current;
     if (!call) return;
-    const currentUid = Number(currentUserIdRef.current);
+    const currentUid = getCurrentPersonId();
     const callId = Number(call.id || call.Id);
     const chatId = parseInt(call.chatId || call.ChatId);
-    const token = localStorage.getItem('auth_token') || '';
 
     makingOfferRef.current[partnerId] = true;
     try {
@@ -1876,32 +1936,43 @@ export default function Chats({
         Sdp: offer.sdp || ''
       };
 
-      await homeSecurityHubConnection.invoke("Offer", offerDto, token);
+      await ensureChatGroupJoined(chatId);
+      await invokeCallHub("Offer", offerDto);
       console.log(`[WebRTC Caller] Offer sent via SignalR for partnerId=${partnerId}, callId=${callId}`);
     } finally {
       makingOfferRef.current[partnerId] = false;
     }
   };
 
-  const initiateWebRTCOffer = async (targetPartnerId?: number) => {
+  const initiateWebRTCOffer = async (targetPartnerId?: number, forceRenegotiate: boolean = false) => {
     console.log("[WebRTC Caller] Initiating WebRTC Offer(s)... targetPartnerId =", targetPartnerId);
     try {
       const call = activeCallRef.current;
       if (!call) return;
-      const currentUid = Number(currentUserIdRef.current);
+      const currentUid = getCurrentPersonId();
+      const isGroup = Boolean(call.isGroup || call.IsGroup);
 
       let partnerIds: number[] = [];
       if (targetPartnerId && Number(targetPartnerId) !== currentUid) {
         partnerIds = [Number(targetPartnerId)];
       } else {
         const participants = call?.participants || call?.Participants || [];
-        const connectedOrRinging = participants.filter((p: any) => {
+        const connectedParticipants = participants.filter((p: any) => {
           const pId = Number(p.personId || p.PersonId || p.id || p.Id);
           const pStatus = p.status !== undefined ? p.status : p.Status;
-          return pId !== currentUid && (pStatus === 1 || pStatus === "Connected" || pStatus === 0 || pStatus === "Ringing");
+          return pId !== currentUid && (pStatus === 1 || pStatus === "Connected");
         });
 
-        partnerIds = connectedOrRinging.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id));
+        partnerIds = connectedParticipants.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id));
+
+        if (partnerIds.length === 0 && !isGroup) {
+          const fallbackParticipants = participants.filter((p: any) => {
+            const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+            const pStatus = p.status !== undefined ? p.status : p.Status;
+            return pId !== currentUid && pStatus !== 2 && pStatus !== 3 && pStatus !== 4 && pStatus !== 'Declined' && pStatus !== 'Left' && pStatus !== 'Rejected' && pStatus !== 'Missed';
+          });
+          partnerIds = fallbackParticipants.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id));
+        }
 
         if (partnerIds.length === 0) {
           const fallbackPartnerId = Number(call?.callerPersonId || call?.CallerPersonId || 0);
@@ -1910,7 +1981,7 @@ export default function Chats({
           }
         }
 
-        if (partnerIds.length === 0) {
+        if (partnerIds.length === 0 && !isGroup) {
           const chatId = call?.chatId || call?.ChatId;
           const matchingChat = chatId ? localChatListRef.current.find(c => String(c.id) === String(chatId)) : activeChatRef.current;
           if (matchingChat?.participants) {
@@ -1938,6 +2009,10 @@ export default function Chats({
       const chatId = parseInt(call.chatId || call.ChatId);
 
       for (const partnerId of partnerIds) {
+        const existingPc = peerConnectionsRef.current[partnerId];
+        if (!forceRenegotiate && (makingOfferRef.current[partnerId] || (existingPc && existingPc.signalingState !== 'closed'))) {
+          continue;
+        }
         const pc = createOrGetPeerConnection(partnerId, callId, chatId);
         if (stream) {
           attachLocalTracksToPeer(pc, stream);
@@ -1949,12 +2024,56 @@ export default function Chats({
     }
   };
 
+  const reconcileConnectedPeers = async (callDto: any) => {
+    if (!callDto) return;
+    const currentUid = getCurrentPersonId();
+    if (!currentUid) return;
+
+    const callerId = Number(callDto.callerPersonId || callDto.CallerPersonId || 0);
+    const isCaller = callerId === currentUid;
+    const joinedPersonId = Number(callDto.personId || callDto.PersonId || callDto.joinedPersonId || callDto.JoinedPersonId || 0);
+    const participants = callDto.participants || callDto.Participants || [];
+
+    const candidatePeerIds = new Set<number>();
+    for (const p of participants) {
+      const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+      const pStatus = p.status !== undefined ? p.status : p.Status;
+      if (pId && pId !== currentUid && (pStatus === 1 || pStatus === 'Connected')) {
+        candidatePeerIds.add(pId);
+      }
+    }
+    if (joinedPersonId && joinedPersonId !== currentUid) {
+      candidatePeerIds.add(joinedPersonId);
+    }
+
+    if (isCaller) {
+      if (candidatePeerIds.size > 0) {
+        for (const pId of candidatePeerIds) {
+          const existing = peerConnectionsRef.current[pId];
+          if (!makingOfferRef.current[pId] && (!existing || existing.signalingState === 'closed')) {
+            await initiateWebRTCOffer(pId);
+          }
+        }
+      } else {
+        await initiateWebRTCOffer(undefined);
+      }
+    } else {
+      for (const pId of candidatePeerIds) {
+        const existing = peerConnectionsRef.current[pId];
+        // Caller initiates to non-callers; non-callers initiate deterministically to other non-callers with higher personId
+        if (pId !== callerId && currentUid < pId && !makingOfferRef.current[pId] && (!existing || existing.signalingState === 'closed')) {
+          await initiateWebRTCOffer(pId);
+        }
+      }
+    }
+  };
+
   const handleOffer = async (dto: any) => {
     console.log("[WebRTC Receiver] Received SDP Offer DTO:", { callId: dto?.callId ?? dto?.CallId, chatId: dto?.chatId ?? dto?.ChatId, personId: dto?.personId ?? dto?.PersonId });
     if (!dto) return;
 
     const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
-    const currentUid = Number(currentUserIdRef.current);
+    const currentUid = getCurrentPersonId();
     if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
       console.log("[WebRTC Receiver] Ignored SDP Offer originating from self.");
       return;
@@ -1978,9 +2097,10 @@ export default function Chats({
     }
 
     try {
-      const token = localStorage.getItem('auth_token') || '';
       const callId = Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id);
       const chatId = parseInt(String(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId));
+
+      await ensureChatGroupJoined(chatId);
 
       const pc = createOrGetPeerConnection(partnerId, callId, chatId);
 
@@ -2032,7 +2152,7 @@ export default function Chats({
         Sdp: answer.sdp || ''
       };
 
-      await homeSecurityHubConnection.invoke("Answer", answerDto, token);
+      await invokeCallHub("Answer", answerDto);
       console.log(`[WebRTC Receiver] Answer sent successfully via SignalR to callId=${answerDto.callId}`);
     } catch (err) {
       console.warn("[WebRTC Receiver] Failed to handle offer:", err);
@@ -2044,7 +2164,7 @@ export default function Chats({
     if (!dto) return;
 
     const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
-    const currentUid = Number(currentUserIdRef.current);
+    const currentUid = getCurrentPersonId();
     if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
       console.log("[WebRTC Caller] Ignored SDP Answer originating from self.");
       return;
@@ -2061,6 +2181,10 @@ export default function Chats({
       const partnerId = dtoPersonId || Number(dto.callerPersonId || dto.CallerPersonId || activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0);
       const pc = peerConnectionsRef.current[partnerId];
       if (pc) {
+        if (pc.signalingState !== 'have-local-offer') {
+          console.log(`[WebRTC Caller] Ignoring duplicate/unexpected Answer for partnerId=${partnerId} in state ${pc.signalingState}`);
+          return;
+        }
         const rawSdp = dto.sdp || dto.Sdp;
         const answerDescription = parseSdpPayload(rawSdp, 'answer');
         console.log(`[WebRTC] Remote SDP received (Answer, partnerId=${partnerId}):`, answerDescription.sdp);
@@ -2081,7 +2205,7 @@ export default function Chats({
     if (!dto) return;
 
     const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
-    const currentUid = Number(currentUserIdRef.current);
+    const currentUid = getCurrentPersonId();
     if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
       return;
     }
@@ -2145,6 +2269,7 @@ export default function Chats({
       setIsScreenSharing(false);
       setIsCameraEnabled(isVideoCall);
 
+      await ensureChatGroupJoined(targetChat.id);
       const response = await startCall(parseInt(targetChat.id), type);
       const callData = response?.data ?? response?.Data ?? response;
       if (callData) {
@@ -2168,9 +2293,12 @@ export default function Chats({
     if (!activeCall) return;
     try {
       triggerHaptic('medium');
-      const token = localStorage.getItem('auth_token') || '';
       const callId = activeCall.id || activeCall.Id;
+      const callChatId = activeCall.chatId || activeCall.ChatId;
       const isVideoCall = activeCall.type === 2 || activeCall.Type === 2;
+      const currentUid = getCurrentPersonId();
+
+      await ensureChatGroupJoined(callChatId);
       
       await acceptCall(Number(callId))
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
@@ -2181,9 +2309,8 @@ export default function Chats({
       }
 
       // Automatically open the matching chat room on call acceptance
-      const callChatId = activeCall.chatId || activeCall.ChatId;
       if (callChatId) {
-        const matchingChat = localChatList.find(c => Number(c.id) === Number(callChatId));
+        const matchingChat = localChatListRef.current.find(c => Number(c.id) === Number(callChatId));
         if (matchingChat) {
           setActiveChat(matchingChat);
         }
@@ -2217,10 +2344,10 @@ export default function Chats({
       const toggleDto = {
         callId: Number(callId),
         CallId: Number(callId),
-        chatId: parseInt(activeCall.chatId || activeCall.ChatId),
-        ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
-        personId: Number(currentUserIdRef.current),
-        PersonId: Number(currentUserIdRef.current),
+        chatId: parseInt(callChatId),
+        ChatId: parseInt(callChatId),
+        personId: currentUid,
+        PersonId: currentUid,
         isMuted: isMutedRef.current,
         IsMuted: isMutedRef.current,
         isCameraEnabled: isCameraEnabledRef.current,
@@ -2228,9 +2355,7 @@ export default function Chats({
         isSharing: isScreenSharingRef.current,
         IsSharing: isScreenSharingRef.current
       };
-      if (String(homeSecurityHubConnection.state) === 'Connected') {
-        await homeSecurityHubConnection.invoke("ToggleCallItems", toggleDto, token).catch(e => console.warn("ToggleCallItems error on accept:", e));
-      }
+      await invokeCallHub("ToggleCallItems", toggleDto);
 
       // Process any SDP offers that arrived while the incoming call was ringing
       const queuedOffers = Object.values(pendingOffersRef.current);
@@ -2241,16 +2366,7 @@ export default function Chats({
         }
       }
 
-      // In group calls, initiate offers deterministically to already-connected peers with higher personId
-      const currentUid = Number(currentUserIdRef.current);
-      const participants = connectedCall.participants || connectedCall.Participants || [];
-      for (const p of participants) {
-        const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-        const pStatus = p.status !== undefined ? p.status : p.Status;
-        if (pId && pId !== currentUid && (pStatus === 1 || pStatus === 'Connected') && currentUid < pId && !peerConnectionsRef.current[pId]) {
-          await initiateWebRTCOffer(pId);
-        }
-      }
+      await reconcileConnectedPeers(activeCallRef.current || connectedCall);
     } catch (err) {
       console.error("Failed to accept call", err);
     }
@@ -2323,21 +2439,21 @@ export default function Chats({
         });
       }
       
-      const token = localStorage.getItem('auth_token') || '';
-      await homeSecurityHubConnection.invoke("ToggleCallItems", { 
+      const currentUid = getCurrentPersonId();
+      await invokeCallHub("ToggleCallItems", { 
         callId: Number(activeCall.id || activeCall.Id), 
         chatId: parseInt(activeCall.chatId || activeCall.ChatId),
-        personId: Number(currentUserIdRef.current),
+        personId: currentUid,
         isMuted: nextMuted,
         isCameraEnabled: isCameraEnabledRef.current,
         isSharing: isScreenSharingRef.current,
         CallId: Number(activeCall.id || activeCall.Id), 
         ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
-        PersonId: Number(currentUserIdRef.current),
+        PersonId: currentUid,
         IsMuted: nextMuted,
         IsCameraEnabled: isCameraEnabledRef.current,
         IsSharing: isScreenSharingRef.current
-      }, token).catch(() => console.warn("Failed to invoke ToggleCallItems"));
+      });
     } catch (err) {
       console.warn("Failed to toggle microphone", err);
     }
@@ -2405,21 +2521,21 @@ export default function Chats({
         }
       }
       
-      const token = localStorage.getItem('auth_token') || '';
-      await homeSecurityHubConnection.invoke("ToggleCallItems", { 
+      const currentUid = getCurrentPersonId();
+      await invokeCallHub("ToggleCallItems", { 
         callId: Number(activeCall.id || activeCall.Id), 
         chatId: parseInt(activeCall.chatId || activeCall.ChatId),
-        personId: Number(currentUserIdRef.current),
+        personId: currentUid,
         isMuted: isMutedRef.current,
         isCameraEnabled: nextCam,
         isSharing: isScreenSharingRef.current,
         CallId: Number(activeCall.id || activeCall.Id), 
         ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
-        PersonId: Number(currentUserIdRef.current),
+        PersonId: currentUid,
         IsMuted: isMutedRef.current,
         IsCameraEnabled: nextCam,
         IsSharing: isScreenSharingRef.current
-      }, token).catch(() => console.warn("Failed to invoke ToggleCallItems"));
+      });
     } catch (err) {
       console.warn("Failed to toggle camera", err);
     }
@@ -2442,41 +2558,45 @@ export default function Chats({
       }
     }
 
-    if (restoreTrack && restoreTrack.readyState !== 'ended' && isCameraEnabledRef.current) {
-      Object.values(peerConnectionsRef.current).forEach((pc: RTCPeerConnection) => {
+    if (restoreTrack && restoreTrack.readyState !== 'ended') {
+      restoreTrack.enabled = isCameraEnabledRef.current;
+      for (const pc of Object.values(peerConnectionsRef.current) as RTCPeerConnection[]) {
         const senders = pc.getSenders();
-        const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+        const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => !s.track && pc.getTransceivers().some(t => t.sender === s && t.receiver.track?.kind === 'video'));
         if (videoSender) {
-          videoSender.replaceTrack(restoreTrack).catch(err => console.warn("replaceTrack restore camera failed", err));
+          await videoSender.replaceTrack(restoreTrack).catch(err => console.warn("replaceTrack restore camera failed", err));
         }
-      });
+      }
     } else {
-      Object.values(peerConnectionsRef.current).forEach((pc: RTCPeerConnection) => {
+      for (const pc of Object.values(peerConnectionsRef.current) as RTCPeerConnection[]) {
         const senders = pc.getSenders();
         const videoSender = senders.find(s => s.track && s.track.kind === 'video');
         if (videoSender) {
-          videoSender.replaceTrack(null).catch(() => {});
+          await videoSender.replaceTrack(null).catch(() => {});
         }
-      });
+      }
+    }
+    if (localVideoRef.current && currentLocalStream) {
+      localVideoRef.current.srcObject = currentLocalStream;
     }
     originalVideoTrackRef.current = null;
 
     if (activeCallRef.current) {
-      const token = localStorage.getItem('auth_token') || '';
-      await homeSecurityHubConnection.invoke("ToggleCallItems", {
+      const currentUid = getCurrentPersonId();
+      await invokeCallHub("ToggleCallItems", {
         callId: Number(activeCallRef.current.id || activeCallRef.current.Id),
         chatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
-        personId: Number(currentUserIdRef.current),
+        personId: currentUid,
         isMuted: isMutedRef.current,
         isCameraEnabled: isCameraEnabledRef.current,
         isSharing: false,
         CallId: Number(activeCallRef.current.id || activeCallRef.current.Id),
         ChatId: parseInt(activeCallRef.current.chatId || activeCallRef.current.ChatId),
-        PersonId: Number(currentUserIdRef.current),
+        PersonId: currentUid,
         IsMuted: isMutedRef.current,
         IsCameraEnabled: isCameraEnabledRef.current,
         IsSharing: false
-      }, token).catch(() => console.warn("Failed to invoke ToggleCallItems on screen share stop"));
+      });
     }
   };
 
@@ -2528,21 +2648,21 @@ export default function Chats({
           await stopScreenShareAndRestore();
         };
 
-        const token = localStorage.getItem('auth_token') || '';
-        await homeSecurityHubConnection.invoke("ToggleCallItems", { 
+        const currentUid = getCurrentPersonId();
+        await invokeCallHub("ToggleCallItems", { 
           callId: Number(activeCall.id || activeCall.Id), 
           chatId: parseInt(activeCall.chatId || activeCall.ChatId),
-          personId: Number(currentUserIdRef.current),
+          personId: currentUid,
           isMuted: isMutedRef.current,
           isCameraEnabled: isCameraEnabledRef.current,
           isSharing: true,
           CallId: Number(activeCall.id || activeCall.Id), 
           ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
-          PersonId: Number(currentUserIdRef.current),
+          PersonId: currentUid,
           IsMuted: isMutedRef.current,
           IsCameraEnabled: isCameraEnabledRef.current,
           IsSharing: true
-        }, token).catch(() => console.warn("Failed to invoke ToggleCallItems"));
+        });
       }
     } catch (err) {
       console.warn("Failed to toggle screen sharing", err);
@@ -2672,44 +2792,56 @@ export default function Chats({
 
   // Fetch Current User Details to determine isMe
   useEffect(() => {
-    try {
-      const user = getUserDetails();
-      if (user) {
-        setCurrentUserId(user.id || user.Id || 0);
-      }
-      const appNames = getStoredAppNamesList();
-      if (appNames) {
-        const possibleArrays = [
-          appNames,
-          appNames.personIdNames,
-          appNames.PersonIdNames,
-          appNames.personNamesId,
-          appNames.PersonNamesId,
-          appNames.result?.personIdNames,
-          appNames.result?.PersonIdNames,
-          appNames.result?.personNamesId,
-          appNames.result?.PersonNamesId,
-          appNames.Result?.personIdNames,
-          appNames.Result?.PersonIdNames,
-          appNames.Result?.personNamesId,
-          appNames.Result?.PersonNamesId,
-          appNames.data?.personIdNames,
-          appNames.data?.PersonIdNames,
-          appNames.data?.personNamesId,
-          appNames.data?.PersonNamesId,
-          appNames.Data?.personIdNames,
-          appNames.Data?.PersonIdNames,
-          appNames.Data?.personNamesId,
-          appNames.Data?.PersonNamesId,
-        ];
-        const foundArray = possibleArrays.find(arr => Array.isArray(arr));
-        if (foundArray) {
-          setAvailablePersons(foundArray);
+    const syncCurrentUserAndPersons = () => {
+      try {
+        const user = getUserDetails();
+        if (user) {
+          const resolvedId = Number(user.personId || user.PersonId || user.id || user.Id || 0);
+          if (resolvedId > 0) {
+            setCurrentUserId(resolvedId);
+          }
         }
+        const appNames = getStoredAppNamesList();
+        if (appNames) {
+          const possibleArrays = [
+            appNames,
+            appNames.personIdNames,
+            appNames.PersonIdNames,
+            appNames.personNamesId,
+            appNames.PersonNamesId,
+            appNames.result?.personIdNames,
+            appNames.result?.PersonIdNames,
+            appNames.result?.personNamesId,
+            appNames.result?.PersonNamesId,
+            appNames.Result?.personIdNames,
+            appNames.Result?.PersonIdNames,
+            appNames.Result?.personNamesId,
+            appNames.Result?.PersonNamesId,
+            appNames.data?.personIdNames,
+            appNames.data?.PersonIdNames,
+            appNames.data?.personNamesId,
+            appNames.data?.PersonNamesId,
+            appNames.Data?.personIdNames,
+            appNames.Data?.PersonIdNames,
+            appNames.Data?.personNamesId,
+            appNames.Data?.PersonNamesId,
+          ];
+          const foundArray = possibleArrays.find(arr => Array.isArray(arr));
+          if (foundArray) {
+            setAvailablePersons(foundArray);
+          }
+        }
+      } catch (err) {
+        console.warn("Could not retrieve current user details", err);
       }
-    } catch (err) {
-      console.warn("Could not retrieve current user details", err);
-    }
+    };
+    syncCurrentUserAndPersons();
+    window.addEventListener('storage', syncCurrentUserAndPersons);
+    window.addEventListener('app_names_updated', syncCurrentUserAndPersons);
+    return () => {
+      window.removeEventListener('storage', syncCurrentUserAndPersons);
+      window.removeEventListener('app_names_updated', syncCurrentUserAndPersons);
+    };
   }, []);
 
   // Send active chat room joining update when user switches active chat
@@ -3637,7 +3769,9 @@ export default function Chats({
         const callDto = payload;
         console.log("[SignalR Event: UpdateChat] IncomingCall received:", callDto);
         if (callDto) {
-          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === Number(currentUserIdRef.current);
+          const currentUid = getCurrentPersonId();
+          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+          ensureChatGroupJoined(callDto.chatId || callDto.ChatId);
           if (!isCaller) {
             setIncomingCall(callDto);
             setActiveCall(callDto);
@@ -3656,29 +3790,45 @@ export default function Chats({
         const callDto = payload;
         console.log("[SignalR Event: UpdateChat] CallAccepted received:", callDto);
         if (callDto) {
+          const currentUid = getCurrentPersonId();
+          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+          const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+          const incomingId = Number(callDto.id || callDto.Id || 0);
+          if (activeId && incomingId && activeId !== incomingId) {
+            updateCallInLogs(callDto);
+            return;
+          }
+          const wasAlreadyConnected = callStateRef.current === 'connected';
           setActiveCall(callDto);
           setCallState('connected');
-          stopRinging();
-          playCallConnectSound();
-          
-          setCallDuration(0);
-          if (callTimerRef.current) clearInterval(callTimerRef.current);
-          callTimerRef.current = setInterval(() => {
-            setCallDuration(prev => prev + 1);
-          }, 1000);
-          
-          const currentUid = Number(currentUserIdRef.current);
-          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
-          const joinedPersonId = Number(callDto.personId || callDto.PersonId || 0);
-          if (isCaller) {
-            setTimeout(() => {
-              initiateWebRTCOffer(joinedPersonId && joinedPersonId !== currentUid ? joinedPersonId : undefined);
-            }, 300);
-          } else if (joinedPersonId && joinedPersonId !== currentUid && currentUid < joinedPersonId && !peerConnectionsRef.current[joinedPersonId]) {
-            setTimeout(() => {
-              initiateWebRTCOffer(joinedPersonId);
-            }, 300);
+          if (!wasAlreadyConnected) {
+            stopRinging();
+            playCallConnectSound();
+            setCallDuration(0);
+            if (callTimerRef.current) clearInterval(callTimerRef.current);
+            callTimerRef.current = setInterval(() => {
+              setCallDuration(prev => prev + 1);
+            }, 1000);
+            if (isCaller) {
+              invokeCallHub("ToggleCallItems", {
+                callId: incomingId,
+                chatId: parseInt(callDto.chatId || callDto.ChatId),
+                personId: currentUid,
+                isMuted: isMutedRef.current,
+                isCameraEnabled: isCameraEnabledRef.current,
+                isSharing: isScreenSharingRef.current,
+                CallId: incomingId,
+                ChatId: parseInt(callDto.chatId || callDto.ChatId),
+                PersonId: currentUid,
+                IsMuted: isMutedRef.current,
+                IsCameraEnabled: isCameraEnabledRef.current,
+                IsSharing: isScreenSharingRef.current
+              });
+            }
           }
+          setTimeout(() => {
+            reconcileConnectedPeers(activeCallRef.current || callDto);
+          }, 200);
           updateCallInLogs(callDto);
         }
       } else if (eventName === "CallParticipantJoined" || eventName === "CallParticipantConnected") {
@@ -3687,16 +3837,9 @@ export default function Chats({
         if (callDto) {
           setActiveCall(callDto);
           updateCallInLogs(callDto);
-          const currentUid = Number(currentUserIdRef.current);
-          const joinedPersonId = Number(callDto.personId || callDto.PersonId || callDto.joinedPersonId || callDto.JoinedPersonId || 0);
-          const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
-          if (joinedPersonId && joinedPersonId !== currentUid && !peerConnectionsRef.current[joinedPersonId]) {
-            if (isCaller || currentUid < joinedPersonId) {
-              setTimeout(() => {
-                initiateWebRTCOffer(joinedPersonId);
-              }, 300);
-            }
-          }
+          setTimeout(() => {
+            reconcileConnectedPeers(activeCallRef.current || callDto);
+          }, 200);
         }
       } else if (eventName === "CallParticipantLeft" || eventName === "ParticipantLeft") {
         console.log(`[SignalR Event: UpdateChat] Participant Left received (${eventName}):`, payload);
@@ -3756,7 +3899,9 @@ export default function Chats({
       console.log("[HOME_SIGNALR_EVENT: IncomingCall Direct]", payload);
       const callDto = extractPayload(payload);
       if (!callDto) return;
-      const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === Number(currentUserIdRef.current);
+      const currentUid = getCurrentPersonId();
+      const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+      ensureChatGroupJoined(callDto.chatId || callDto.ChatId);
       if (!isCaller) {
         setIncomingCall(callDto);
         setActiveCall(callDto);
@@ -3776,29 +3921,49 @@ export default function Chats({
       console.log("[HOME_SIGNALR_EVENT: CallAccepted Direct]", payload);
       const callDto = extractPayload(payload);
       if (!callDto) return;
+      const currentUid = getCurrentPersonId();
+      const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
+      const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+      const incomingId = Number(callDto.id || callDto.Id || 0);
+      if (activeId && incomingId && activeId !== incomingId) {
+        updateCallInLogs(callDto);
+        return;
+      }
+      if (!activeId && !isCaller && callStateRef.current === 'idle') {
+        updateCallInLogs(callDto);
+        return;
+      }
+      const wasAlreadyConnected = callStateRef.current === 'connected';
       setActiveCall(callDto);
       setCallState('connected');
-      stopRinging();
-      playCallConnectSound();
-      
-      setCallDuration(0);
-      if (callTimerRef.current) clearInterval(callTimerRef.current);
-      callTimerRef.current = setInterval(() => {
-        setCallDuration(prev => prev + 1);
-      }, 1000);
-      
-      const currentUid = Number(currentUserIdRef.current);
-      const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
-      const joinedPersonId = Number(callDto.personId || callDto.PersonId || callDto.joinedPersonId || callDto.JoinedPersonId || 0);
-      if (isCaller) {
-        setTimeout(() => {
-          initiateWebRTCOffer(joinedPersonId && joinedPersonId !== currentUid ? joinedPersonId : undefined);
-        }, 300);
-      } else if (joinedPersonId && joinedPersonId !== currentUid && currentUid < joinedPersonId && !peerConnectionsRef.current[joinedPersonId]) {
-        setTimeout(() => {
-          initiateWebRTCOffer(joinedPersonId);
-        }, 300);
+      if (!wasAlreadyConnected) {
+        stopRinging();
+        playCallConnectSound();
+        setCallDuration(0);
+        if (callTimerRef.current) clearInterval(callTimerRef.current);
+        callTimerRef.current = setInterval(() => {
+          setCallDuration(prev => prev + 1);
+        }, 1000);
+        if (isCaller) {
+          invokeCallHub("ToggleCallItems", {
+            callId: incomingId,
+            chatId: parseInt(callDto.chatId || callDto.ChatId),
+            personId: currentUid,
+            isMuted: isMutedRef.current,
+            isCameraEnabled: isCameraEnabledRef.current,
+            isSharing: isScreenSharingRef.current,
+            CallId: incomingId,
+            ChatId: parseInt(callDto.chatId || callDto.ChatId),
+            PersonId: currentUid,
+            IsMuted: isMutedRef.current,
+            IsCameraEnabled: isCameraEnabledRef.current,
+            IsSharing: isScreenSharingRef.current
+          });
+        }
       }
+      setTimeout(() => {
+        reconcileConnectedPeers(activeCallRef.current || callDto);
+      }, 200);
       updateCallInLogs(callDto);
     };
 
@@ -8585,7 +8750,8 @@ export default function Chats({
                               const isParticipantMuted = p.isMuted !== undefined ? p.isMuted : p.IsMuted;
                               const isParticipantCameraEnabled = p.isCameraEnabled !== undefined ? p.isCameraEnabled : (p.IsCameraEnabled !== undefined ? p.IsCameraEnabled : true);
                               const isParticipantSharing = p.isSharing !== undefined ? p.isSharing : (p.IsSharing !== undefined ? p.IsSharing : false);
-                              const showVideo = rStream && isParticipantCameraEnabled;
+                              const hasRemoteVideoTrack = !!(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
+                              const showVideo = rStream && (isParticipantSharing || (isParticipantCameraEnabled && hasRemoteVideoTrack));
 
                               return (
                                 <div key={pId} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden relative flex items-center justify-center min-h-[140px]">
@@ -8601,10 +8767,12 @@ export default function Chats({
                                       ref={(el) => {
                                         if (el && el.srcObject !== rStream) {
                                           el.srcObject = rStream;
+                                          el.play().catch(() => {});
                                         }
                                       }}
                                       autoPlay
                                       playsInline
+                                      muted
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (
@@ -8695,10 +8863,12 @@ export default function Chats({
                               ref={(el) => {
                                 if (el && el.srcObject !== rStream) {
                                   el.srcObject = rStream;
+                                  el.play().catch(() => {});
                                 }
                               }}
                               autoPlay
                               playsInline
+                              muted
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -8983,6 +9153,7 @@ export default function Chats({
                           if (el) {
                             if (el.srcObject !== stream) {
                               el.srcObject = stream;
+                              el.play().catch(() => {});
                             }
                             el.muted = isSpeakerMuted;
                           }
@@ -9005,6 +9176,7 @@ export default function Chats({
                           localVideoRef.current = el;
                           if (el && el.srcObject !== localStream) {
                             el.srcObject = localStream;
+                            el.play().catch(() => {});
                           }
                         }}
                         autoPlay
@@ -9296,9 +9468,10 @@ export default function Chats({
                     
                     // Request actual browser permissions
                     try {
+                      const isVideoModalCall = pendingCallType ? pendingCallType === 2 : (activeCall?.type === 2 || activeCall?.Type === 2);
                       const stream = await navigator.mediaDevices.getUserMedia({
                         audio: true,
-                        video: { width: 640, height: 480, facingMode: 'user' }
+                        video: isVideoModalCall ? { width: 640, height: 480, facingMode: 'user' } : false
                       });
                       
                       // Stop the tracks immediately because startLocalStream will request and bind them

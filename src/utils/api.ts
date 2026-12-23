@@ -1,5 +1,28 @@
 import axios from 'axios';
 import { getDeviceSessionHeaders } from './deviceInfo';
+import { filterViewableEntities } from './accessControl';
+
+const filterResponseEntities = (payload: any) => {
+  if (!payload) return payload;
+  if (Array.isArray(payload)) {
+    return filterViewableEntities(payload);
+  }
+  if (typeof payload === 'object') {
+    if (Array.isArray(payload.data)) {
+      return { ...payload, data: filterViewableEntities(payload.data) };
+    }
+    if (Array.isArray(payload.Data)) {
+      return { ...payload, Data: filterViewableEntities(payload.Data) };
+    }
+    if (Array.isArray(payload.result)) {
+      return { ...payload, result: filterViewableEntities(payload.result) };
+    }
+    if (Array.isArray(payload.Result)) {
+      return { ...payload, Result: filterViewableEntities(payload.Result) };
+    }
+  }
+  return payload;
+};
 
 export const AUTH_CREDENTIALS_UPDATED_EVENT = 'hansson-auth-updated';
 
@@ -447,12 +470,12 @@ export const getAllDoorsByDoorType = async (doorType: number = 3) => {
   const response = await api.post('/Door/GetAllDoorsByDoorType', null, {
     params: { doorType }
   });
-  return response.data;
+  return filterResponseEntities(response.data);
 };
 
 export const getAllDoors = async () => {
   const response = await api.post('/Door/GetAllDoors');
-  return response.data;
+  return filterResponseEntities(response.data);
 };
 
 export const unlockDoor = async (id: number | string) => {
@@ -472,7 +495,7 @@ export const updateDoor = async (door: any) => {
 
 export const getAllCameras = async () => {
   const response = await api.post('/Camera/GetAllCameras');
-  return response.data;
+  return filterResponseEntities(response.data);
 };
 
 export const changePassword = async (data: any) => {
@@ -722,7 +745,7 @@ export const activateDeactivateAction = async (id: number) => {
 
 export const getAllExternals = async () => {
   const response = await api.post('/External/GetAllExternals', '');
-  return response.data;
+  return filterResponseEntities(response.data);
 };
 
 export const updateExternal = async (external: any) => {

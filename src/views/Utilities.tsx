@@ -35,6 +35,7 @@ import {
   getUtilityTypeLabel,
   getUtilityComponentLabel,
   mapRawUtility,
+  isSwimmingPoolComponent,
 } from '../utils/utilityHelpers';
 
 interface UtilitiesProps {
@@ -420,8 +421,10 @@ export default function Utilities({ onBack }: UtilitiesProps) {
               : null;
 
             const isWaterType = u.utilityType === UtilityType.Water;
+            const isSwimmingPool = isSwimmingPoolComponent(u.utilityComponent, u.utilityComponentName);
             const hasWaterTelemetry =
               isWaterType &&
+              !isSwimmingPool &&
               (u.currentWaterLevel !== null && u.currentWaterLevel !== undefined ||
                 u.maxWaterLevel !== null && u.maxWaterLevel !== undefined ||
                 u.minWaterLevel !== null && u.minWaterLevel !== undefined);

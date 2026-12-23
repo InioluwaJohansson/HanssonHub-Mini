@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ShieldCheck,
@@ -22,6 +22,7 @@ import { ViewType } from '../components/BottomNav';
 import { AuthImage } from '../components/AuthMedia';
 import { FilePriority } from '../utils/fileLoader';
 import { isUtilityVisibleForRole, UtilityType, UtilityComponent } from '../utils/utilityHelpers';
+import { filterViewableEntities } from '../utils/accessControl';
 
 interface DashboardProps {
   key?: React.Key;
@@ -33,9 +34,20 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
   const { doors, cameras, actions, externals, utilities, loading, setActions } = useData();
   const [togglingActionId, setTogglingActionId] = useState<number | null>(null);
   const [activeSlide, setActiveSlide] = useState(0);
+  const [accessRevision, setAccessRevision] = useState(0);
   const carouselRef = useRef<HTMLDivElement>(null);
   const activeSlideRef = useRef(0);
   const isCarouselPausedRef = useRef(false);
+
+  useEffect(() => {
+    const onUpdated = () => setAccessRevision((r) => r + 1);
+    window.addEventListener('app_names_updated', onUpdated);
+    window.addEventListener('storage', onUpdated);
+    return () => {
+      window.removeEventListener('app_names_updated', onUpdated);
+      window.removeEventListener('storage', onUpdated);
+    };
+  }, []);
   
   useEffect(() => {
     if (logs.length === 0) {
@@ -84,12 +96,16 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
     }
   };
 
+  const visibleDoors = useMemo(() => filterViewableEntities(doors), [doors, accessRevision]);
+  const visibleCameras = useMemo(() => filterViewableEntities(cameras), [cameras, accessRevision]);
+  const visibleExternals = useMemo(() => filterViewableEntities(externals), [externals, accessRevision]);
+
   // State checks
-  const allDoorsLocked = doors.length > 0 && doors.every(d => d.isLocked);
-  const unlockedDoorsCount = doors.filter(d => !d.isLocked).length;
+  const allDoorsLocked = visibleDoors.length > 0 && visibleDoors.every(d => d.isLocked);
+  const unlockedDoorsCount = visibleDoors.filter(d => !d.isLocked).length;
   const activeActionsCount = actions.filter(a => a.actionActive ?? a.ActionActive ?? a.isActive ?? a.IsActive ?? false).length;
-  const triggeredExternalsCount = externals.filter(e => e.isTriggered ?? e.IsTriggered).length;
-  const activeExternalsCount = externals.filter(e => e.isActive ?? e.IsActive).length;
+  const triggeredExternalsCount = visibleExternals.filter(e => e.isTriggered ?? e.IsTriggered).length;
+  const activeExternalsCount = visibleExternals.filter(e => e.isActive ?? e.IsActive).length;
   const visibleUtilities = utilities.filter(u => !u.isDeleted && isUtilityVisibleForRole(u.utilityType));
   const activeUtilitiesCount = visibleUtilities.filter(u => u.isActive).length;
   const emergencyAlertsCount = visibleUtilities.filter(
@@ -137,7 +153,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
     {
       id: 'cameras',
       title: 'Cameras',
-      subtitle: `${cameras.length} ${cameras.length === 1 ? 'Camera' : 'Cameras'} Online`,
+      subtitle: `${visibleCameras.length} ${visibleCameras.length === 1 ? 'Camera' : 'Cameras'} Online`,
       badge: 'Live',
       targetView: 'cameras',
       icon: Camera,
@@ -150,7 +166,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
     {
       id: 'doors',
       title: 'Doors',
-      subtitle: `${doors.length} ${doors.length === 1 ? 'Door' : 'Doors'} Connected`,
+      subtitle: `${visibleDoors.length} ${visibleDoors.length === 1 ? 'Door' : 'Doors'} Connected`,
       badge: `${unlockedDoorsCount} Unlocked`,
       targetView: 'doors',
       icon: DoorClosed,
@@ -176,7 +192,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
     {
       id: 'externals',
       title: 'Externals',
-      subtitle: `${externals.length} ${externals.length === 1 ? 'External' : 'Externals'} Monitored`,
+      subtitle: `${visibleExternals.length} ${visibleExternals.length === 1 ? 'External' : 'Externals'} Monitored`,
       badge:
         triggeredExternalsCount > 0
           ? `${triggeredExternalsCount} Triggered`

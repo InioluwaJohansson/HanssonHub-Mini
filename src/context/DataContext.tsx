@@ -14,14 +14,32 @@ import {
   mapRawUtility,
 } from '../utils/utilityHelpers';
 
+import {
+  AccessLevel,
+  canViewEntity,
+  filterViewableEntities,
+} from '../utils/accessControl';
+
 export interface DoorData {
   id: string;
   doorId?: string;
   name: string;
+  doorName?: string;
   isLocked: boolean;
   isOpen: boolean;
   doorType?: any;
+  doorTypeId?: any;
   type?: string;
+  minimumAccessLevel?: AccessLevel | number | string | null;
+  openedBy?: number;
+  lockedBy?: number;
+  unlockedBy?: number;
+  roomId?: number | null;
+  roomName?: string | null;
+  roomPersonId?: number | null;
+  sectionId?: number | null;
+  sectionName?: string | null;
+  personId?: number | null;
 }
 
 export interface CameraData {
@@ -35,6 +53,13 @@ export interface CameraData {
   streamPath?: string;
   port?: number;
   recordings?: any[];
+  minimumAccessLevel?: AccessLevel | number | string | null;
+  roomId?: number | null;
+  roomName?: string | null;
+  roomPersonId?: number | null;
+  sectionId?: number | null;
+  sectionName?: string | null;
+  personId?: number | null;
 }
 
 export interface Step {
@@ -212,6 +237,10 @@ export interface ExternalData {
   PeronName?: string;
   isHidden?: boolean;
   IsHidden?: boolean;
+  minimumAccessLevel?: AccessLevel | number | string | null;
+  MinimumAccessLevel?: AccessLevel | number | string | null;
+  roomPersonId?: number | null;
+  RoomPersonId?: number | null;
 }
 
 interface DataContextType {
@@ -328,21 +357,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ]);
 
       // Parse doors
-      const doorsData = (doorsRes?.data ?? doorsRes?.Data ?? doorsRes ?? []).filter((d: any) => isMatchingDoor(d));
-      const mappedDoors = doorsData.map((d: any, index: number) => ({
+      const doorsData = (doorsRes?.data ?? doorsRes?.Data ?? doorsRes ?? []).filter(
+        (d: any) => isMatchingDoor(d) && canViewEntity(d)
+      );
+      const mappedDoors: DoorData[] = doorsData.map((d: any, index: number) => ({
         id: String(d.id ?? d.Id ?? index),
         doorId: String(d.doorId ?? d.DoorId ?? ''),
         name: d.doorName ?? d.DoorName ?? d.name ?? d.Name ?? `Door ${d.id ?? d.Id ?? index}`,
+        doorName: d.doorName ?? d.DoorName ?? d.name ?? d.Name ?? `Door ${d.id ?? d.Id ?? index}`,
         isLocked: d.isLocked ?? d.IsLocked ?? true,
         isOpen: d.isOpen ?? d.IsOpen ?? false,
         doorType: d.doorType ?? d.DoorType,
-        type: d.type ?? d.Type ?? getDoorTypeString(d.doorType ?? d.DoorType)
+        doorTypeId: d.doorTypeId ?? d.DoorTypeId ?? d.doorType ?? d.DoorType,
+        type: d.type ?? d.Type ?? d.doorTypeName ?? d.DoorTypeName ?? getDoorTypeString(d.doorTypeId ?? d.DoorTypeId ?? d.doorType ?? d.DoorType),
+        minimumAccessLevel: d.minimumAccessLevel ?? d.MinimumAccessLevel ?? null,
+        openedBy: d.openedBy ?? d.OpenedBy,
+        lockedBy: d.lockedBy ?? d.LockedBy,
+        unlockedBy: d.unlockedBy ?? d.UnlockedBy,
+        roomId: d.roomId ?? d.RoomId ?? d.room?.id ?? d.Room?.Id ?? null,
+        roomName: d.roomName ?? d.RoomName ?? d.room?.roomName ?? d.Room?.RoomName ?? null,
+        roomPersonId: d.roomPersonId ?? d.RoomPersonId ?? d.room?.personId ?? d.Room?.PersonId ?? null,
+        sectionId: d.sectionId ?? d.SectionId ?? d.section?.id ?? d.Section?.Id ?? null,
+        sectionName: d.sectionName ?? d.SectionName ?? d.section?.sectionName ?? d.Section?.SectionName ?? null,
+        personId: d.personId ?? d.PersonId ?? null,
       }));
       setDoors(mappedDoors);
 
       // Parse cameras
-      const camerasData = camerasRes?.data ?? camerasRes?.Data ?? camerasRes ?? [];
-      const mappedCameras = camerasData.map((c: any, index: number) => {
+      const camerasData = filterViewableEntities(camerasRes?.data ?? camerasRes?.Data ?? camerasRes ?? []);
+      const mappedCameras: CameraData[] = camerasData.map((c: any, index: number) => {
         const camId = String(c.id ?? c.Id ?? index);
         const rawStream = c.liveStreamUrl ?? c.LiveStreamUrl ?? c.hlsUrl ?? c.HlsUrl ?? c.streamUrl ?? c.StreamUrl ?? c.videoUrl ?? c.VideoUrl ?? c.imgUrl ?? c.ImgUrl;
         const resolvedStreamUrl = camId ? getCameraHlsUrl(camId) : buildFullUrl(rawStream);
@@ -356,7 +399,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           username: c.username ?? c.Username ?? null,
           streamPath: c.streamPath ?? c.StreamPath ?? '',
           port: c.port ?? c.Port ?? 0,
-          recordings: c.recordings ?? c.Recordings ?? []
+          recordings: c.recordings ?? c.Recordings ?? [],
+          minimumAccessLevel: c.minimumAccessLevel ?? c.MinimumAccessLevel ?? null,
+          roomId: c.roomId ?? c.RoomId ?? c.room?.id ?? c.Room?.Id ?? null,
+          roomName: c.roomName ?? c.RoomName ?? c.room?.roomName ?? c.Room?.RoomName ?? null,
+          roomPersonId: c.roomPersonId ?? c.RoomPersonId ?? c.room?.personId ?? c.Room?.PersonId ?? null,
+          sectionId: c.sectionId ?? c.SectionId ?? c.section?.id ?? c.Section?.Id ?? null,
+          sectionName: c.sectionName ?? c.SectionName ?? c.section?.sectionName ?? c.Section?.SectionName ?? null,
+          personId: c.personId ?? c.PersonId ?? null,
         };
       });
       setCameras(mappedCameras);
@@ -369,7 +419,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Parse externals
       const rawExts = externalsRes?.data ?? externalsRes?.Data ?? externalsRes?.result ?? externalsRes?.Result ?? (Array.isArray(externalsRes) ? externalsRes : []);
       if (Array.isArray(rawExts)) {
-        const mappedExts: ExternalData[] = rawExts.map((ext: any, index: number) => ({
+        const mappedExts: ExternalData[] = filterViewableEntities(rawExts).map((ext: any, index: number) => ({
           id: Number(ext.id ?? ext.Id ?? index + 1),
           externalName: ext.externalName ?? ext.ExternalName ?? `External ${ext.id ?? ext.Id ?? index + 1}`,
           externalId: ext.externalId ?? ext.ExternalId ?? '',
@@ -377,10 +427,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           actionIds: ext.actionIds ?? ext.ActionIds ?? [],
           isActive: ext.isActive ?? ext.IsActive ?? false,
           powerActive: ext.powerActive ?? ext.PowerActive ?? false,
-          roomId: ext.roomId ?? ext.RoomId ?? null,
-          roomName: ext.roomName ?? ext.RoomName ?? null,
-          sectionId: ext.sectionId ?? ext.SectionId ?? null,
-          sectionName: ext.sectionName ?? ext.SectionName ?? null,
+          roomId: ext.roomId ?? ext.RoomId ?? ext.room?.id ?? ext.Room?.Id ?? null,
+          roomName: ext.roomName ?? ext.RoomName ?? ext.room?.roomName ?? ext.Room?.RoomName ?? null,
+          roomPersonId: ext.roomPersonId ?? ext.RoomPersonId ?? ext.room?.personId ?? ext.Room?.PersonId ?? null,
+          sectionId: ext.sectionId ?? ext.SectionId ?? ext.section?.id ?? ext.Section?.Id ?? null,
+          sectionName: ext.sectionName ?? ext.SectionName ?? ext.section?.sectionName ?? ext.Section?.SectionName ?? null,
           createdBy: ext.createdBy ?? ext.CreatedBy,
           createdByName: ext.createdByName ?? ext.CreatedByName,
           createdOn: ext.createdOn ?? ext.CreatedOn,
@@ -390,7 +441,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isDeleted: ext.isDeleted ?? ext.IsDeleted ?? false,
           isHidden: ext.isHidden ?? ext.IsHidden ?? false,
           personId: ext.personId ?? ext.PersonId,
-          peronName: ext.peronName ?? ext.PeronName
+          peronName: ext.peronName ?? ext.PeronName,
+          minimumAccessLevel: ext.minimumAccessLevel ?? ext.MinimumAccessLevel ?? null,
         }));
         setExternals(mappedExts);
       }
@@ -421,7 +473,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const cached = await getAllData(STORES.CAMERAS);
         if (Array.isArray(cached) && cached.length > 0) {
-          const normalizedCached = (cached as CameraData[]).map((c) => ({
+          const normalizedCached = filterViewableEntities(cached as CameraData[]).map((c) => ({
             ...c,
             streamUrl: c.id ? getCameraHlsUrl(c.id) : c.streamUrl,
           }));
@@ -441,7 +493,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Set up global SignalR subscriptions
   useEffect(() => {
     const handleDoorCreated = (data: any) => {
-       if (!isMatchingDoor(data)) return;
+       if (!isMatchingDoor(data) || !canViewEntity(data)) return;
        setDoors(prev => {
           const doorIdVal = String(data.doorId ?? data.DoorId ?? '');
           const idVal = String(data.id ?? data.Id);
@@ -449,15 +501,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const isLockedVal = data.isLocked ?? data.IsLocked ?? true;
           const isOpenVal = data.isOpen ?? data.IsOpen ?? false;
           const dtVal = data.doorType ?? data.DoorType;
+          const dtIdVal = data.doorTypeId ?? data.DoorTypeId ?? dtVal;
           
           const newDoor: DoorData = { 
              id: idVal, 
              doorId: doorIdVal,
-             name: nameVal, 
+             name: nameVal,
+             doorName: nameVal,
              isLocked: isLockedVal, 
              isOpen: isOpenVal,
              doorType: dtVal,
-             type: data.type ?? data.Type ?? getDoorTypeString(dtVal)
+             doorTypeId: dtIdVal,
+             type: data.type ?? data.Type ?? data.doorTypeName ?? data.DoorTypeName ?? getDoorTypeString(dtIdVal),
+             minimumAccessLevel: data.minimumAccessLevel ?? data.MinimumAccessLevel ?? null,
+             openedBy: data.openedBy ?? data.OpenedBy,
+             lockedBy: data.lockedBy ?? data.LockedBy,
+             unlockedBy: data.unlockedBy ?? data.UnlockedBy,
+             roomId: data.roomId ?? data.RoomId ?? data.room?.id ?? data.Room?.Id ?? null,
+             roomName: data.roomName ?? data.RoomName ?? data.room?.roomName ?? data.Room?.RoomName ?? null,
+             roomPersonId: data.roomPersonId ?? data.RoomPersonId ?? data.room?.personId ?? data.Room?.PersonId ?? null,
+             sectionId: data.sectionId ?? data.SectionId ?? data.section?.id ?? data.Section?.Id ?? null,
+             sectionName: data.sectionName ?? data.SectionName ?? data.section?.sectionName ?? data.Section?.SectionName ?? null,
+             personId: data.personId ?? data.PersonId ?? null,
           };
           if (prev.find(d => d.id === newDoor.id || (d.doorId && d.doorId === newDoor.id))) return prev;
           return [newDoor, ...prev];
@@ -465,7 +530,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const handleDoorUpdated = (data: any) => {
-       if (!isMatchingDoor(data)) {
+       if (!isMatchingDoor(data) || !canViewEntity(data)) {
          const targetId = String(data.id ?? data.Id);
          setDoors(prev => prev.filter(d => String(d.id) !== targetId && (!d.doorId || String(d.doorId) !== targetId)));
          return;
@@ -497,13 +562,26 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
          const targetId = String(data.id ?? data.Id);
          if (String(d.id) === targetId || (d.doorId && String(d.doorId) === targetId)) {
            const dtVal = data.doorType ?? data.DoorType ?? d.doorType;
+           const dtIdVal = data.doorTypeId ?? data.DoorTypeId ?? d.doorTypeId ?? dtVal;
            return { 
               ...d, 
-              name: data.doorName ?? data.DoorName ?? data.name ?? data.Name ?? d.name, 
+              name: data.doorName ?? data.DoorName ?? data.name ?? data.Name ?? d.name,
+              doorName: data.doorName ?? data.DoorName ?? data.name ?? data.Name ?? d.doorName,
               isLocked: data.isLocked ?? data.IsLocked ?? d.isLocked, 
               isOpen: data.isOpen ?? data.IsOpen ?? d.isOpen,
               doorType: dtVal,
-              type: data.type ?? data.Type ?? getDoorTypeString(dtVal)
+              doorTypeId: dtIdVal,
+              type: data.type ?? data.Type ?? data.doorTypeName ?? data.DoorTypeName ?? getDoorTypeString(dtIdVal),
+              minimumAccessLevel: data.minimumAccessLevel ?? data.MinimumAccessLevel ?? d.minimumAccessLevel,
+              openedBy: data.openedBy ?? data.OpenedBy ?? d.openedBy,
+              lockedBy: data.lockedBy ?? data.LockedBy ?? d.lockedBy,
+              unlockedBy: data.unlockedBy ?? data.UnlockedBy ?? d.unlockedBy,
+              roomId: data.roomId !== undefined ? (data.roomId ?? data.RoomId) : d.roomId,
+              roomName: data.roomName ?? data.RoomName ?? d.roomName,
+              roomPersonId: data.roomPersonId ?? data.RoomPersonId ?? data.room?.personId ?? data.Room?.PersonId ?? d.roomPersonId,
+              sectionId: data.sectionId !== undefined ? (data.sectionId ?? data.SectionId) : d.sectionId,
+              sectionName: data.sectionName ?? data.SectionName ?? d.sectionName,
+              personId: data.personId ?? data.PersonId ?? d.personId,
            };
          }
          return d;
@@ -511,7 +589,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const handleDoorTriggered = (data: any) => {
-       if (!isMatchingDoor(data)) return;
+       if (!isMatchingDoor(data) || !canViewEntity(data)) return;
        const triggeredId = String(data.id ?? data.Id);
        const doorName = data.doorName ?? data.DoorName ?? data.name ?? data.Name ?? `Door #${triggeredId}`;
        const isLocked = data.isLocked ?? data.IsLocked;
@@ -558,6 +636,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const handleCameraCreated = (data: any) => {
+       if (!canViewEntity(data)) return;
        setCameras(prev => {
           const camId = String(data.id ?? data.Id);
           const rawStream = data.liveStreamUrl ?? data.LiveStreamUrl;
@@ -571,7 +650,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             username: data.username ?? data.Username ?? null,
             streamPath: data.streamPath ?? data.StreamPath ?? '',
             port: data.port ?? data.Port ?? 0,
-            recordings: data.recordings ?? data.Recordings ?? []
+            recordings: data.recordings ?? data.Recordings ?? [],
+            minimumAccessLevel: data.minimumAccessLevel ?? data.MinimumAccessLevel ?? null,
+            roomId: data.roomId ?? data.RoomId ?? data.room?.id ?? data.Room?.Id ?? null,
+            roomName: data.roomName ?? data.RoomName ?? data.room?.roomName ?? data.Room?.RoomName ?? null,
+            roomPersonId: data.roomPersonId ?? data.RoomPersonId ?? data.room?.personId ?? data.Room?.PersonId ?? null,
+            sectionId: data.sectionId ?? data.SectionId ?? data.section?.id ?? data.Section?.Id ?? null,
+            sectionName: data.sectionName ?? data.SectionName ?? data.section?.sectionName ?? data.Section?.SectionName ?? null,
+            personId: data.personId ?? data.PersonId ?? null,
           };
           if (prev.find(c => c.id === newCam.id)) return prev;
           return [newCam, ...prev];
@@ -579,6 +665,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const handleCameraUpdated = (data: any) => {
+       if (!canViewEntity(data)) {
+         setCameras(prev => prev.filter(c => String(c.id) !== String(data.id ?? data.Id)));
+         return;
+       }
        setCameras(prev => prev.map(c => {
          if (String(c.id) === String(data.id ?? data.Id)) {
            const camId = String(data.id ?? data.Id ?? c.id);
@@ -593,7 +683,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
              username: data.username ?? data.Username ?? c.username,
              streamPath: data.streamPath ?? data.StreamPath ?? c.streamPath,
              port: data.port ?? data.Port ?? c.port,
-             recordings: data.recordings ?? data.Recordings ?? c.recordings
+             recordings: data.recordings ?? data.Recordings ?? c.recordings,
+             minimumAccessLevel: data.minimumAccessLevel ?? data.MinimumAccessLevel ?? c.minimumAccessLevel,
+             roomId: data.roomId !== undefined ? (data.roomId ?? data.RoomId) : c.roomId,
+             roomName: data.roomName ?? data.RoomName ?? c.roomName,
+             roomPersonId: data.roomPersonId ?? data.RoomPersonId ?? data.room?.personId ?? data.Room?.PersonId ?? c.roomPersonId,
+             sectionId: data.sectionId !== undefined ? (data.sectionId ?? data.SectionId) : c.sectionId,
+             sectionName: data.sectionName ?? data.SectionName ?? c.sectionName,
+             personId: data.personId ?? data.PersonId ?? c.personId,
            };
          }
          return c;
@@ -794,7 +891,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const targetExtId = String(data.externalId ?? data.ExternalId ?? '');
       const isDeleted = Boolean(data.isDeleted ?? data.IsDeleted ?? false);
 
-      if (isDeleted) {
+      if (isDeleted || !canViewEntity(data)) {
         setExternals(prev => prev.filter(ext => ext.id !== targetId && (!targetExtId || ext.externalId !== targetExtId)));
         return;
       }
@@ -813,6 +910,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             sectionId: data.sectionId ?? data.SectionId ?? null,
             roomName: data.roomName ?? data.RoomName ?? null,
             sectionName: data.sectionName ?? data.SectionName ?? null,
+            roomPersonId: data.roomPersonId ?? data.RoomPersonId ?? data.room?.personId ?? data.Room?.PersonId ?? null,
+            minimumAccessLevel: data.minimumAccessLevel ?? data.MinimumAccessLevel ?? null,
             actionIds: data.actionIds ?? data.ActionIds ?? [],
             createdBy: data.createdBy ?? data.CreatedBy,
             createdByName: data.createdByName ?? data.CreatedByName,
@@ -838,6 +937,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               sectionId: data.sectionId !== undefined ? (data.sectionId ?? data.SectionId) : ext.sectionId,
               roomName: data.roomName ?? data.RoomName ?? ext.roomName,
               sectionName: data.sectionName ?? data.SectionName ?? ext.sectionName,
+              roomPersonId: data.roomPersonId ?? data.RoomPersonId ?? data.room?.personId ?? data.Room?.PersonId ?? ext.roomPersonId,
+              minimumAccessLevel: data.minimumAccessLevel ?? data.MinimumAccessLevel ?? ext.minimumAccessLevel,
               actionIds: data.actionIds ?? data.ActionIds ?? ext.actionIds,
               createdBy: data.createdBy ?? data.CreatedBy ?? ext.createdBy,
               createdByName: data.createdByName ?? data.CreatedByName ?? ext.createdByName,
@@ -856,7 +957,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       getAllExternals().then(res => {
         const rawExts = res?.data ?? res?.Data ?? res?.result ?? res?.Result ?? (Array.isArray(res) ? res : []);
         if (Array.isArray(rawExts) && rawExts.length > 0) {
-          setExternals(rawExts.map((ext: any, index: number) => ({
+          setExternals(filterViewableEntities(rawExts).map((ext: any, index: number) => ({
             id: Number(ext.id ?? ext.Id ?? index + 1),
             externalName: ext.externalName ?? ext.ExternalName ?? `External ${ext.id ?? ext.Id ?? index + 1}`,
             externalId: ext.externalId ?? ext.ExternalId ?? '',
@@ -866,6 +967,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             powerActive: ext.powerActive ?? ext.PowerActive ?? false,
             roomId: ext.roomId ?? ext.RoomId ?? null,
             roomName: ext.roomName ?? ext.RoomName ?? null,
+            roomPersonId: ext.roomPersonId ?? ext.RoomPersonId ?? ext.room?.personId ?? ext.Room?.PersonId ?? null,
             sectionId: ext.sectionId ?? ext.SectionId ?? null,
             sectionName: ext.sectionName ?? ext.SectionName ?? null,
             createdBy: ext.createdBy ?? ext.CreatedBy,
@@ -877,14 +979,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isDeleted: ext.isDeleted ?? ext.IsDeleted ?? false,
             isHidden: ext.isHidden ?? ext.IsHidden ?? false,
             personId: ext.personId ?? ext.PersonId,
-            peronName: ext.peronName ?? ext.PeronName
+            peronName: ext.peronName ?? ext.PeronName,
+            minimumAccessLevel: ext.minimumAccessLevel ?? ext.MinimumAccessLevel ?? null,
           })));
         }
       }).catch(err => console.warn('SignalR getAllExternals background fetch error:', err));
     };
 
     const handleExternalTriggered = (data: any) => {
-      if (!data) return;
+      if (!data || !canViewEntity(data)) return;
       const targetId = Number(data.id ?? data.Id);
       const targetExtId = String(data.externalId ?? data.ExternalId ?? '');
       const isTrig = data.isTriggered !== undefined ? Boolean(data.isTriggered) : (data.IsTriggered !== undefined ? Boolean(data.IsTriggered) : true);
@@ -914,7 +1017,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const handleExternalActivationChanged = (data: any) => {
-      if (!data) return;
+      if (!data || !canViewEntity(data)) return;
       const targetId = Number(data.id ?? data.Id);
       const targetExtId = String(data.externalId ?? data.ExternalId ?? '');
       let isActive: boolean | undefined = undefined;

@@ -23,6 +23,7 @@ export enum UtilityComponent {
   EmergencyMild = 9,
   EmergencySevere = 10,
   EmergencyCritical = 11,
+  SwimmingPool = 12,
 }
 
 export interface UtilityData {
@@ -38,6 +39,7 @@ export interface UtilityData {
   UtilityType?: UtilityType;
   utilityComponent: UtilityComponent | null;
   UtilityComponent?: UtilityComponent | null;
+  utilityComponentName?: string | null;
   isActive: boolean;
   IsActive?: boolean;
   timeOut?: number | null;
@@ -95,6 +97,7 @@ export const UTILITY_COMPONENT_LABELS: Record<UtilityComponent, string> = {
   [UtilityComponent.EmergencyMild]: 'Emergency Mild',
   [UtilityComponent.EmergencySevere]: 'Emergency Severe',
   [UtilityComponent.EmergencyCritical]: 'Emergency Critical',
+  [UtilityComponent.SwimmingPool]: 'Swimming Pool',
 };
 
 export const DEFAULT_COMPONENTS_BY_TYPE: Record<UtilityType, UtilityComponent[]> = {
@@ -151,12 +154,12 @@ export function normalizeUtilityType(val: any): UtilityType {
 
 export function normalizeUtilityComponent(val: any): UtilityComponent | null {
   if (val === null || val === undefined || val === '') return null;
-  if (typeof val === 'number' && val >= 0 && val <= 11) {
+  if (typeof val === 'number' && val >= 0 && val <= 12) {
     return val as UtilityComponent;
   }
   const str = String(val).trim();
   const num = Number(str);
-  if (str !== '' && !isNaN(num) && num >= 0 && num <= 11) {
+  if (str !== '' && !isNaN(num) && num >= 0 && num <= 12) {
     return num as UtilityComponent;
   }
   const lower = str.toLowerCase().replace(/[\s_-]+/g, '');
@@ -173,8 +176,19 @@ export function normalizeUtilityComponent(val: any): UtilityComponent | null {
     emergencymild: UtilityComponent.EmergencyMild,
     emergencysevere: UtilityComponent.EmergencySevere,
     emergencycritical: UtilityComponent.EmergencyCritical,
+    swimmingpool: UtilityComponent.SwimmingPool,
   };
   return map[lower] ?? null;
+}
+
+export function isSwimmingPoolComponent(compVal: any, rawName?: string | null): boolean {
+  if (normalizeUtilityComponent(compVal) === UtilityComponent.SwimmingPool) {
+    return true;
+  }
+  const cleanRaw = String(rawName ?? (typeof compVal === 'string' ? compVal : '')).toLowerCase().replace(/[\s_-]+/g, '');
+  if (cleanRaw === 'swimmingpool') return true;
+  const label = getUtilityComponentLabel(compVal).toLowerCase().replace(/[\s_-]+/g, '');
+  return label === 'swimmingpool';
 }
 
 export function getUtilityTypeLabel(typeVal: any): string {
@@ -289,6 +303,8 @@ export function getUserRoleNormalized(): string {
     if (numericRoleId === 1) return 'owner';
     if (numericRoleId === 2) return 'wife';
     if (numericRoleId === 3) return 'child';
+    if (numericRoleId === 4) return 'relative';
+    if (numericRoleId === 5) return 'visitor';
   }
 
   return direct;
@@ -315,7 +331,12 @@ const toNullableNum = (val: any): number | null => {
 export function mapRawUtility(raw: any, fallbackIndex: number = 0): UtilityData {
   const id = Number(raw?.id ?? raw?.Id ?? fallbackIndex + 1);
   const utilityType = normalizeUtilityType(raw?.utilityType ?? raw?.UtilityType);
-  const utilityComponent = normalizeUtilityComponent(raw?.utilityComponent ?? raw?.UtilityComponent);
+  const rawComp = raw?.utilityComponent ?? raw?.UtilityComponent;
+  const utilityComponent = normalizeUtilityComponent(rawComp);
+  const rawCompName =
+    raw?.utilityComponentName ??
+    raw?.UtilityComponentName ??
+    (typeof rawComp === 'string' && isNaN(Number(rawComp)) ? rawComp : null);
   const rawActions = raw?.actionIds ?? raw?.ActionIds;
 
   return {
@@ -325,6 +346,7 @@ export function mapRawUtility(raw: any, fallbackIndex: number = 0): UtilityData 
     utilityId: String(raw?.utilityId ?? raw?.UtilityId ?? ''),
     utilityType,
     utilityComponent,
+    utilityComponentName: rawCompName ? String(rawCompName) : null,
     isActive: Boolean(raw?.isActive ?? raw?.IsActive ?? false),
     timeOut: toNullableNum(raw?.timeOut ?? raw?.TimeOut),
     currentLevel: toNullableNum(raw?.currentLevel ?? raw?.CurrentLevel),

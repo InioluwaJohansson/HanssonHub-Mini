@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { 
   Building2, 
   Video, 
@@ -14,6 +14,7 @@ import { useData } from '../context/DataContext';
 import { ViewType } from '../components/BottomNav';
 import { triggerHaptic } from '../utils/haptics';
 import { isUtilityVisibleForRole, UtilityType, UtilityComponent } from '../utils/utilityHelpers';
+import { filterViewableEntities } from '../utils/accessControl';
 
 interface FacilitiesProps {
   key?: React.Key;
@@ -22,11 +23,26 @@ interface FacilitiesProps {
 
 export default function Facilities({ onNavigate }: FacilitiesProps) {
   const { doors, cameras, actions, externals, utilities } = useData();
+  const [accessRevision, setAccessRevision] = useState(0);
 
-  const allDoorsLocked = doors.length > 0 && doors.every(d => d.isLocked);
+  useEffect(() => {
+    const onUpdated = () => setAccessRevision((r) => r + 1);
+    window.addEventListener('app_names_updated', onUpdated);
+    window.addEventListener('storage', onUpdated);
+    return () => {
+      window.removeEventListener('app_names_updated', onUpdated);
+      window.removeEventListener('storage', onUpdated);
+    };
+  }, []);
+
+  const visibleDoors = useMemo(() => filterViewableEntities(doors), [doors, accessRevision]);
+  const visibleCameras = useMemo(() => filterViewableEntities(cameras), [cameras, accessRevision]);
+  const visibleExternals = useMemo(() => filterViewableEntities(externals), [externals, accessRevision]);
+
+  const allDoorsLocked = visibleDoors.length > 0 && visibleDoors.every(d => d.isLocked);
   const activeActionsCount = actions.filter(a => a.actionActive ?? a.ActionActive ?? a.isActive ?? a.IsActive ?? false).length;
-  const triggeredExternalsCount = externals.filter(e => e.isTriggered ?? e.IsTriggered).length;
-  const activeExternalsCount = externals.filter(e => e.isActive ?? e.IsActive).length;
+  const triggeredExternalsCount = visibleExternals.filter(e => e.isTriggered ?? e.IsTriggered).length;
+  const activeExternalsCount = visibleExternals.filter(e => e.isActive ?? e.IsActive).length;
 
   const visibleUtilities = utilities.filter(u => !u.isDeleted && isUtilityVisibleForRole(u.utilityType));
   const activeUtilitiesCount = visibleUtilities.filter(u => u.isActive).length;
@@ -48,20 +64,20 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
     {
       id: 'cameras',
       title: 'Cameras',
-      badge: `${cameras.length} Active`,
+      badge: `${visibleCameras.length} Active`,
       badgeColor: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border-purple-200 dark:border-purple-800',
       icon: Video,
       iconColor: 'text-purple-600 dark:text-purple-400',
       iconBg: 'bg-purple-50 dark:bg-purple-950/60 border-purple-200 dark:border-purple-800',
       description: 'Live RTSP/HLS video streams, high-definition camera feeds, PTZ controls, and saved motion recordings.',
       stats: [
-        { label: 'Cameras Online', value: cameras.length }
+        { label: 'Cameras Online', value: visibleCameras.length }
       ]
     },
     {
       id: 'doors',
       title: 'Doors',
-      badge: `${doors.filter(d => d.isLocked).length}/${doors.length} Locked`,
+      badge: `${visibleDoors.filter(d => d.isLocked).length}/${visibleDoors.length} Locked`,
       badgeColor: allDoorsLocked 
         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
         : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800',
@@ -70,7 +86,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
       iconBg: 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800',
       description: 'Remote lock/unlock operations, door sensor telemetry, physical security zones, and entryway states.',
       stats: [
-        { label: 'Total Access Pts', value: doors.length }
+        { label: 'Total Access Pts', value: visibleDoors.length }
       ]
     },
     {
@@ -102,7 +118,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
         : 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800',
       description: 'Motorized vehicle gates, outdoor perimeter lighting, infrared boundary sensors, and external relays.',
       stats: [
-        { label: 'Total Externals', value: externals.length > 0 ? externals.length : '5 Devices' },
+        { label: 'Total Externals', value: visibleExternals.length },
         { label: 'Alert State', value: triggeredExternalsCount > 0 ? `${triggeredExternalsCount} Triggered` : 'All Clear' }
       ]
     },

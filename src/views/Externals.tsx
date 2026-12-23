@@ -1,10 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   ChevronLeft, 
   Search, 
   Radio, 
   ShieldCheck, 
-  ShieldAlert, 
   Power, 
   Activity, 
   AlertTriangle, 
@@ -19,7 +18,8 @@ import {
   Shield,
   LoaderCircle,
   Filter,
-  ArrowUpDown
+  ArrowUpDown,
+  Eye
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { StyledSelect } from '../components/StyledSelect';
@@ -27,7 +27,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { useData, ExternalData } from '../context/DataContext';
 import { activateDeactivateExternal, getAllExternals } from '../utils/api';
 import { homeSecurityHubConnection } from '../utils/signalr';
-import { triggerAppNotification } from '../utils/notifications';
+import { filterViewableEntities, canControlEntity, getAccessLevelLabel } from '../utils/accessControl';
 
 interface ExternalsProps {
   key?: React.Key;
@@ -111,8 +111,23 @@ export default function Externals({ onBack }: ExternalsProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [toasts, setToasts] = useState<{ id: string; message: string; type: 'info' | 'success' | 'warn' }[]>([]);
 
+  const [accessRevision, setAccessRevision] = useState(0);
+
+  useEffect(() => {
+    const onUpdated = () => setAccessRevision((r) => r + 1);
+    window.addEventListener('app_names_updated', onUpdated);
+    window.addEventListener('storage', onUpdated);
+    return () => {
+      window.removeEventListener('app_names_updated', onUpdated);
+      window.removeEventListener('storage', onUpdated);
+    };
+  }, []);
+
   // If data context has loaded real externals from backend, use those; otherwise use fallback
-  const displayExternals = (externals && externals.length > 0) ? externals : FALLBACK_EXTERNALS;
+  const displayExternals = useMemo(() => {
+    const base = externals && externals.length > 0 ? externals : FALLBACK_EXTERNALS;
+    return filterViewableEntities(base);
+  }, [externals, accessRevision]);
 
   const addToast = (message: string, type: 'info' | 'success' | 'warn' = 'info') => {
     const id = Math.random().toString(36).substring(2, 9);
@@ -232,6 +247,11 @@ export default function Externals({ onBack }: ExternalsProps) {
 
   const handleToggleActive = async (external: ExternalData, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!canControlEntity(external)) {
+      triggerHaptic('warning');
+      addToast('View-only: You can only control section or shared room externals', 'warn');
+      return;
+    }
     const extId = external.id ?? external.Id ?? 0;
     const currentActive = external.isActive ?? external.IsActive ?? false;
     const nextActive = !currentActive;
@@ -299,7 +319,7 @@ export default function Externals({ onBack }: ExternalsProps) {
       const res = await getAllExternals();
       const rawExts = res?.data ?? res?.Data ?? res?.result ?? res?.Result ?? (Array.isArray(res) ? res : []);
       if (Array.isArray(rawExts) && rawExts.length > 0) {
-        setExternals(rawExts.map((ext: any, index: number) => ({
+        const mapped = rawExts.map((ext: any, index: number) => ({
           id: Number(ext.id ?? ext.Id ?? index + 1),
           externalName: ext.externalName ?? ext.ExternalName ?? `External ${ext.id ?? ext.Id ?? index + 1}`,
           externalId: ext.externalId ?? ext.ExternalId ?? '',
@@ -307,8 +327,10 @@ export default function Externals({ onBack }: ExternalsProps) {
           actionIds: ext.actionIds ?? ext.ActionIds ?? [],
           isActive: ext.isActive ?? ext.IsActive ?? false,
           powerActive: ext.powerActive ?? ext.PowerActive ?? false,
+          minimumAccessLevel: ext.minimumAccessLevel ?? ext.MinimumAccessLevel ?? null,
           roomId: ext.roomId ?? ext.RoomId ?? null,
           roomName: ext.roomName ?? ext.RoomName ?? null,
+          roomPersonId: ext.roomPersonId ?? ext.RoomPersonId ?? ext.room?.personId ?? ext.Room?.PersonId ?? null,
           sectionId: ext.sectionId ?? ext.SectionId ?? null,
           sectionName: ext.sectionName ?? ext.SectionName ?? null,
           createdBy: ext.createdBy ?? ext.CreatedBy,
@@ -321,7 +343,8 @@ export default function Externals({ onBack }: ExternalsProps) {
           isHidden: ext.isHidden ?? ext.IsHidden ?? false,
           personId: ext.personId ?? ext.PersonId,
           peronName: ext.peronName ?? ext.PeronName
-        })));
+        }));
+        setExternals(filterViewableEntities(mapped));
         addToast('Externals refreshed successfully', 'success');
       } else {
         await refreshData();
@@ -505,14 +528,14 @@ export default function Externals({ onBack }: ExternalsProps) {
           filteredAndSortedExternals.map(ext => {
             const extId = ext.id ?? ext.Id ?? 0;
             const extName = ext.externalName ?? ext.ExternalName ?? `External #${extId}`;
-            const extCode = ext.externalId ?? ext.ExternalId ?? '';
             const isTrig = Boolean(ext.isTriggered ?? ext.IsTriggered);
             const isAct = Boolean(ext.isActive ?? ext.IsActive);
             const isToggling = togglingId === extId;
             const actionIds = ext.actionIds ?? ext.ActionIds ?? [];
             const roomName = ext.roomName ?? ext.RoomName;
             const sectionName = ext.sectionName ?? ext.SectionName;
-            const createdByName = ext.createdByName ?? ext.CreatedByName;
+            const canControl = canControlEntity(ext);
+            const minAccessLabel = getAccessLevelLabel(ext.minimumAccessLevel ?? ext.MinimumAccessLevel);
 
             return (
               <motion.div 
@@ -595,6 +618,11 @@ export default function Externals({ onBack }: ExternalsProps) {
                         {actionIds.length} Linked {actionIds.length === 1 ? 'Action' : 'Actions'}
                       </span>
                     )}
+                    {minAccessLabel && (
+                      <span className="text-[9px] text-zinc-600 dark:text-zinc-300 font-bold bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 uppercase">
+                        {minAccessLabel}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -624,13 +652,15 @@ export default function Externals({ onBack }: ExternalsProps) {
                       {/* Prominent isActive Toggle button when Triggered */}
                       <button
                         onClick={(e) => handleToggleActive(ext, e)}
-                        disabled={isToggling}
-                        className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 shrink-0 shadow-md active:scale-95 transition-all ${
-                          isAct
-                            ? 'bg-rose-600 hover:bg-rose-700 text-white border border-rose-500'
-                            : 'bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-700'
+                        disabled={isToggling || !canControl}
+                        className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 shrink-0 shadow-md transition-all ${
+                          !canControl
+                            ? 'bg-zinc-300 dark:bg-zinc-700 text-zinc-500 dark:text-zinc-400 cursor-not-allowed opacity-60'
+                            : isAct
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white border border-rose-500 active:scale-95'
+                            : 'bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-700 active:scale-95'
                         }`}
-                        title={isAct ? "Deactivate Monitoring" : "Activate Monitoring"}
+                        title={!canControl ? "View only (room assigned)" : isAct ? "Deactivate Monitoring" : "Activate Monitoring"}
                       >
                         {isToggling ? (
                           <LoaderCircle size={14} className="animate-spin" />
@@ -655,22 +685,30 @@ export default function Externals({ onBack }: ExternalsProps) {
                   <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold">
                     <Shield size={13} className={isAct ? 'text-emerald-500' : 'text-zinc-400'} />
                     <span>Monitoring State:</span>
+                    {!canControl && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+                        <Eye size={10} /> View Only
+                      </span>
+                    )}
                   </div>
 
                   {/* Toggle Button for isActive */}
                   <button
                     onClick={(e) => handleToggleActive(ext, e)}
-                    disabled={isToggling}
-                    className={`px-3.5 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 active:scale-95 transition-all shadow-sm ${
-                      isAct
-                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                        : 'bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 text-zinc-700 dark:text-zinc-300'
+                    disabled={isToggling || !canControl}
+                    title={!canControl ? "View only (room assigned)" : isAct ? "Deactivate" : "Activate"}
+                    className={`px-3.5 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 transition-all shadow-sm ${
+                      !canControl
+                        ? 'bg-zinc-200 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 cursor-not-allowed opacity-60'
+                        : isAct
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white active:scale-95'
+                        : 'bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 text-zinc-700 dark:text-zinc-300 active:scale-95'
                     }`}
                   >
                     {isToggling ? (
                       <LoaderCircle size={14} className="animate-spin" />
                     ) : (
-                      <Power size={14} className={isAct ? 'text-white' : 'text-zinc-400'} />
+                      <Power size={14} className={isAct && canControl ? 'text-white' : 'text-zinc-400'} />
                     )}
                     <span>{isAct ? 'Active' : 'Inactive'}</span>
                   </button>

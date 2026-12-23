@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Maximize2, X, Video, Search, LoaderCircle, Calendar, PlayCircle, Settings, Film, ChevronLeft, AlertCircle, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Maximize2, X, Video, Search, LoaderCircle, Calendar, PlayCircle, Settings, Film, ChevronLeft, AlertCircle, RefreshCw, Layers, MapPin } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import HLSPlayer from '../components/HLSPlayer';
 import { useData, CameraData } from '../context/DataContext';
 import { triggerHaptic } from '../utils/haptics';
 import { getRecordingFilePointer } from '../utils/api';
 import { fetchAuthenticatedFile, FilePriority } from '../utils/fileLoader';
+import { filterViewableEntities, getAccessLevelLabel } from '../utils/accessControl';
 
 interface CamerasProps {
   key?: React.Key;
@@ -33,12 +34,29 @@ export default function Cameras({ onBack }: CamerasProps) {
 
   const recordingVideoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Auto close expanded camera if it gets deleted
+  const [accessRevision, setAccessRevision] = useState(0);
+
   useEffect(() => {
-    if (expandedCam && !cameras.some(c => String(c.id) === String(expandedCam.id))) {
+    const onUpdated = () => setAccessRevision((r) => r + 1);
+    window.addEventListener('app_names_updated', onUpdated);
+    window.addEventListener('storage', onUpdated);
+    return () => {
+      window.removeEventListener('app_names_updated', onUpdated);
+      window.removeEventListener('storage', onUpdated);
+    };
+  }, []);
+
+  const visibleCameras = useMemo(
+    () => filterViewableEntities(cameras),
+    [cameras, accessRevision]
+  );
+
+  // Auto close expanded camera if it gets deleted or hidden by access rules
+  useEffect(() => {
+    if (expandedCam && !visibleCameras.some(c => String(c.id) === String(expandedCam.id))) {
       handleCloseExpanded();
     }
-  }, [cameras, expandedCam]);
+  }, [visibleCameras, expandedCam]);
 
   const clearRecordingPlayback = () => {
     setSelectedRecording(null);
@@ -144,7 +162,7 @@ export default function Cameras({ onBack }: CamerasProps) {
     );
   }
 
-  const filteredCameras = cameras.filter(cam => cam.name?.toLowerCase().includes(searchQuery.toLowerCase()));
+  const filteredCameras = visibleCameras.filter(cam => cam.name?.toLowerCase().includes(searchQuery.toLowerCase()));
 
   return (
     <>
@@ -223,14 +241,29 @@ export default function Cameras({ onBack }: CamerasProps) {
                 </div>
 
                 {/* Surveillance Card Footer specs */}
-                <div className="p-4 px-5 bg-zinc-50 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500 font-medium">
-                  <div className="flex items-center gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-green-500"></span>
+                <div className="p-4 px-5 bg-zinc-50 dark:bg-zinc-900/80 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs text-zinc-500 font-medium">
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <span className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0"></span>
                     <span className="text-[10px] font-black uppercase tracking-wider text-green-600">ONLINE</span>
+                    {(cam.sectionName || cam.roomName) && (
+                      <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-semibold flex items-center gap-1.5 truncate">
+                        {cam.sectionName && (
+                          <span className="inline-flex items-center gap-0.5"><Layers size={10} /> {cam.sectionName}</span>
+                        )}
+                        {cam.roomName && (
+                          <span className="inline-flex items-center gap-0.5"><MapPin size={10} /> {cam.roomName}</span>
+                        )}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
+                    {getAccessLevelLabel(cam.minimumAccessLevel) && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                        {getAccessLevelLabel(cam.minimumAccessLevel)}
+                      </span>
+                    )}
                     {cam.recordings && cam.recordings.length > 0 && (
-                      <span className="bg-purple-500/10 text-purple-700 border border-purple-100 px-2.5 py-0.5 rounded-full font-bold text-[10px]">
+                      <span className="bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-100 dark:border-purple-900 px-2.5 py-0.5 rounded-full font-bold text-[10px]">
                         {cam.recordings.length} recordings
                       </span>
                     )}
