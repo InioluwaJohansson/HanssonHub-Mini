@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import Splash from './components/Splash';
+import WelcomeBack from './components/WelcomeBack';
 import Login from './components/Login';
 import Authorization from './views/Authorization';
 import { Header } from './components/Header';
@@ -29,7 +30,18 @@ import {
   acceptDeviceSession,
   revokeDeviceSession,
   parseServerDate,
+  saveUserDetails,
+  getUserDetails,
+  getAppNamesIdList,
 } from './utils/api';
+import {
+  isBiometricEnabled,
+  getBiometricStoredToken,
+  getBiometricUserProfile,
+  saveBiometricStoredToken,
+  saveBiometricSnapshot,
+  clearBiometricData,
+} from './utils/biometrics';
 import { playNotificationSound, stopAllSounds } from './utils/audio';
 import { triggerHaptic } from './utils/haptics';
 import { AppNotification } from './utils/notifications';
@@ -41,19 +53,13 @@ import Logs from './views/Logs';
 import { useLogs } from './context/LogsContext';
 import { useData } from './context/DataContext';
 
-type AppState = 'splash' | 'login' | 'auth' | 'app';
+type AppState = 'splash' | 'welcome' | 'login' | 'auth' | 'app';
 
 export default function App() {
   const { clearLogs, fetchLogs } = useLogs();
   const { refreshData } = useData();
-  const [appState, setAppState] = useState<AppState>(() => {
-    const token = localStorage.getItem('auth_token');
-    if (!token) return 'splash';
-    const isVerified = localStorage.getItem('auth_verified') === 'true';
-    if (!isVerified) return 'auth';
-    const saved = localStorage.getItem('app_state');
-    return (saved as AppState) || 'splash';
-  });
+  const [appState, setAppState] = useState<AppState>('splash');
+  const [skipAutoLoginBiometric, setSkipAutoLoginBiometric] = useState(false);
   const [transitionDir, setTransitionDir] = useState(1); // 1 for left (forward), -1 for right (backward)
   const [currentView, setCurrentView] = useState<ViewType>(() => {
     const saved = localStorage.getItem('current_view');
@@ -87,7 +93,11 @@ export default function App() {
 
   const [refreshKey, setRefreshKey] = useState(0);
   const [pullDistance, setPullDistance] = useState(0);
+  const [callBannerContainer, setCallBannerContainer] = useState<HTMLDivElement | null>(null);
   const touchStartY = useRef(0);
+  const touchStartX = useRef(0);
+  const pullDistanceRef = useRef(0);
+  const isMousePullingRef = useRef(false);
 
   const currentViewRef = useRef(currentView);
 
@@ -377,6 +387,12 @@ export default function App() {
       console.log("[HOME_SIGNALR_EVENT: GetAppNamesDetails]", data);
       if (data) {
         saveAppNamesList(data);
+        if (isBiometricEnabled()) {
+          const bioToken = getBiometricStoredToken();
+          if (bioToken) {
+            saveBiometricSnapshot(bioToken, getUserDetails()).catch(() => {});
+          }
+        }
         // Dispatch event to notify other components via custom and standard storage event
         window.dispatchEvent(new Event('app_names_updated'));
         window.dispatchEvent(new Event('storage'));
@@ -721,66 +737,148 @@ export default function App() {
     localStorage.setItem('current_view', currentView);
   }, [currentView]);
 
-  const clearCachesForView = (view: ViewType) => {
+  const PULL_REFRESH_VIEWS: ViewType[] = ['dashboard', 'facilities', 'cameras', 'doors', 'actions', 'externals', 'utilities', 'logs'];
+
+  const clearCachesForView = async (view: ViewType) => {
     if (view === 'doors') {
       delete (window as any).__cachedDoors;
-      refreshData().catch(err => console.warn("Failed to refresh doors data:", err));
+      await refreshData().catch(err => console.warn("Failed to refresh doors data:", err));
     } else if (view === 'actions') {
       delete (window as any).__cachedActions;
-      refreshData().catch(err => console.warn("Failed to refresh actions data:", err));
+      await refreshData().catch(err => console.warn("Failed to refresh actions data:", err));
     } else if (view === 'cameras') {
       delete (window as any).__cachedCameras;
-      clearStore(STORES.CAMERAS).catch(err => console.warn("Failed to clear cameras store on refresh:", err));
-      refreshData().catch(err => console.warn("Failed to refresh cameras data:", err));
+      await clearStore(STORES.CAMERAS).catch(err => console.warn("Failed to clear cameras store on refresh:", err));
+      await refreshData().catch(err => console.warn("Failed to refresh cameras data:", err));
     } else if (view === 'facilities' || view === 'externals' || view === 'utilities' || view === 'dashboard') {
-      refreshData().catch(err => console.warn("Failed to refresh data:", err));
+      await refreshData().catch(err => console.warn("Failed to refresh data:", err));
     } else if (view === 'chats') {
       delete (window as any).__cachedChats;
-      clearStore(STORES.CHATS).catch(err => console.warn("Failed to clear chats store on refresh:", err));
+      await clearStore(STORES.CHATS).catch(err => console.warn("Failed to clear chats store on refresh:", err));
     } else if (view === 'logs') {
       clearLogs();
-      clearStore(STORES.LOGS).catch(err => console.warn("Failed to clear logs store on refresh:", err));
+      await fetchLogs(true).catch(err => console.warn("Failed to refresh logs:", err));
+    }
+  };
+
+  const canStartPullAtTarget = (target: EventTarget | null) => {
+    if (!PULL_REFRESH_VIEWS.includes(currentView) || isPulling || navHidden) return false;
+    const targetEl = target as HTMLElement | null;
+    if (targetEl && ['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(targetEl.tagName)) {
+      return false;
+    }
+    if (scrollRef.current && scrollRef.current.scrollTop > 1) {
+      return false;
+    }
+    let node: HTMLElement | null = targetEl;
+    while (node && node !== scrollRef.current) {
+      if (node.scrollHeight > node.clientHeight + 2 && node.scrollTop > 1) {
+        const style = window.getComputedStyle(node);
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
+          return false;
+        }
+      }
+      node = node.parentElement;
+    }
+    return true;
+  };
+
+  const executePullRefresh = async () => {
+    setIsPulling(true);
+    try {
+      await clearCachesForView(currentView);
+    } finally {
+      setRefreshKey(prev => prev + 1);
+      setTimeout(() => {
+        setIsPulling(false);
+      }, 450);
     }
   };
 
   const handleScroll = (e: React.UIEvent<HTMLElement>) => {
     const el = e.currentTarget;
-    if (el.scrollTop < -40 && !isPulling && !navHidden) {
-      setIsPulling(true);
-      clearCachesForView(currentView);
-      setRefreshKey(prev => prev + 1);
-      setTimeout(() => setIsPulling(false), 1500);
+    if (el.scrollTop < -40 && !isPulling && !navHidden && PULL_REFRESH_VIEWS.includes(currentView)) {
+      executePullRefresh();
     }
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (scrollRef.current && scrollRef.current.scrollTop <= 0) {
+    if (canStartPullAtTarget(e.target)) {
       touchStartY.current = e.touches[0].clientY;
+      touchStartX.current = e.touches[0].clientX;
     } else {
       touchStartY.current = 0;
+      touchStartX.current = 0;
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (touchStartY.current > 0 && !isPulling && !navHidden) {
-      const distance = e.touches[0].clientY - touchStartY.current;
-      if (distance > 0 && distance < 150) {
-        setPullDistance(distance);
+      const deltaY = e.touches[0].clientY - touchStartY.current;
+      const deltaX = e.touches[0].clientX - touchStartX.current;
+      if (Math.abs(deltaX) > Math.abs(deltaY) * 1.1 && Math.abs(deltaX) > 10) {
+        touchStartY.current = 0;
+        pullDistanceRef.current = 0;
+        setPullDistance(0);
+        return;
+      }
+      if (deltaY > 10) {
+        const damped = Math.min(90, (deltaY - 10) * 0.6);
+        pullDistanceRef.current = damped;
+        setPullDistance(damped);
+      } else if (deltaY < -6) {
+        pullDistanceRef.current = 0;
+        setPullDistance(0);
       }
     }
   };
 
   const handleTouchEnd = () => {
-    if (pullDistance > 80 && !isPulling && !navHidden) {
-      setIsPulling(true);
-      clearCachesForView(currentView);
-      setRefreshKey(prev => prev + 1);
-      setTimeout(() => {
-        setIsPulling(false);
-      }, 1500);
+    if (pullDistanceRef.current >= 50 && !isPulling && !navHidden) {
+      executePullRefresh();
     }
+    pullDistanceRef.current = 0;
     setPullDistance(0);
     touchStartY.current = 0;
+    touchStartX.current = 0;
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if (canStartPullAtTarget(e.target)) {
+      isMousePullingRef.current = true;
+      touchStartY.current = e.clientY;
+      touchStartX.current = e.clientX;
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!isMousePullingRef.current || isPulling || navHidden) return;
+    const deltaY = e.clientY - touchStartY.current;
+    const deltaX = e.clientX - touchStartX.current;
+    if (Math.abs(deltaX) > Math.abs(deltaY) * 1.1 && Math.abs(deltaX) > 10) {
+      isMousePullingRef.current = false;
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+      return;
+    }
+    if (deltaY > 12) {
+      const damped = Math.min(90, (deltaY - 12) * 0.6);
+      pullDistanceRef.current = damped;
+      setPullDistance(damped);
+    }
+  };
+
+  const handleMouseUp = () => {
+    if (!isMousePullingRef.current) return;
+    isMousePullingRef.current = false;
+    if (pullDistanceRef.current >= 50 && !isPulling && !navHidden) {
+      executePullRefresh();
+    }
+    pullDistanceRef.current = 0;
+    setPullDistance(0);
+    touchStartY.current = 0;
+    touchStartX.current = 0;
   };
 
   const setAppStateWithTransition = (newState: AppState, direction: number) => {
@@ -837,6 +935,65 @@ export default function App() {
     }
   }, [appState, authVerified, locationBlocked.blocked, fetchAllPostLoginData]);
 
+  const handleBiometricWelcomeVerified = async () => {
+    const storedBioToken = getBiometricStoredToken();
+    const activeToken = storedBioToken || localStorage.getItem('auth_token');
+    if (!activeToken) {
+      setAppStateWithTransition('login', -1);
+      return;
+    }
+
+    saveToken(activeToken);
+    const bioProfile = getBiometricUserProfile();
+    if (!getUserDetails() && bioProfile?.userDetails) {
+      saveUserDetails(bioProfile.userDetails);
+    }
+
+    localStorage.setItem('auth_verified', 'true');
+    setAuthVerified(true);
+    setCurrentView('dashboard');
+    setAppStateWithTransition('app', 1);
+
+    // Refresh login token via POST /Home_Security/User/RefreshLoginToken
+    try {
+      const res = await refreshLoginToken();
+      if (res) {
+        const newToken =
+          typeof res === 'string'
+            ? res
+            : res.token ||
+              res.Token ||
+              res.data?.token ||
+              res.Data?.Token ||
+              res.result?.token ||
+              res.Result?.Token;
+        if (newToken) {
+          saveToken(newToken);
+          saveBiometricStoredToken(newToken);
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to refresh login token after fingerprint verification:', e);
+    }
+
+    try {
+      const appNamesData = await getAppNamesIdList();
+      if (appNamesData) {
+        saveAppNamesList(appNamesData);
+      }
+    } catch (e) {
+      console.warn('Failed to fetch app names list after fingerprint unlock:', e);
+    }
+
+    const latestToken = localStorage.getItem('auth_token') || activeToken;
+    saveBiometricSnapshot(latestToken, getUserDetails()).catch(() => {});
+
+    rebuildHubConnections().catch(err => console.warn("Failed to rebuild hubs on biometric unlock:", err));
+    setTimeout(() => {
+      fetchAllPostLoginData();
+    }, 100);
+  };
+
   const handleLoginSuccess = () => {
     setAppStateWithTransition('auth', 1);
   };
@@ -856,6 +1013,7 @@ export default function App() {
     setVerifyDevicePrompts([]);
     clearLogs();
     stopAllSounds();
+    delete (window as any).__callLogsFetchedOnce;
     localStorage.removeItem('browser_id');
     localStorage.removeItem('owner_device_sessions');
     clearAllStores().catch(err => console.warn("Failed to clear DB on auth fail:", err));
@@ -863,7 +1021,7 @@ export default function App() {
     localStorage.removeItem('app_state');
     localStorage.removeItem('auth_token');
     localStorage.removeItem('user_details');
-    localStorage.removeItem('biometric_stored_token');
+    clearBiometricData();
     localStorage.removeItem('app_names_list');
     setAppStateWithTransition('login', -1);
   };
@@ -886,6 +1044,7 @@ export default function App() {
       clearLogs();
       stopAllSounds();
       clearFileCache();
+      delete (window as any).__callLogsFetchedOnce;
       homeSecurityHubConnection.stop().catch(() => {});
       clearAllStores().catch(err => console.warn("Failed to clear DB on logout:", err));
       localStorage.removeItem('browser_id');
@@ -895,8 +1054,7 @@ export default function App() {
       localStorage.removeItem('auth_token');
       localStorage.removeItem('user_details');
       localStorage.removeItem('app_names_list');
-      localStorage.removeItem('biometric_stored_token');
-      localStorage.removeItem('biometric_registered');
+      clearBiometricData();
       localStorage.removeItem('activeChatId');
       localStorage.removeItem('current_view');
       sessionStorage.clear();
@@ -970,17 +1128,38 @@ export default function App() {
         
         {appState === 'splash' && (
           <Splash onComplete={() => {
-            const token = localStorage.getItem('auth_token');
-            if (token) {
-              const verified = localStorage.getItem('auth_verified') === 'true';
-              setAppStateWithTransition(verified ? 'app' : 'auth', 1);
-            } else {
-              setAppStateWithTransition('login', 1);
+            if (isBiometricEnabled()) {
+              setAppStateWithTransition('welcome', 1);
+              return;
             }
+            setAuthVerified(false);
+            localStorage.removeItem('auth_verified');
+            setAppStateWithTransition('login', 1);
           }} />
         )}
 
         <AnimatePresence initial={false} custom={transitionDir}>
+          {appState === 'welcome' && (
+            <motion.div
+              key="welcome"
+              custom={transitionDir}
+              variants={getAnimationVariants()}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              className="bg-white dark:bg-zinc-950"
+            >
+              <WelcomeBack
+                onVerified={handleBiometricWelcomeVerified}
+                onUsePassword={() => {
+                  setSkipAutoLoginBiometric(true);
+                  setAppStateWithTransition('login', -1);
+                }}
+              />
+            </motion.div>
+          )}
+
           {appState === 'login' && (
             <motion.div
               key="login"
@@ -992,7 +1171,11 @@ export default function App() {
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
               className="bg-white"
             >
-              <Login onLogin={handleLoginSuccess} />
+              <Login
+                onLogin={handleLoginSuccess}
+                onBiometricLogin={handleBiometricWelcomeVerified}
+                skipAutoBiometric={skipAutoLoginBiometric}
+              />
             </motion.div>
           )}
 
@@ -1023,6 +1206,9 @@ export default function App() {
               className="flex flex-col h-full bg-white relative w-full overflow-hidden"
             >
               <Header setView={changeViewWithTransition} />
+
+              {/* Active Call Banner Slot between App Header and contents below */}
+              <div ref={setCallBannerContainer} className="shrink-0 w-full z-30" />
               
               {/* Snapchat-style Horizontal Bar Loading Indicator just below app header */}
               {isPulling && (
@@ -1040,64 +1226,85 @@ export default function App() {
                 onTouchStart={handleTouchStart}
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
-                className={`flex-1 overflow-x-hidden relative w-full touch-pan-y ios-bounce ${
-                  ['chats', 'logs', 'settings'].includes(currentView) ? 'overflow-y-hidden' : 'overflow-y-auto'
+                onTouchCancel={handleTouchEnd}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={handleMouseUp}
+                className={`flex-1 flex flex-col overflow-x-hidden relative w-full touch-pan-y ios-bounce overscroll-y-contain ${
+                  ['chats', 'logs', 'settings', 'actions', 'externals', 'utilities'].includes(currentView) ? 'overflow-y-hidden' : 'overflow-y-auto'
                 }`}
               >
-                {/* 3-dot bouncing indicator shown when pulling down */}
+                {/* Pull-down-to-refresh indicator shown when pulling down */}
                 <div 
-                  className="w-full flex justify-center items-center overflow-hidden transition-all duration-300" 
-                  style={{ height: pullDistance > 0 ? Math.min(60, pullDistance * 0.7) : 0, opacity: pullDistance > 0 ? 1 : 0 }}
+                  className="w-full shrink-0 flex justify-center items-center overflow-hidden transition-all duration-150" 
+                  style={{ height: pullDistance > 0 ? Math.min(56, pullDistance * 0.7) : 0, opacity: pullDistance > 0 ? 1 : 0 }}
                 >
-                  <div className="flex gap-2 justify-center items-center bg-zinc-100 dark:bg-zinc-800 border border-zinc-205 dark:border-zinc-700 px-3.5 py-2 rounded-full mt-3 shadow-sm scale-90">
-                    <div className="w-2.5 h-2.5 bg-zinc-500 rounded-full animate-bounce [animation-duration:0.6s]"></div>
-                    <div className="w-2.5 h-2.5 bg-zinc-600 rounded-full animate-bounce [animation-duration:0.6s] [animation-delay:0.15s]"></div>
-                    <div className="w-2.5 h-2.5 bg-zinc-700 rounded-full animate-bounce [animation-duration:0.6s] [animation-delay:0.3s]"></div>
+                  <div className="flex gap-2 justify-center items-center bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 px-3.5 py-1.5 rounded-full shadow-sm">
+                    {pullDistance >= 50 ? (
+                      <>
+                        <RefreshCw size={12} className="text-zinc-700 dark:text-zinc-200 animate-spin" />
+                        <span className="text-[10px] font-bold tracking-wide text-zinc-700 dark:text-zinc-200">Release to refresh</span>
+                      </>
+                    ) : (
+                      <>
+                        <div className="w-2 h-2 bg-zinc-500 rounded-full animate-bounce [animation-duration:0.6s]"></div>
+                        <div className="w-2 h-2 bg-zinc-600 rounded-full animate-bounce [animation-duration:0.6s] [animation-delay:0.15s]"></div>
+                        <div className="w-2 h-2 bg-zinc-700 rounded-full animate-bounce [animation-duration:0.6s] [animation-delay:0.3s]"></div>
+                      </>
+                    )}
                   </div>
                 </div>
                 
-                <AnimatePresence initial={false} custom={transitionDir} mode="wait">
-                  <motion.div
-                    key={currentView}
-                    custom={transitionDir}
-                    variants={{
-                      initial: (dir: number) => ({
-                        x: dir === 1 ? '100%' : '-100%',
-                        opacity: 0,
-                      }),
-                      animate: {
-                        x: 0,
-                        opacity: 1,
-                      },
-                      exit: (dir: number) => ({
-                        x: dir === 1 ? '-100%' : '100%',
-                        opacity: 0,
-                      })
-                    }}
-                    initial="initial"
-                    animate="animate"
-                    exit="exit"
-                    transition={{ type: 'tween', duration: 0.25, ease: 'easeInOut' }}
-                    className="w-full h-full flex flex-col"
-                  >
-                    {currentView === 'dashboard' && <Dashboard key={`dash-${refreshKey}`} onNavigate={changeViewWithTransition} />}
-                    {currentView === 'facilities' && <Facilities key={`fac-${refreshKey}`} onNavigate={changeViewWithTransition} />}
-                    {currentView === 'doors' && <Doors key={`door-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
-                    {currentView === 'actions' && <Actions key={`action-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
-                    {currentView === 'cameras' && <Cameras key={`cam-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
-                    {currentView === 'externals' && <Externals key={`ext-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
-                    {currentView === 'utilities' && <Utilities key={`util-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
-                    {currentView === 'chats' && <div key={`chat-${refreshKey}`} className="contents"></div>}
-                    {currentView === 'logs' && <Logs key={`log-${refreshKey}`} />}
-                    {currentView === 'settings' && <Settings key={`set-${refreshKey}`} onLogout={handleLogout} onBack={previousView ? () => changeViewWithTransition(previousView) : undefined} />}
-                  </motion.div>
-                </AnimatePresence>
+                <div className={`w-full relative ${
+                  ['chats', 'logs', 'settings', 'actions', 'externals', 'utilities'].includes(currentView)
+                    ? 'flex-1 min-h-0 flex flex-col'
+                    : 'flex-1 flex flex-col'
+                }`}>
+                  <AnimatePresence initial={false} custom={transitionDir} mode="wait">
+                    <motion.div
+                      key={currentView}
+                      custom={transitionDir}
+                      variants={{
+                        initial: (dir: number) => ({
+                          x: dir === 1 ? '100%' : '-100%',
+                          opacity: 0,
+                        }),
+                        animate: {
+                          x: 0,
+                          opacity: 1,
+                        },
+                        exit: (dir: number) => ({
+                          x: dir === 1 ? '-100%' : '100%',
+                          opacity: 0,
+                        })
+                      }}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      transition={{ type: 'tween', duration: 0.25, ease: 'easeInOut' }}
+                      className="w-full h-full flex flex-col flex-1 min-h-0"
+                    >
+                      {currentView === 'dashboard' && <Dashboard key={`dash-${refreshKey}`} onNavigate={changeViewWithTransition} />}
+                      {currentView === 'facilities' && <Facilities key={`fac-${refreshKey}`} onNavigate={changeViewWithTransition} />}
+                      {currentView === 'doors' && <Doors key={`door-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
+                      {currentView === 'actions' && <Actions key={`action-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
+                      {currentView === 'cameras' && <Cameras key={`cam-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
+                      {currentView === 'externals' && <Externals key={`ext-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
+                      {currentView === 'utilities' && <Utilities key={`util-${refreshKey}`} onBack={() => changeViewWithTransition('facilities')} />}
+                      {currentView === 'chats' && <div key={`chat-${refreshKey}`} className="contents"></div>}
+                      {currentView === 'logs' && <Logs key={`log-${refreshKey}`} />}
+                      {currentView === 'settings' && <Settings key={`set-${refreshKey}`} onLogout={handleLogout} onBack={previousView ? () => changeViewWithTransition(previousView) : undefined} />}
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
 
                 <Chats 
                   onChatActive={(active) => setNavHidden(active)} 
                   onRefreshPage={() => setRefreshKey(prev => prev + 1)} 
                   isViewActive={currentView === 'chats'} 
                   onNavigateToChats={() => changeViewWithTransition('chats')}
+                  callBannerContainer={callBannerContainer}
                 />
               </main>
               

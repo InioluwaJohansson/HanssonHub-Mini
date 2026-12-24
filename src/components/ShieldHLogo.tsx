@@ -19,22 +19,13 @@ export default function ShieldHLogo({
       fill="none" 
       xmlns="http://www.w3.org/2000/svg"
       className={className}
+      aria-label="H Logo"
     >
-      {/* Shield with Crisp White Border */}
-      <path 
-        d="M 256 82 L 396 122 C 396 270 256 392 256 430 C 256 392 116 270 116 122 Z" 
-        fill="#000000" 
-        stroke="#ffffff" 
-        strokeWidth="24" 
-        strokeLinejoin="round" 
-        strokeLinecap="round"
-      />
-
       {/* Letter H in Pure White */}
       <path 
-        d="M 188 178 V 334 M 324 178 V 334 M 188 256 H 324" 
+        d="M 140 96 V 416 M 372 96 V 416 M 140 256 H 372" 
         stroke="#ffffff" 
-        strokeWidth="38" 
+        strokeWidth="68" 
         strokeLinecap="square"
       />
     </svg>

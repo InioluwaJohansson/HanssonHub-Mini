@@ -1,4 +1,4 @@
-// Progressive Web App (PWA) Manager for HanssonHub
+// Progressive Web App (PWA) Manager for Home Security
 
 export interface PWAInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -119,7 +119,7 @@ export function registerServiceWorker(): void {
 
   // Track appinstalled event
   window.addEventListener('appinstalled', () => {
-    console.log('[PWA] HanssonHub was installed as a PWA!');
+    console.log('[PWA] Home Security was installed as a PWA!');
     deferredPrompt = null;
     notifyInstallListeners(false);
   });

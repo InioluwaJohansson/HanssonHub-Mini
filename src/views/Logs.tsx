@@ -4,6 +4,7 @@ import { GetLogDto } from '../utils/mockData';
 import { useLogs } from '../context/LogsContext';
 import { motion } from 'motion/react';
 import { formatRelativeTime } from '../utils/dateUtils';
+import { parseServerDate } from '../utils/api';
 import { AuthImage } from '../components/AuthMedia';
 import { FilePriority } from '../utils/fileLoader';
 
@@ -223,7 +224,7 @@ export default function Logs() {
                     <p className="text-sm font-medium text-sky-950 lowercase">
                       {formatRelativeTime(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction).toLowerCase()}
                       <span className="text-xs text-sky-700 font-normal block mt-0.5 lowercase">
-                        {new Date(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction).toLocaleString().toLowerCase()}
+                        {parseServerDate(selectedLog.TimeOfAction || (selectedLog as any).timeOfAction).toLocaleString().toLowerCase()}
                       </span>
                     </p>
                   </div>

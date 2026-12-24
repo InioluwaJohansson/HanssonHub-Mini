@@ -136,11 +136,30 @@ export const getServerTime = (): Date => {
 
 export const parseServerDate = (dateInput?: string | Date | number): Date => {
   if (!dateInput) return getServerTime();
-  if (dateInput instanceof Date) return dateInput;
-  if (typeof dateInput === 'number') return new Date(dateInput);
-  
+  if (dateInput instanceof Date) return isNaN(dateInput.getTime()) ? getServerTime() : dateInput;
+  if (typeof dateInput === 'number') {
+    const ms = dateInput < 10000000000 ? dateInput * 1000 : dateInput;
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? getServerTime() : d;
+  }
+
   let str = String(dateInput).trim();
-  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(str)) {
+  if (!str || str === 'null' || str === 'undefined') return getServerTime();
+
+  const aspNetMatch = str.match(/\/Date\((-?\d+)(?:[+-]\d{4})?\)\//);
+  if (aspNetMatch) {
+    const d = new Date(parseInt(aspNetMatch[1], 10));
+    return isNaN(d.getTime()) ? getServerTime() : d;
+  }
+
+  if (/^\d+$/.test(str)) {
+    const num = parseInt(str, 10);
+    const ms = num < 10000000000 ? num * 1000 : num;
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? getServerTime() : d;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(str)) {
     str = str.replace(' ', 'T') + 'Z';
   }
   const d = new Date(str);
@@ -214,7 +233,7 @@ export const api = axios.create({
 api.interceptors.request.use((config) => {
   config.baseURL = getBaseUrl() + '/Home_Security';
   const token = getToken();
-  if (token) {
+  if (token && !config.headers['Authorization']) {
     config.headers['Authorization'] = `Bearer ${token}`;
   }
   const deviceHeaders = getDeviceSessionHeaders();
@@ -442,8 +461,14 @@ export const revokeDeviceSession = async (sessionId: string) => {
   return response.data;
 };
 
-export const verifyAuthCode = async (authCode: string) => {
-  const response = await api.post(`/User/VerifyAuthCode?authCode=${encodeURIComponent(authCode)}`);
+export const verifyAuthCode = async (authCode: string, authTokenOverride?: string) => {
+  const response = await api.post(
+    `/User/VerifyAuthCode?authCode=${encodeURIComponent(authCode)}`,
+    undefined,
+    authTokenOverride
+      ? { headers: { Authorization: `Bearer ${authTokenOverride}` } }
+      : undefined
+  );
   return response.data;
 };
 
@@ -509,7 +534,11 @@ export const changeAuthCode = async (data: any) => {
 };
 
 export const refreshLoginToken = async () => {
-  const response = await api.post('/User/RefreshLoginToken');
+  const response = await api.post('/User/RefreshLoginToken', '', {
+    headers: {
+      accept: '*/*',
+    },
+  });
   return response.data;
 };
 
@@ -620,7 +649,7 @@ export const sendMessage = async (data: {
   attachments: any[];
   replyToMessageId?: number | null;
   replyMessageId?: number | null;
-}) => {
+}, options?: { signal?: AbortSignal }) => {
   const formData = new FormData();
   const effectiveReplyId = data.replyToMessageId ?? data.replyMessageId;
   formData.append('ChatId', data.chatId.toString());
@@ -671,7 +700,8 @@ export const sendMessage = async (data: {
   const response = await api.post('/Message/SendMessage', formData, {
     headers: {
       'Content-Type': 'multipart/form-data',
-    }
+    },
+    signal: options?.signal
   });
   return response.data;
 };

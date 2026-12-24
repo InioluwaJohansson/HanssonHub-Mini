@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import { GetLogDto } from '../utils/mockData';
-import { getAllLogs, getAllLogsByDate } from '../utils/api';
+import { getAllLogs, getAllLogsByDate, parseServerDate } from '../utils/api';
 import { homeSecurityHubConnection } from '../utils/signalr';
 import { saveData, getAllData, STORES } from '../utils/db';
 
@@ -72,8 +72,8 @@ export const LogsProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (Array.isArray(cached) && cached.length > 0) {
           // Sort by date descending
           const sorted = [...cached].sort((a, b) => {
-             const da = new Date(a.TimeOfAction || a.timeOfAction).getTime();
-             const db = new Date(b.TimeOfAction || b.timeOfAction).getTime();
+             const da = parseServerDate(a.TimeOfAction || a.timeOfAction).getTime();
+             const db = parseServerDate(b.TimeOfAction || b.timeOfAction).getTime();
              return db - da;
           });
           setLogs(sorted as GetLogDto[]);

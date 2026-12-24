@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, ChangeEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Search, ChevronLeft, Send, User, MessageCircle, Mic, Paperclip, X, 
   Play, Pause, Square, Users, MessageSquarePlus, CheckCheck, UserPlus, 
@@ -337,21 +338,21 @@ const formatLastMessageTime = (dateInput?: string | Date | number, fallbackTime?
 };
 
 const getPartitionLabel = (dateInput?: string | Date | number): string => {
-  if (!dateInput) return "Today";
+  if (!dateInput) return "TODAY";
   const date = parseServerDate(dateInput);
-  if (isNaN(date.getTime())) return "Today";
+  if (isNaN(date.getTime())) return "TODAY";
 
   const now = getServerTime();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const target = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const diffDays = Math.round((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
 
-  if (diffDays === 0) return "Today";
-  if (diffDays === 1) return "Yesterday";
+  if (diffDays === 0) return "TODAY";
+  if (diffDays === 1) return "YESTERDAY";
   if (diffDays < 7 && diffDays > 0) {
-    return date.toLocaleDateString([], { weekday: 'long' });
+    return date.toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase();
   }
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  return date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase();
 };
 
 function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false, scope }: { mediaUrl?: string; fileName?: string; fileSize?: number; isMe?: boolean; scope?: string }) {
@@ -793,13 +794,16 @@ export default function Chats({
   onChatActive, 
   onRefreshPage, 
   isViewActive = true, 
-  onNavigateToChats 
+  onNavigateToChats,
+  callBannerContainer,
 }: { 
   onChatActive: (isActive: boolean) => void; 
   onRefreshPage?: () => void; 
   isViewActive?: boolean; 
   onNavigateToChats?: () => void; 
+  callBannerContainer?: HTMLElement | null;
 }) {
+  const hasFetchedCallLogsRef = useRef<boolean>(Boolean((window as any).__callLogsFetchedOnce));
   const [localChatList, setLocalChatList] = useState<ChatRoom[]>([]);
   useEffect(() => {
     if (localChatList.length > 0) {
@@ -808,6 +812,8 @@ export default function Chats({
   }, [localChatList]);
   const [activeChat, setActiveChat] = useState<ChatRoom | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
+  const [showChatFabMenu, setShowChatFabMenu] = useState(false);
+  const signalRMsgIdsRef = useRef<Set<string>>(new Set());
   const [messageText, setMessageText] = useState('');
   const [replyTo, setReplyTo] = useState<{ id: string, text: string, senderName?: string } | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
@@ -1133,31 +1139,12 @@ export default function Chats({
 
   const parseDate = (val: any): Date | null => {
     if (!val) return null;
-    if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
-    if (typeof val === 'number') {
-      const ms = val < 10000000000 ? val * 1000 : val;
-      const d = new Date(ms);
-      return isNaN(d.getTime()) ? null : d;
-    }
     if (typeof val === 'string') {
       const trimmed = val.trim();
       if (!trimmed || trimmed === 'Invalid Date' || trimmed === 'null' || trimmed === 'undefined') return null;
-      const aspNetMatch = trimmed.match(/\/Date\((\d+)\)\//);
-      if (aspNetMatch) {
-        const ms = parseInt(aspNetMatch[1], 10);
-        const d = new Date(ms);
-        return isNaN(d.getTime()) ? null : d;
-      }
-      if (/^\d+$/.test(trimmed)) {
-        const num = parseInt(trimmed, 10);
-        const ms = num < 10000000000 ? num * 1000 : num;
-        const d = new Date(ms);
-        return isNaN(d.getTime()) ? null : d;
-      }
-      const d = new Date(trimmed);
-      return isNaN(d.getTime()) ? null : d;
     }
-    return null;
+    const d = parseServerDate(val);
+    return isNaN(d.getTime()) ? null : d;
   };
 
   const formatLogDate = (dateVal: any): string => {
@@ -1436,6 +1423,11 @@ export default function Chats({
   };
 
   const fetchCallLogs = async (page = 1, append = false) => {
+    if (!localStorage.getItem('auth_token')) return;
+    if (!append && page === 1 && (hasFetchedCallLogsRef.current || (window as any).__callLogsFetchedOnce)) {
+      return;
+    }
+
     if (page === 1 && !append) {
       setIsCallLogsLoading(true);
       setCallLogsPage(1);
@@ -1461,6 +1453,9 @@ export default function Chats({
 
     try {
       const response = await getCallLogs(page, 50);
+      hasFetchedCallLogsRef.current = true;
+      (window as any).__callLogsFetchedOnce = true;
+
       const data = response?.data ?? response?.Data ?? response ?? [];
       const dataArr = Array.isArray(data) ? data : [];
       
@@ -2782,6 +2777,12 @@ export default function Chats({
   };
   const [mediaPreviews, setMediaPreviews] = useState<MediaPreviewItem[]>([]);
   const [mediaActiveIndex, setMediaActiveIndex] = useState(0);
+  const [isPreparingAttachments, setIsPreparingAttachments] = useState(false);
+  const [isSendingAttachment, setIsSendingAttachment] = useState(false);
+  const activeFileReadersRef = useRef<FileReader[]>([]);
+  const attachmentAbortRef = useRef<AbortController | null>(null);
+  const pendingAttachmentTempIdsRef = useRef<Set<string>>(new Set());
+  const attachmentOpIdRef = useRef(0);
 
   // Participant Management input
   const [recipientIdToAdd, setRecipientIdToAdd] = useState('');
@@ -2962,26 +2963,26 @@ export default function Chats({
         // Find the last message in the chat
         const lastMsg = messages[messages.length - 1];
         if (!lastMsg) return 'text-white/60';
-        const lastMsgTime = new Date(lastMsg.sentAt || lastMsg.SentAt || 0).getTime();
+        const lastMsgTime = parseServerDate(lastMsg.sentAt || lastMsg.SentAt || 0).getTime();
 
         // If the last read at of all the recipient participants is greater than the time the last message was sent, blue tick
         const allRead = recipientParticipants.every(p => {
           const pReadAt = p.lastReadAt || p.LastReadAt;
           if (!pReadAt) return false;
-          return new Date(pReadAt).getTime() >= lastMsgTime;
+          return parseServerDate(pReadAt).getTime() >= lastMsgTime;
         });
 
         return allRead ? 'text-[#53bdeb]' : 'text-white/60';
       } else {
         // If the chat is not a group, if any of the messages is greater than the last read of the recipient, just double tick it (else blue tick)
-        const msgTime = new Date(msg.sentAt || msg.SentAt || 0).getTime();
+        const msgTime = parseServerDate(msg.sentAt || msg.SentAt || 0).getTime();
         const recipient = recipientParticipants[0];
         if (!recipient) return 'text-white/60';
         
         const pReadAt = recipient.lastReadAt || recipient.LastReadAt;
         if (!pReadAt) return 'text-white/60';
 
-        const isUnread = msgTime > new Date(pReadAt).getTime();
+        const isUnread = msgTime > parseServerDate(pReadAt).getTime();
         return isUnread ? 'text-white/60' : 'text-[#53bdeb]';
       }
     } else {
@@ -2994,8 +2995,8 @@ export default function Chats({
       const myReadAt = myParticipant.lastReadAt || myParticipant.LastReadAt;
       if (!myReadAt) return 'text-zinc-400';
 
-      const msgTime = new Date(msg.sentAt || msg.SentAt || 0).getTime();
-      const isUnread = msgTime > new Date(myReadAt).getTime();
+      const msgTime = parseServerDate(msg.sentAt || msg.SentAt || 0).getTime();
+      const isUnread = msgTime > parseServerDate(myReadAt).getTime();
       return isUnread ? 'text-zinc-400' : 'text-[#53bdeb]';
     }
   };
@@ -3281,54 +3282,119 @@ export default function Chats({
         });
       }
 
-      // 1. If this message is for the currently active chat, append it to visual logs
+      // Unpack nested SignalR DTO if wrapped inside result/data
+      const unpacked =
+        msg && typeof msg === 'object'
+          ? (msg.result || msg.Result || msg.data || msg.Data || msg)
+          : msg;
+      if (!unpacked) return;
+
+      const msgId = (unpacked.id || unpacked.Id || '').toString();
+      if (msgId) {
+        signalRMsgIdsRef.current.add(msgId);
+      }
+
+      const rawSignalRDate =
+        unpacked.sentAt ||
+        unpacked.SentAt ||
+        unpacked.createdAt ||
+        unpacked.CreatedAt ||
+        unpacked.sentDate ||
+        unpacked.SentDate;
+      const serverDate = parseServerDate(rawSignalRDate);
+      const serverIso = serverDate.toISOString();
+      const serverFormattedTime = serverDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      // 1. If this message is for the currently active chat, use SignalR details as the source of truth for BOTH sent & received
       if (currentActive && chatIdStr === currentActive.id) {
-        const msgId = (msg.id || msg.Id || '').toString();
-        const isMe = (msg.senderPersonId || msg.SenderPersonId) === currentUid;
-        const msgTypeRaw = msg.type !== undefined ? msg.type : msg.Type;
+        const isMe = Number(unpacked.senderPersonId || unpacked.SenderPersonId) === Number(currentUid);
+        const msgTypeRaw = unpacked.type !== undefined ? unpacked.type : unpacked.Type;
+        const resolvedType =
+          msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
+          msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
+          msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
+          msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
+          'text';
         const rawReplyId =
-          msg.replyMessageId ??
-          msg.ReplyMessageId ??
-          msg.replyToMessageId ??
-          msg.ReplyToMessageId ??
-          msg.replyTo?.id ??
-          msg.ReplyTo?.Id;
+          unpacked.replyMessageId ??
+          unpacked.ReplyMessageId ??
+          unpacked.replyToMessageId ??
+          unpacked.ReplyToMessageId ??
+          unpacked.replyTo?.id ??
+          unpacked.ReplyTo?.Id;
         const validReplyId = rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0 ? Number(rawReplyId) : undefined;
-        const serverDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
-        const mapped = {
-          id: msgId,
-          text: msg.content || msg.Content || '',
-          time: serverDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          sentAt: serverDate.toISOString(),
-          isMe: isMe,
-          senderName: msg.senderName || msg.SenderName || 'Anonymous',
-          type:
-            msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
-            msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
-            msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
-            msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
-            'text',
-          mediaUrl: msg.attachments && msg.attachments.length > 0 ? getAttachmentFilePointer(msg.attachments[0]) : undefined,
-          attachments: msg.attachments || [],
+        const signalRAttachments = unpacked.attachments || unpacked.Attachments || [];
+
+        const mappedBase: any = {
+          id: msgId || String(Date.now()),
+          text: unpacked.content ?? unpacked.Content ?? '',
+          time: serverFormattedTime,
+          sentAt: serverIso,
+          isMe,
+          senderName: unpacked.senderName || unpacked.SenderName || (isMe ? 'You' : 'Anonymous'),
+          type: resolvedType,
+          mediaUrl: signalRAttachments.length > 0 ? getAttachmentFilePointer(signalRAttachments[0]) : undefined,
+          attachments: signalRAttachments,
           replyMessageId: validReplyId,
           replyToMessageId: validReplyId,
-          replyTo: msg.replyTo || msg.ReplyTo
+          replyTo: unpacked.replyTo || unpacked.ReplyTo,
+          pending: false,
+          status: 'sent'
         };
 
-        if (!isMe && msgId) {
-          prefetchChatMedia([mapped], currentActive.id);
-          setMessages(prev => {
-            if (prev.some(m => m.id === msgId)) return prev;
-            const next = [...prev, mapped];
+        prefetchChatMedia([mappedBase], currentActive.id);
+
+        setMessages(prev => {
+          const buildFinalMapped = (existing?: any) => {
+            const fallbackReplyObj =
+              !mappedBase.replyTo && validReplyId
+                ? (existing?.replyTo || (() => {
+                    const targetMsg = prev.find(p => String(p.id) === String(validReplyId));
+                    const replySnippet = targetMsg ? (targetMsg.text || (targetMsg.type === 'image' ? '📷 Photo' : targetMsg.type === 'video' ? '🎥 Video' : targetMsg.type === 'audio' ? '🎤 Voice message' : '📎 Attachment')) : '';
+                    return targetMsg ? { id: String(targetMsg.id), text: replySnippet, senderName: targetMsg.senderName } : undefined;
+                  })())
+                : mappedBase.replyTo;
+
+            return {
+              ...mappedBase,
+              replyTo: fallbackReplyObj,
+              duration: mappedBase.type === 'audio' ? (unpacked.duration ?? existing?.duration) : undefined,
+              mediaUrl: mappedBase.mediaUrl ?? (mappedBase.type === 'audio' ? existing?.mediaUrl : undefined),
+            };
+          };
+
+          if (msgId && prev.some(m => String(m.id) === msgId)) {
+            const next = prev.map(m => (String(m.id) === msgId ? buildFinalMapped(m) : m));
             saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
             return next;
-          });
-          setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
-        }
+          }
+
+          if (isMe) {
+            const pendingIdx = prev.findIndex(
+              m =>
+                m.pending &&
+                m.isMe &&
+                m.type === mappedBase.type &&
+                (mappedBase.type !== 'text' || (m.text || '').trim() === (mappedBase.text || '').trim())
+            );
+            if (pendingIdx !== -1) {
+              const matchedPending = prev[pendingIdx];
+              const next = prev.map((m, idx) => (idx === pendingIdx ? buildFinalMapped(matchedPending) : m));
+              saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
+              return next;
+            }
+          }
+
+          const next = [...prev, buildFinalMapped()];
+          saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
+          return next;
+        });
+
+        setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
       }
 
       // 2. Clear typing status for this sender now that they successfully sent a message
-      const senderName = msg.senderName || msg.SenderName || '';
+      const senderName = unpacked.senderName || unpacked.SenderName || '';
       if (senderName) {
         setTypingUsers(prev => {
           const current = prev[chatIdStr] || [];
@@ -3336,18 +3402,19 @@ export default function Chats({
         });
       }
 
-      // 3. Update the chat sidebar & IndexedDB cache
+      // 3. Update the chat sidebar & IndexedDB cache from SignalR
       setLocalChatList(prevList => {
         let updatedItem: any = null;
+        const msgSenderPersonId = Number(unpacked.senderPersonId || unpacked.SenderPersonId || 0);
         const nextList = prevList.map(c => {
           if (c.id === chatIdStr) {
             updatedItem = {
               ...c,
-              lastMessage: getDescriptiveLastMessage(msg),
-              time: formatLastMessageTime(msg.sentAt || msg.SentAt || new Date()),
-              unread: (msg.senderPersonId || msg.SenderPersonId) === currentUid ? c.unread : c.unread + 1,
-              lastMessageSenderId: msg.senderPersonId || msg.SenderPersonId || 0,
-              lastMessageSentAt: msg.sentAt || msg.SentAt || new Date().toISOString()
+              lastMessage: getDescriptiveLastMessage(unpacked),
+              time: formatLastMessageTime(serverIso),
+              unread: msgSenderPersonId === Number(currentUid) ? c.unread : c.unread + 1,
+              lastMessageSenderId: msgSenderPersonId,
+              lastMessageSentAt: serverIso
             };
             saveData(STORES.CHATS, updatedItem).catch(() => {});
             return updatedItem;
@@ -3364,15 +3431,15 @@ export default function Chats({
                 const formattedChat: any = {
                   id: freshChat.id.toString(),
                   name: freshChat.name || `Chat #${freshChat.id}`,
-                  lastMessage: getDescriptiveLastMessage(msg),
-                  time: formatLastMessageTime(msg.sentAt || msg.SentAt || new Date()),
-                  unread: (msg.senderPersonId || msg.SenderPersonId) === currentUid ? 0 : 1,
+                  lastMessage: getDescriptiveLastMessage(unpacked),
+                  time: formatLastMessageTime(serverIso),
+                  unread: msgSenderPersonId === Number(currentUid) ? 0 : 1,
                   isGroup: !!freshChat.isGroup,
                   description: freshChat.description || '',
                   participants: freshChat.participants || [],
                   imageUrl: freshChat.imageUrl || freshChat.ImageUrl || freshChat.imgUrl || freshChat.ImgUrl || '',
-                  lastMessageSenderId: msg.senderPersonId || msg.SenderPersonId || 0,
-                  lastMessageSentAt: msg.sentAt || msg.SentAt || new Date().toISOString()
+                  lastMessageSenderId: msgSenderPersonId,
+                  lastMessageSentAt: serverIso
                 };
                 setLocalChatList(curr => [formattedChat, ...curr.filter(c => c.id !== chatIdStr)]);
                 saveData(STORES.CHATS, formattedChat).catch(() => {});
@@ -3497,7 +3564,7 @@ export default function Chats({
           description: chat.description || chat.Description || '',
           imgUrl: chat.imageUrl || chat.ImageUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop',
           participants: chat.participants || chat.Participants || [],
-          lastMessageSentAt: chat.lastMessage?.sentAt || chat.LastMessage?.SentAt || new Date().toISOString()
+          lastMessageSentAt: parseServerDate(chat.lastMessage?.sentAt || chat.LastMessage?.SentAt || chat.createdAt || chat.CreatedAt).toISOString()
         };
         saveData(STORES.CHATS, mapped).catch(() => {});
         return [mapped, ...prev];
@@ -4211,22 +4278,6 @@ export default function Chats({
   const longPressTimersRef = useRef<{ [msgId: string]: NodeJS.Timeout }>({});
   const dateBadgeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  const getPartitionLabel = (dateStr: string) => {
-    if (!dateStr) return '';
-    const d = new Date(dateStr);
-    const today = new Date();
-    const yesterday = new Date();
-    yesterday.setDate(today.getDate() - 1);
-
-    if (d.toDateString() === today.toDateString()) {
-      return "TODAY";
-    } else if (d.toDateString() === yesterday.toDateString()) {
-      return "YESTERDAY";
-    } else {
-      return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase();
-    }
-  };
-
   const handleTouchStart = (e: React.TouchEvent) => {
     const el = listScrollRef.current;
     if (el && el.scrollTop === 0) {
@@ -4343,7 +4394,7 @@ export default function Chats({
             participants: chat.participants || [],
             imageUrl: chat.imageUrl || chat.ImageUrl || chat.imgUrl || chat.ImgUrl || '',
             lastMessageSenderId: chat.lastMessage ? (chat.lastMessage.senderPersonId || chat.lastMessage.SenderPersonId || 0) : 0,
-            lastMessageSentAt: chat.lastMessage?.sentAt || chat.createdAt || chat.CreatedAt || new Date().toISOString()
+            lastMessageSentAt: parseServerDate(chat.lastMessage?.sentAt || chat.createdAt || chat.CreatedAt).toISOString()
           };
         });
         
@@ -4728,8 +4779,17 @@ export default function Chats({
         playNotificationSound('messageSent');
         const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
         
-        // Replace localMessage with server response
+        // Reconcile localMessage unless SignalR already delivered authoritative server state
         setMessages(prev => {
+          const alreadyFromSignalR =
+            extracted.id &&
+            (signalRMsgIdsRef.current.has(extracted.id) ||
+              prev.some(m => String(m.id) === String(extracted.id) && !m.pending));
+          if (alreadyFromSignalR) {
+            const next = prev.filter(m => m.id !== tempId);
+            saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
+            return next;
+          }
           const next = prev.map(m => m.id === tempId ? {
             ...m,
             id: extracted.id || tempId,
@@ -4745,7 +4805,7 @@ export default function Chats({
           return next;
         });
 
-        if (activeChat) {
+        if (activeChat && !(extracted.id && signalRMsgIdsRef.current.has(extracted.id))) {
           setLocalChatList(prevList => {
             let updatedItem: any = null;
             const nextList = prevList.map(c => {
@@ -4806,196 +4866,117 @@ export default function Chats({
 
   // Convert File object to Base64 String and Auto-Populate Form Fields
   const handleAttachmentUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const filesList = Array.from(e.target.files);
-      const isMediaSelector = e.target.accept?.includes('image') || e.target.accept?.includes('video');
+    const inputFiles = e.target.files;
+    if (!inputFiles || inputFiles.length === 0) return;
 
-      if (isMediaSelector) {
-        // Media Selector: Images and Videos (Can select multiple)
-        const promises = filesList.map((file: any) => {
-          return new Promise<MediaPreviewItem>((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              let determinedType = MessageType.File;
-              if (file.type.startsWith('image/')) {
-                determinedType = MessageType.Image;
-              } else if (file.type.startsWith('video/')) {
-                determinedType = MessageType.Video;
-              }
-              resolve({
-                fileName: file.name,
-                contentType: file.type || 'application/octet-stream',
-                fileSize: file.size,
-                pathBase64: reader.result as string,
-                type: determinedType
-              });
-            };
-            reader.readAsDataURL(file);
-          });
-        });
+    const filesList = Array.from(inputFiles);
+    // Reset input value immediately so re-selecting the same file works after cancel
+    e.target.value = '';
 
-        Promise.all(promises).then((results) => {
-          setMediaPreviews(results);
-          setMediaActiveIndex(0);
-          setAttachmentCaption('');
-          
-          // Compat fallbacks for modal compatibility
-          setAttachmentFileName(results[0].fileName);
-          setAttachmentContentType(results[0].contentType);
-          setAttachmentFileSize(results[0].fileSize);
-          setAttachmentPathBase64(results[0].pathBase64);
-          setAttachmentType(results[0].type);
-          
-          setShowAttachmentModal(true);
-        });
-      } else {
-        // General Attachment Input
-        if (filesList.length > 1) {
-          // If multiple files are selected, capture active reply reference once and clear bar
-          const currentReplyTo = replyTo;
-          const parsedReplyId = currentReplyTo ? parseInt(currentReplyTo.id, 10) : undefined;
-          const validReplyId = parsedReplyId && !isNaN(parsedReplyId) && parsedReplyId > 0 ? parsedReplyId : undefined;
-          if (currentReplyTo) {
-            setReplyTo(null);
-          }
-          filesList.forEach((file: any) => {
-            let determinedType = MessageType.File;
-            if (file.type.startsWith('image/')) {
-              determinedType = MessageType.Image;
-            } else if (file.type.startsWith('audio/')) {
-              determinedType = MessageType.Audio;
-            } else if (file.type.startsWith('video/')) {
-              determinedType = MessageType.Video;
-            }
+    // Abort any previously queued FileReader reads before starting a new selection
+    activeFileReadersRef.current.forEach((reader) => {
+      try {
+        if (reader.readyState === FileReader.LOADING) reader.abort();
+      } catch {}
+    });
+    activeFileReadersRef.current = [];
 
-            const reader = new FileReader();
-            reader.onloadend = async () => {
-              const base64Content = reader.result as string;
-              const body = {
-                chatId: parseInt(activeChat!.id),
-                content: "",
-                type: determinedType,
-                attachments: [
-                  {
-                    fileName: file.name,
-                    filePath: base64Content,
-                    contentType: file.type || 'application/octet-stream',
-                    fileSize: file.size,
-                    thumbnailPath: "",
-                    type: determinedType
-                  }
-                ],
-                replyToMessageId: validReplyId
-              };
+    const opId = ++attachmentOpIdRef.current;
+    setMediaPreviews([]);
+    setMediaActiveIndex(0);
+    setAttachmentCaption('');
+    setIsPreparingAttachments(true);
+    setShowAttachmentModal(true);
 
-              try {
-                const res = await sendMessage(body);
-                const extracted = extractServerMessageData(res);
-                if (extracted) {
-                  setMessages(prev => {
-                    const msgId = extracted.id;
-                    if (!msgId || prev.some(m => m.id === msgId)) return prev;
-                    const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
-                    const mapped = {
-                      id: msgId,
-                      text: extracted.content || file.name,
-                      time: extracted.time,
-                      sentAt: extracted.sentAt,
-                      isMe: true,
-                      senderName: extracted.senderName || 'You',
-                      type:
-                        extracted.type === MessageType.Image ? 'image' :
-                        extracted.type === MessageType.Audio ? 'audio' :
-                        extracted.type === MessageType.Video ? 'video' :
-                        extracted.type === MessageType.File ? 'file' :
-                        'text',
-                      mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : undefined,
-                      attachments: extracted.attachments || [],
-                      replyMessageId: resolvedReplyId,
-                      replyToMessageId: resolvedReplyId,
-                      replyTo: extracted.replyTo || currentReplyTo
-                    };
-                    prefetchChatMedia([mapped], activeChat!.id);
-                    const next = [...prev, mapped];
-                    saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
-                    return next;
-                  });
+    const promises = filesList.map((file: any) => {
+      return new Promise<MediaPreviewItem | null>((resolve) => {
+        const reader = new FileReader();
+        activeFileReadersRef.current.push(reader);
 
-                  if (activeChat) {
-                    setLocalChatList(prevList => {
-                      let updatedItem: any = null;
-                      const nextList = prevList.map(c => {
-                        if (c.id === activeChat.id) {
-                          updatedItem = {
-                            ...c,
-                            lastMessage: getDescriptiveLastMessage(extracted.raw) || file.name,
-                            time: formatLastMessageTime(extracted.sentAt),
-                            lastMessageSenderId: currentUserId || 0,
-                            lastMessageSentAt: extracted.sentAt
-                          };
-                          saveData(STORES.CHATS, updatedItem).catch(() => {});
-                          return updatedItem;
-                        }
-                        return c;
-                      });
-                      if (updatedItem) {
-                        return [updatedItem, ...nextList.filter(c => c.id !== activeChat.id)];
-                      }
-                      return nextList;
-                    });
-                  }
-
-                  setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
-                }
-              } catch (err) {
-                console.error("Failed sending file immediately:", err);
-              }
-            };
-            reader.readAsDataURL(file);
-          });
-        } else {
-          // Single file selected, show in preview modal
-          const file: any = filesList[0];
-          let determinedType = MessageType.File;
-          if (file.type.startsWith('image/')) {
-            determinedType = MessageType.Image;
-          } else if (file.type.startsWith('audio/')) {
-            determinedType = MessageType.Audio;
-          } else if (file.type.startsWith('video/')) {
-            determinedType = MessageType.Video;
-          }
-
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const base64Content = reader.result as string;
-            
-            setMediaPreviews([{
-              fileName: file.name,
-              contentType: file.type || 'application/octet-stream',
-              fileSize: file.size,
-              pathBase64: base64Content,
-              type: determinedType
-            }]);
-            setMediaActiveIndex(0);
-
-            setAttachmentFileName(file.name);
-            setAttachmentContentType(file.type || 'application/octet-stream');
-            setAttachmentFileSize(file.size);
-            setAttachmentPathBase64(base64Content);
-            setAttachmentThumbnailPath('');
-            setAttachmentType(determinedType);
-            setAttachmentCaption('');
-            
-            setShowAttachmentModal(true);
-          };
-          reader.readAsDataURL(file);
+        let determinedType = MessageType.File;
+        if (file.type.startsWith('image/')) {
+          determinedType = MessageType.Image;
+        } else if (file.type.startsWith('video/')) {
+          determinedType = MessageType.Video;
+        } else if (file.type.startsWith('audio/')) {
+          determinedType = MessageType.Audio;
         }
+
+        reader.onloadend = () => {
+          if (attachmentOpIdRef.current !== opId || !reader.result) {
+            resolve(null);
+            return;
+          }
+          resolve({
+            fileName: file.name,
+            contentType: file.type || 'application/octet-stream',
+            fileSize: file.size,
+            pathBase64: reader.result as string,
+            type: determinedType,
+          });
+        };
+        reader.onabort = () => resolve(null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+    });
+
+    Promise.all(promises).then((rawResults) => {
+      if (attachmentOpIdRef.current !== opId) return;
+      activeFileReadersRef.current = [];
+      const results = rawResults.filter((item): item is MediaPreviewItem => item !== null);
+      setIsPreparingAttachments(false);
+
+      if (results.length === 0) {
+        setShowAttachmentModal(false);
+        return;
       }
-    }
+
+      setMediaPreviews(results);
+      setMediaActiveIndex(0);
+      setAttachmentFileName(results[0].fileName);
+      setAttachmentContentType(results[0].contentType);
+      setAttachmentFileSize(results[0].fileSize);
+      setAttachmentPathBase64(results[0].pathBase64);
+      setAttachmentThumbnailPath('');
+      setAttachmentType(results[0].type);
+    });
   };
 
-  // Cancel and clean up attachment modal state
+  // Cancel all file selection, reading, previewing, and upload operations
   const handleCancelAttachment = () => {
+    triggerHaptic('light');
+    attachmentOpIdRef.current += 1;
+
+    // 1. Abort all in-progress FileReader operations
+    activeFileReadersRef.current.forEach((reader) => {
+      try {
+        if (reader.readyState === FileReader.LOADING) {
+          reader.abort();
+        }
+      } catch {}
+    });
+    activeFileReadersRef.current = [];
+
+    // 2. Abort any in-flight attachment network upload and remove its pending optimistic bubble
+    if (attachmentAbortRef.current) {
+      attachmentAbortRef.current.abort();
+      attachmentAbortRef.current = null;
+    }
+    if (pendingAttachmentTempIdsRef.current.size > 0) {
+      const idsToRemove = new Set(pendingAttachmentTempIdsRef.current);
+      pendingAttachmentTempIdsRef.current.clear();
+      setMessages((prev) => prev.filter((m) => !idsToRemove.has(String(m.id))));
+    }
+
+    // 3. Reset file inputs so selecting the same files again works cleanly
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (mediaInputRef.current) mediaInputRef.current.value = '';
+
+    // 4. Reset modal & attachment state
+    setIsPreparingAttachments(false);
+    setIsSendingAttachment(false);
+    setIsSendingMessage(false);
     setShowAttachmentModal(false);
     setMediaPreviews([]);
     setMediaActiveIndex(0);
@@ -5009,7 +4990,7 @@ export default function Chats({
 
   // Submit and send custom filled attachment
   const handleSendAttachment = async () => {
-    if (!activeChat) return;
+    if (!activeChat || isPreparingAttachments) return;
 
     // Construct attachments array from mediaPreviews
     const attachmentsToSend = mediaPreviews.map(p => ({
@@ -5033,6 +5014,11 @@ export default function Chats({
       });
     }
 
+    if (attachmentsToSend.length === 0) {
+      handleCancelAttachment();
+      return;
+    }
+
     const currentReplyTo = replyTo;
     const parsedReplyId = currentReplyTo ? parseInt(currentReplyTo.id, 10) : undefined;
     const validReplyId = parsedReplyId && !isNaN(parsedReplyId) && parsedReplyId > 0 ? parsedReplyId : undefined;
@@ -5046,6 +5032,10 @@ export default function Chats({
     };
 
     const tempId = "attach-temp-" + Date.now().toString();
+    pendingAttachmentTempIdsRef.current.add(tempId);
+
+    const abortController = new AbortController();
+    attachmentAbortRef.current = abortController;
 
     const serverNow = getServerTime();
     // Create a local optimistic message displaying base64 previews
@@ -5056,7 +5046,7 @@ export default function Chats({
       sentAt: serverNow.toISOString(),
       isMe: true,
       senderName: 'You',
-      type: body.type === MessageType.Image ? 'image' : body.type === MessageType.Audio ? 'audio' : body.type === MessageType.Video ? 'video' : 'text',
+      type: body.type === MessageType.Image ? 'image' : body.type === MessageType.Audio ? 'audio' : body.type === MessageType.Video ? 'video' : body.type === MessageType.File ? 'file' : 'text',
       attachments: attachmentsToSend.map((att, idx) => ({
         id: idx.toString(),
         fileName: att.fileName,
@@ -5087,18 +5077,29 @@ export default function Chats({
     setAttachmentCaption('');
     setReplyTo(null);
 
+    setIsSendingAttachment(true);
     setIsSendingMessage(true);
     triggerHaptic('send');
 
     try {
-      const res = await sendMessage(body);
+      const res = await sendMessage(body, { signal: abortController.signal });
+      pendingAttachmentTempIdsRef.current.delete(tempId);
       console.log('SendAttachment Dto Success:', res);
       const extracted = extractServerMessageData(res);
       if (extracted) {
         triggerHaptic('success');
         const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
         setMessages(prev => {
-          // Replace tempId with server response
+          const alreadyFromSignalR =
+            extracted.id &&
+            (signalRMsgIdsRef.current.has(extracted.id) ||
+              prev.some(m => String(m.id) === String(extracted.id) && !m.pending));
+          if (alreadyFromSignalR) {
+            const next = prev.filter(m => m.id !== tempId);
+            saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
+            return next;
+          }
+          // Replace tempId with server response until SignalR delivers authoritative update
           const next = prev.map(m => m.id === tempId ? {
             ...m,
             id: extracted.id || tempId,
@@ -5119,7 +5120,7 @@ export default function Chats({
           prefetchChatMedia([{ attachments: extracted.attachments }], activeChat!.id);
         }
 
-        if (activeChat) {
+        if (activeChat && !(extracted.id && signalRMsgIdsRef.current.has(extracted.id))) {
           setLocalChatList(prevList => {
             let updatedItem: any = null;
             const nextList = prevList.map(c => {
@@ -5147,11 +5148,20 @@ export default function Chats({
         // Mark failed or remove
         setMessages(prev => prev.filter(m => m.id !== tempId));
       }
-    } catch (err) {
+    } catch (err: any) {
+      pendingAttachmentTempIdsRef.current.delete(tempId);
+      if (abortController.signal.aborted || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+        setMessages(prev => prev.filter(m => m.id !== tempId));
+        return;
+      }
       triggerHaptic('error');
       console.error("API error sending attachment, keeping optimistic with failed state:", err);
       setMessages(prev => prev.map(m => m.id === tempId ? { ...m, error: true, pending: false } : m));
     } finally {
+      if (attachmentAbortRef.current === abortController) {
+        attachmentAbortRef.current = null;
+      }
+      setIsSendingAttachment(false);
       setIsSendingMessage(false);
     }
   };
@@ -5226,6 +5236,15 @@ export default function Chats({
         triggerHaptic('success');
         const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? validReplyId;
         setMessages(prev => {
+          const alreadyFromSignalR =
+            extracted.id &&
+            (signalRMsgIdsRef.current.has(extracted.id) ||
+              prev.some(m => String(m.id) === String(extracted.id) && !m.pending));
+          if (alreadyFromSignalR) {
+            const next = prev.filter(m => m.id !== tempId);
+            saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
+            return next;
+          }
           const next = prev.map(m => m.id === tempId ? {
             ...m,
             id: extracted.id || tempId,
@@ -5245,7 +5264,7 @@ export default function Chats({
           prefetchChatMedia([{ attachments: extracted.attachments }], activeChat!.id);
         }
 
-        if (activeChat) {
+        if (activeChat && !(extracted.id && signalRMsgIdsRef.current.has(extracted.id))) {
           setLocalChatList(prevList => {
             let updatedItem: any = null;
             const nextList = prevList.map(c => {
@@ -5606,7 +5625,7 @@ export default function Chats({
     if (currentInViewMessageId) {
       const msg = messages.find(m => String(m.id) === String(currentInViewMessageId));
       if (msg) {
-        const msgDateStr = msg.sentAt ? new Date(msg.sentAt).toDateString() : new Date().toDateString();
+        const msgDateStr = parseServerDate(msg.sentAt).toDateString();
         setActiveScrollDate(msgDateStr);
         setShowDateBadge(true);
 
@@ -5738,16 +5757,25 @@ export default function Chats({
       const extracted = extractServerMessageData(res);
       if (extracted) {
         triggerHaptic('success');
-        setMessages(prev => prev.map(m => m.id === msg.id ? {
-          ...m,
-          id: extracted.id || m.id,
-          time: extracted.time,
-          sentAt: extracted.sentAt,
-          status: 'sent',
-          pending: false
-        } : m));
+        setMessages(prev => {
+          const alreadyFromSignalR =
+            extracted.id &&
+            (signalRMsgIdsRef.current.has(extracted.id) ||
+              prev.some(m => String(m.id) === String(extracted.id) && !m.pending && m.id !== msg.id));
+          if (alreadyFromSignalR) {
+            return prev.filter(m => m.id !== msg.id);
+          }
+          return prev.map(m => m.id === msg.id ? {
+            ...m,
+            id: extracted.id || m.id,
+            time: extracted.time,
+            sentAt: extracted.sentAt,
+            status: 'sent',
+            pending: false
+          } : m);
+        });
 
-        if (activeChat) {
+        if (activeChat && !(extracted.id && signalRMsgIdsRef.current.has(extracted.id))) {
           setLocalChatList(prevList => {
             let updatedItem: any = null;
             const nextList = prevList.map(c => {
@@ -5780,8 +5808,40 @@ export default function Chats({
     }
   };
 
+  const hasMediaOrDocument = (msg: any): boolean => {
+    if (!msg) return false;
+    const atts = msg.attachments || msg.Attachments || [];
+    if (Array.isArray(atts) && atts.length > 0) return true;
+    if (msg.mediaUrl) return true;
+    const rawType = msg.type;
+    if (
+      rawType === 'image' ||
+      rawType === 'video' ||
+      rawType === 'audio' ||
+      rawType === 'file' ||
+      rawType === MessageType.Image ||
+      rawType === MessageType.Video ||
+      rawType === MessageType.Audio ||
+      rawType === MessageType.File ||
+      rawType === 'Image' ||
+      rawType === 'Video' ||
+      rawType === 'Audio' ||
+      rawType === 'File'
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const handleForwardMessage = async (targetChatId: string) => {
     if (!messageToForward) return;
+    if (hasMediaOrDocument(messageToForward)) {
+      triggerHaptic('error');
+      triggerToast('Messages with media or documents cannot be forwarded');
+      setShowForwardDialog(false);
+      setMessageToForward(null);
+      return;
+    }
     triggerHaptic('send');
     
     const parsedChatId = parseInt(targetChatId);
@@ -6092,14 +6152,6 @@ export default function Chats({
             <div className="p-5 pb-2">
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-3xl font-black text-zinc-800 flex items-center gap-2"><MessageCircle size={28} /> Chats</h3>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => setShowDirectMessage(true)} className="p-2 border border-zinc-200 rounded-md hover:bg-zinc-50 text-zinc-600 transition-colors bg-white shadow-sm" title="Message User">
-                    <UserPlus size={16} />
-                  </button>
-                  <button onClick={() => { setNewGroupParticipants([currentUserId]); setShowCreateGroup(true); }} className="p-2 border border-zinc-200 rounded-md hover:bg-zinc-50 text-zinc-600 transition-colors bg-white shadow-sm" title="Create Group Chat">
-                    <Users size={16} />
-                  </button>
-                </div>
               </div>
               <div className="relative mb-3">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
@@ -6128,7 +6180,9 @@ export default function Chats({
                 <button
                   onClick={() => {
                     setActiveSidebarTab('calls');
-                    fetchCallLogs();
+                    if (!hasFetchedCallLogsRef.current && !(window as any).__callLogsFetchedOnce) {
+                      fetchCallLogs();
+                    }
                   }}
                   className={`flex-1 py-1.5 rounded-md text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 ${
                     activeSidebarTab === 'calls'
@@ -6193,7 +6247,7 @@ export default function Chats({
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUp}
               onMouseLeave={() => { pullStartRef.current = null; setPullDistance(0); }}
-              className="flex-1 overflow-y-auto w-full border-t border-zinc-100 touch-pan-y"
+              className="flex-1 overflow-y-auto w-full border-t border-zinc-100 touch-pan-y pb-24"
             >
               {activeSidebarTab === 'calls' ? (
                 isCallLogsLoading ? (
@@ -6276,10 +6330,10 @@ export default function Chats({
                         return (
                           <div 
                             key={log.id ? `call-log-${log.id}` : log.Id ? `call-log-${log.Id}` : `call-log-idx-${logIdx}`}
-                            className="flex items-start justify-between p-4 border-b border-zinc-100 hover:bg-zinc-50 transition-colors gap-3"
+                            className="flex items-center justify-between p-4 border-b border-zinc-100 hover:bg-zinc-50 transition-colors gap-3"
                           >
-                            <div className="flex items-start gap-3 flex-1 min-w-0">
-                              <div className="w-10 h-10 rounded-full bg-zinc-100 flex items-center justify-center border border-zinc-200 text-zinc-700 font-extrabold relative overflow-hidden shrink-0 mt-0.5">
+                            <div className="flex items-center gap-3 flex-1 min-w-0">
+                              <div className="w-10 h-10 rounded-full bg-zinc-100 flex items-center justify-center border border-zinc-200 text-zinc-700 font-extrabold relative overflow-hidden shrink-0">
                                 {chatImg ? (
                                   <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{displayName ? displayName.charAt(0).toUpperCase() : '?'}</span>} />
                                 ) : (
@@ -6404,7 +6458,7 @@ export default function Chats({
               ) : (
                 [...localChatList]
                   .filter(chat => chat.name.toLowerCase().includes(searchQuery.toLowerCase()))
-                  .sort((a, b) => new Date(b.lastMessageSentAt || 0).getTime() - new Date(a.lastMessageSentAt || 0).getTime())
+                  .sort((a, b) => parseServerDate(b.lastMessageSentAt || 0).getTime() - parseServerDate(a.lastMessageSentAt || 0).getTime())
                   .map((chat, idx) => (
                   <motion.div 
                     layout
@@ -6441,7 +6495,7 @@ export default function Chats({
                          console.log("Using cached/local chat data for", chat.id);
                        }
                     }}
-                    className="flex items-start gap-4 p-4 border-b border-zinc-100 hover:bg-zinc-50 cursor-pointer transition-colors active:bg-zinc-100"
+                    className="flex items-center gap-4 p-4 border-b border-zinc-100 hover:bg-zinc-50 cursor-pointer transition-colors active:bg-zinc-100"
                   >
                     <div className="w-10 h-10 bg-zinc-100 flex-shrink-0 flex items-center justify-center border border-black rounded-full text-black overflow-hidden">
                       {(() => {
@@ -6525,6 +6579,78 @@ export default function Chats({
               )
             )}
             </div>
+
+            {/* WhatsApp-style Floating Action Overlay for Message User & New Group */}
+            {showChatFabMenu && (
+              <div
+                onClick={() => setShowChatFabMenu(false)}
+                className="absolute inset-0 z-30 bg-black/20 backdrop-blur-[1px]"
+              />
+            )}
+            <div className="absolute bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
+              <AnimatePresence>
+                {showChatFabMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 12, scale: 0.92 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 12, scale: 0.92 }}
+                    transition={{ type: 'spring', damping: 24, stiffness: 320 }}
+                    className="flex flex-col items-end gap-2 mb-1"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setShowChatFabMenu(false);
+                        setShowDirectMessage(true);
+                      }}
+                      className="flex items-center gap-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 pl-4 pr-3 py-2.5 rounded-2xl shadow-lg hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                    >
+                      <span className="text-xs font-bold whitespace-nowrap">Message User</span>
+                      <span
+                        style={{ backgroundColor: chatThemeColor }}
+                        className="w-9 h-9 rounded-xl text-white flex items-center justify-center shadow-sm shrink-0"
+                      >
+                        <UserPlus size={18} />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setShowChatFabMenu(false);
+                        setNewGroupParticipants([currentUserId]);
+                        setShowCreateGroup(true);
+                      }}
+                      className="flex items-center gap-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 pl-4 pr-3 py-2.5 rounded-2xl shadow-lg hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                    >
+                      <span className="text-xs font-bold whitespace-nowrap">New Group</span>
+                      <span
+                        style={{ backgroundColor: chatThemeColor }}
+                        className="w-9 h-9 rounded-xl text-white flex items-center justify-center shadow-sm shrink-0"
+                      >
+                        <Users size={18} />
+                      </span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  setShowChatFabMenu(prev => !prev);
+                }}
+                style={{ backgroundColor: chatThemeColor }}
+                className="w-14 h-14 rounded-2xl text-white shadow-[0_10px_28px_rgba(0,0,0,0.28)] flex items-center justify-center hover:brightness-105 active:scale-95 transition-all cursor-pointer"
+                title={showChatFabMenu ? "Close Menu" : "New Chat or Group"}
+                aria-label="New Chat or Group"
+              >
+                {showChatFabMenu ? <X size={24} /> : <MessageSquarePlus size={24} />}
+              </button>
+            </div>
           </motion.div>
         ) : (
           <motion.div 
@@ -6532,11 +6658,11 @@ export default function Chats({
             initial={{ opacity: 0, x: 10 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: 10 }}
-            className="flex flex-col h-full bg-[#E5DDD5] dark:bg-[#0c0c0e] absolute inset-0 z-20"
+            className="flex flex-col h-full bg-[#EFEAE2] dark:bg-[#0B141A] absolute inset-0 z-20"
           >
-            {/* Elegant Chat Background Pattern */}
+            {/* Subtle WhatsApp Wallpaper Doodle Overlay */}
             <div 
-              className="absolute inset-0 z-0 opacity-[0.4] dark:opacity-[0.14] dark:invert"
+              className="absolute inset-0 z-0 opacity-[0.35] dark:opacity-[0.09] dark:invert pointer-events-none"
               style={{
                 backgroundImage: 'url("data:image/svg+xml,%3Csvg width=\'100\' height=\'100\' viewBox=\'0 0 100 100\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cpath d=\'M20,10 Q30,20 20,30 T20,50 Q10,60 20,70 T20,90\' fill=\'none\' stroke=\'%23000000\' stroke-width=\'1\' opacity=\'0.2\'/%3E%3Ccircle cx=\'50\' cy=\'50\' r=\'2\' fill=\'%23000000\' opacity=\'0.2\'/%3E%3Cpath d=\'M80,20 L90,10 M80,80 L90,90\' stroke=\'%23000000\' stroke-width=\'1\' opacity=\'0.2\'/%3E%3C/svg%3E")',
                 backgroundSize: '100px 100px'
@@ -6712,8 +6838,8 @@ export default function Chats({
             )}
 
             {/* Messages Area */}
-            <div className="flex-1 overflow-y-auto p-4 flex flex-col relative z-10" ref={scrollRef} onScroll={handleMessagesScroll}>
-              <div className="mt-auto flex flex-col gap-3 w-full">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-5 py-3 flex flex-col relative z-10" ref={scrollRef} onScroll={handleMessagesScroll}>
+              <div className="mt-auto flex flex-col gap-2.5 w-full">
               <div className="flex justify-center mb-4 mt-2 select-none w-full">
                 <span className="bg-[#FFEBA5] dark:bg-zinc-800/95 border border-[#F5E095] dark:border-zinc-700 px-3 py-2 rounded-lg shadow-sm font-bold text-[10px] text-zinc-750 dark:text-zinc-300 uppercase tracking-wider flex items-center gap-1.5 bg-opacity-95 dark:bg-opacity-95">
                   <Lock size={11} className="text-amber-600 dark:text-amber-500 shrink-0" />
@@ -6812,10 +6938,10 @@ export default function Chats({
                   
                   let firstUnreadId: string | null = null;
                   if (myReadAt && !messageSearchQuery.trim()) {
-                    const myReadTime = new Date(myReadAt).getTime();
+                    const myReadTime = parseServerDate(myReadAt).getTime();
                     const firstUnread = sorted.find(m => {
                       if (m.isMe) return false;
-                      const sentTime = new Date(m.sentAt || m.SentAt || 0).getTime();
+                      const sentTime = parseServerDate(m.sentAt || m.SentAt || 0).getTime();
                       return sentTime > myReadTime;
                     });
                     if (firstUnread) {
@@ -6852,7 +6978,7 @@ export default function Chats({
                           </div>
                         )}
 
-                        <div className={`group/msgrow flex items-center gap-1.5 w-full ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
+                        <div className={`group/msgrow flex items-center gap-2 w-full px-1 ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
                           {msg.isMe && (
                             <button
                               type="button"
@@ -6893,15 +7019,15 @@ export default function Chats({
                               transition: swipingMessageId === String(msg.id) ? 'none' : 'transform 150ms cubic-bezier(0.16, 1, 0.3, 1)',
                               ...(highlightedMessageId === String(msg.id) ? {} : (msg.isMe ? { backgroundColor: chatThemeColor, borderColor: chatThemeColor } : {}))
                             }}
-                            className={`p-2.5 rounded-md shadow-sm max-w-[88%] inline-block relative border cursor-pointer select-none transition-all duration-300 active:scale-[0.99] ${
+                            className={`px-3 py-2 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[88px] inline-block relative border cursor-pointer select-none transition-all duration-300 active:scale-[0.99] ${
                               highlightedMessageId === String(msg.id)
                                 ? 'bg-amber-100 dark:bg-amber-900/50 border-amber-400 text-zinc-900 dark:text-white ring-4 ring-amber-400/60 scale-[1.02] shadow-md'
-                                : (msg.isMe ? 'text-white' : 'bg-white border-zinc-200 dark:bg-[#1c1c1e] dark:border-zinc-800 dark:text-zinc-200 shadow-sm')
+                                : (msg.isMe ? 'text-white' : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]')
                             } ${msg.isMe ? 'rounded-tr-none' : 'rounded-tl-none'}`}
                           >
                             
                             {!msg.isMe && activeChat.isGroup && (
-                              <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mb-1">{msg.senderName}</p>
+                              <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1 leading-tight">{msg.senderName}</p>
                             )}
 
                             {msg.replyTo && (
@@ -6910,19 +7036,19 @@ export default function Chats({
                                   e.stopPropagation();
                                   handleReplyClick(String(msg.replyTo!.id));
                                 }}
-                                className={`mb-2 p-2 border-l-4 border-emerald-400 rounded text-xs cursor-pointer transition-colors select-none ${
+                                className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs cursor-pointer transition-colors select-none ${
                                   msg.isMe
-                                    ? 'bg-black/20 hover:bg-black/30 text-white/95'
-                                    : 'bg-black/5 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/10 text-zinc-700 dark:text-zinc-300'
+                                    ? 'bg-black/15 hover:bg-black/25 border-white/80 text-white'
+                                    : 'bg-[#F0F2F5] hover:bg-[#E4E6EB] dark:bg-[#182229] dark:hover:bg-[#1D2830] border-[#00A884] text-[#111B21] dark:text-[#E9EDEF]'
                                 }`}
                                 title="Click to jump to referenced message"
                               >
                                 {msg.replyTo.senderName && (
-                                  <span className={`block text-[10px] font-extrabold mb-0.5 ${msg.isMe ? 'text-emerald-200' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                  <span className={`block text-[10.5px] font-bold mb-0.5 ${msg.isMe ? 'text-white/95' : 'text-[#00A884] dark:text-[#06CF9C]'}`}>
                                     {msg.replyTo.senderName}
                                   </span>
                                 )}
-                                <p className="truncate">{msg.replyTo.text}</p>
+                                <p className={`truncate text-[11.5px] ${msg.isMe ? 'text-white/85' : 'text-[#54656F] dark:text-[#8696A0]'}`}>{msg.replyTo.text}</p>
                               </div>
                             )}
 
@@ -6933,72 +7059,87 @@ export default function Chats({
                                   autoComplete="off"
                                   value={editingText} 
                                   onChange={(e) => setEditingText(e.target.value)} 
-                                  className="w-full text-xs p-1 border border-zinc-300 rounded focus:outline-none focus:border-emerald-500 text-black font-semibold"
+                                  className="w-full text-xs p-1.5 border border-zinc-300 dark:border-zinc-700 rounded-md focus:outline-none focus:border-emerald-500 text-zinc-900 dark:text-white bg-white dark:bg-zinc-900 font-medium"
                                   autoFocus
                                 />
-                                <div className="flex gap-1.5 justify-end">
-                                  <button onClick={() => setEditingMessageId(null)} className="text-[10px] text-zinc-500 hover:underline">Cancel</button>
-                                  <button onClick={handleSaveEdit} className="text-[10px] text-emerald-600 font-bold hover:underline">Save</button>
+                                <div className="flex gap-2 justify-end">
+                                  <button onClick={() => setEditingMessageId(null)} className={`text-[11px] font-medium hover:underline ${msg.isMe ? 'text-white/80' : 'text-zinc-500'}`}>Cancel</button>
+                                  <button onClick={handleSaveEdit} className={`text-[11px] font-bold hover:underline ${msg.isMe ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>Save</button>
                                 </div>
                               </div>
                             ) : (
                               <>
                                 {msg.attachments && msg.attachments.length > 0 ? (
-                                  <div className="flex flex-col gap-2 max-w-sm">
+                                  <div className="flex flex-col gap-1.5 max-w-sm">
                                     {renderMsgAttachments(msg)}
-                                    {msg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>}
+                                    {msg.text && <p className={`text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{msg.text}</p>}
                                   </div>
                                 ) : msg.type === 'image' && msg.mediaUrl ? (
-                                  <div className="flex flex-col gap-2 max-w-sm">
+                                  <div className="flex flex-col gap-1.5 max-w-sm">
                                     <AuthImage
                                       src={msg.mediaUrl}
                                       priority={FilePriority.CHAT_IMAGE}
                                       scope={chatScope}
                                       alt="Image"
-                                      className="rounded-lg max-h-56 object-cover w-full cursor-pointer"
+                                      className="rounded-xl max-h-60 object-cover w-full cursor-pointer"
                                       onClick={() => handleOpenMediaPreview([{ isImg: true, filePath: msg.mediaUrl }], 0)}
                                     />
-                                    {msg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>}
+                                    {msg.text && <p className={`text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{msg.text}</p>}
                                   </div>
                                 ) : msg.type === 'video' && msg.mediaUrl ? (
-                                  <div className="flex flex-col gap-2 max-w-sm">
+                                  <div className="flex flex-col gap-1.5 max-w-sm">
                                     <AuthVideo
                                       src={msg.mediaUrl}
                                       priority={FilePriority.CHAT_AUDIO_VIDEO}
                                       scope={chatScope}
                                       controls
                                       preload="auto"
-                                      className="rounded-lg max-h-56 w-full object-contain"
+                                      className="rounded-xl max-h-60 w-full object-contain"
                                     />
-                                    {msg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>}
+                                    {msg.text && <p className={`text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{msg.text}</p>}
                                   </div>
                                 ) : msg.type === 'audio' ? (
                                   <VoicePlayer mediaUrl={msg.mediaUrl} duration={msg.duration} scope={chatScope} />
                                 ) : (
                                   msg.text && (
-                                    <p className={`text-xs break-words font-medium whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{msg.text}</p>
+                                    <p className={`text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{msg.text}</p>
                                   )
                                 )}
                               </>
                             )}
 
-                            <div className={`flex justify-between items-center gap-4 mt-1.5 w-full ${msg.isMe ? 'text-white/80' : 'text-zinc-500'}`}>
-                              
-                              <div className="flex items-center gap-1 ml-auto shrink-0 whitespace-nowrap">
-                                <p className="text-[9px] font-semibold uppercase shrink-0 whitespace-nowrap">{msg.time}</p>
-                                {msg.isMe && (
-                                  msg.pending ? (
-                                    <Clock size={11} className="text-white/60 animate-pulse shrink-0" />
-                                  ) : msg.status === 'failed' ? (
-                                    <AlertCircle size={12} className="text-red-500 shrink-0" />
-                                  ) : (
-                                    <CheckCheck size={12} className={`${getMessageTickColor(msg)} shrink-0`} />
-                                  )
-                                )}
-                              </div>
+                            <div className={`flex items-center justify-end gap-1 mt-1 select-none ${msg.isMe ? 'text-white/80' : 'text-[#667781] dark:text-[#8696A0]'}`}>
+                              <p className="text-[10px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                              {msg.isMe && (
+                                msg.pending ? (
+                                  <Clock size={11} className="text-white/60 animate-pulse shrink-0" />
+                                ) : msg.status === 'failed' ? (
+                                  <AlertCircle size={12} className="text-red-500 shrink-0" />
+                                ) : (
+                                  <CheckCheck size={13} className={`${getMessageTickColor(msg)} shrink-0`} />
+                                )
+                              )}
                             </div>
-                            {/* Small tail */}
-                            <div className={`absolute top-0 w-2.5 h-2.5 ${msg.isMe ? '-right-2.5' : '-left-2.5 bg-white dark:bg-[#1c1c1e]'}`} style={{ clipPath: msg.isMe ? 'polygon(0 0, 100% 0, 0 100%)' : 'polygon(100% 0, 0 0, 100% 100%)', backgroundColor: msg.isMe ? chatThemeColor : undefined }}></div>
+                            {/* Curved WhatsApp corner tail */}
+                            <span
+                              aria-hidden="true"
+                              className={`pointer-events-none absolute top-0 ${
+                                msg.isMe
+                                  ? '-right-[7px]'
+                                  : '-left-[7px] text-[#FFFFFF] dark:text-[#202C33]'
+                              } ${highlightedMessageId === String(msg.id) ? 'opacity-0' : ''}`}
+                              style={msg.isMe ? { color: chatThemeColor } : undefined}
+                            >
+                              {msg.isMe ? (
+                                <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
+                                  <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
+                                </svg>
+                              ) : (
+                                <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
+                                  <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
+                                </svg>
+                              )}
+                            </span>
                           </div>
                           {!msg.isMe && (
                             <button
@@ -7028,15 +7169,21 @@ export default function Chats({
               
               {/* Typing Indicator Animation */}
               {activeChat && typingUsers[activeChat.id] && typingUsers[activeChat.id].length > 0 && (
-                <div className="flex justify-start mb-6 animate-fade-in">
-                  <div className="relative ml-2">
-                    <div className="bg-white dark:bg-[#1c1c1e] p-3 rounded-2xl rounded-tl-none border border-zinc-200 dark:border-zinc-800 shadow-sm flex items-center gap-1.5 min-w-[60px] justify-center">
-                      <div className="w-1.5 h-1.5 bg-zinc-400 rounded-full animate-bounce [animation-delay:-0.3s]"></div>
-                      <div className="w-1.5 h-1.5 bg-zinc-400 rounded-full animate-bounce [animation-delay:-0.15s]"></div>
-                      <div className="w-1.5 h-1.5 bg-zinc-400 rounded-full animate-bounce"></div>
+                <div className="flex justify-start mb-4 px-1 animate-fade-in">
+                  <div className="relative">
+                    <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3.5 py-2.5 rounded-2xl rounded-tl-none border border-black/[0.06] dark:border-white/[0.06] shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] flex items-center gap-1.5 min-w-[56px] justify-center">
+                      <div className="w-1.5 h-1.5 bg-[#667781] dark:bg-[#8696A0] rounded-full animate-bounce [animation-delay:-0.3s]"></div>
+                      <div className="w-1.5 h-1.5 bg-[#667781] dark:bg-[#8696A0] rounded-full animate-bounce [animation-delay:-0.15s]"></div>
+                      <div className="w-1.5 h-1.5 bg-[#667781] dark:bg-[#8696A0] rounded-full animate-bounce"></div>
                     </div>
-                    {/* Small tail for typing indicator */}
-                    <div className="absolute top-0 -left-2 w-2 h-2 bg-white dark:bg-[#1c1c1e]" style={{ clipPath: 'polygon(100% 0, 0 0, 100% 100%)' }}></div>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 -left-[7px] text-[#FFFFFF] dark:text-[#202C33]"
+                    >
+                      <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
+                        <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
+                      </svg>
+                    </span>
                   </div>
                 </div>
               )}
@@ -7063,14 +7210,29 @@ export default function Chats({
                   exit={{ opacity: 0 }}
                   className="fixed inset-0 bg-zinc-950/45 backdrop-blur-md z-50 flex flex-col justify-between shadow-2xl"
                 >
-                  <header className="flex justify-between items-center p-3 h-16 bg-black/20 border-b border-white/10 text-white select-none backdrop-blur-sm">
-                    <button onClick={handleCancelAttachment} className="p-2 text-white/75 hover:text-white transition-colors" title="Cancel upload"><X size={24} /></button>
+                  <header className="flex justify-between items-center p-3 h-16 bg-black/25 border-b border-white/10 text-white select-none backdrop-blur-sm">
+                    <div className="w-10" />
                     <span className="text-sm font-black uppercase tracking-widest text-[#53bdeb]">Secure File Attachment</span>
-                    <div className="w-10"></div>
+                    <button
+                      type="button"
+                      onClick={handleCancelAttachment}
+                      className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                      aria-label="Cancel all file operations"
+                      title="Close and cancel all operations"
+                    >
+                      <X size={20} />
+                    </button>
                   </header>
 
                   <div className="flex-1 overflow-y-auto p-8 flex flex-col items-center justify-center gap-6 select-none bg-transparent text-white animate-fade-in">
-                    {mediaPreviews.length > 1 ? (
+                    {isPreparingAttachments ? (
+                      <div className="flex flex-col items-center gap-4">
+                        <LoaderCircle size={36} className="animate-spin text-[#53bdeb]" />
+                        <span className="text-xs text-white/80 font-bold uppercase tracking-widest">
+                          Preparing selected files...
+                        </span>
+                      </div>
+                    ) : mediaPreviews.length > 1 ? (
                       <div className="flex flex-col items-center gap-4 w-full max-w-lg">
                         {/* 1. Large Center Preview of active index */}
                         {(() => {
@@ -7080,10 +7242,21 @@ export default function Chats({
                             <div className="flex flex-col items-center gap-2 animate-scale-up w-full">
                               {activeItem.type === MessageType.Image ? (
                                 <img src={activeItem.pathBase64 || undefined} alt="active-preview" className="rounded-2xl max-h-56 object-contain shadow-2xl border border-white/15" />
-                              ) : (
+                              ) : activeItem.type === MessageType.Video ? (
                                 <video src={activeItem.pathBase64 || undefined} controls className="rounded-2xl max-h-56 w-full object-contain shadow-2xl border border-white/15" />
+                              ) : activeItem.type === MessageType.Audio ? (
+                                <div className="w-full max-w-xs">
+                                  <AudioAttachmentPlayer mediaUrl={activeItem.pathBase64} fileName={activeItem.fileName} fileSize={activeItem.fileSize} />
+                                </div>
+                              ) : (
+                                <div className="w-24 h-24 bg-white/10 backdrop-blur-md rounded-3xl flex items-center justify-center border border-white/15 text-[#53bdeb] shadow-xl">
+                                  <FileText size={40} />
+                                </div>
                               )}
                               <span className="text-xs text-white/80 font-black tracking-widest uppercase bg-black/40 px-3 py-1.5 rounded-full border border-white/10 truncate max-w-xs">{activeItem.fileName}</span>
+                              {activeItem.fileSize > 0 && (
+                                <span className="text-[10px] text-zinc-300 font-mono font-bold tracking-wider bg-black/35 px-2.5 py-1 rounded-md">{(activeItem.fileSize / 1024).toFixed(1)} KB</span>
+                              )}
                             </div>
                           );
                         })()}
@@ -7095,6 +7268,7 @@ export default function Chats({
                             return (
                               <button 
                                 key={idx}
+                                type="button"
                                 onClick={() => {
                                   setMediaActiveIndex(idx);
                                   // Update fallback state variables for safety
@@ -7110,18 +7284,22 @@ export default function Chats({
                               >
                                 {p.type === MessageType.Image ? (
                                   <img src={p.pathBase64 || undefined} alt="thumb" className="w-full h-full object-cover" />
-                                ) : (
+                                ) : p.type === MessageType.Video ? (
                                   <div className="w-full h-full relative">
                                     <video src={p.pathBase64 || undefined} className="w-full h-full object-cover" />
                                     <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
                                       <Play size={14} className="text-white" fill="currentColor" />
                                     </div>
                                   </div>
+                                ) : (
+                                  <div className="w-full h-full bg-white/10 flex items-center justify-center text-[#53bdeb]">
+                                    <FileText size={18} />
+                                  </div>
                                 )}
                                 <div 
                                   onClick={(e) => deletePreviewItem(e, idx)}
                                   className="absolute top-0.5 right-0.5 w-4 h-4 bg-red-500 hover:bg-red-600 rounded-full flex items-center justify-center text-white cursor-pointer z-10 transition-all hover:scale-110 shadow-md"
-                                  title="Delete preview"
+                                  title="Remove file"
                                 >
                                   <X size={10} className="stroke-[3]" />
                                 </div>
@@ -7131,7 +7309,7 @@ export default function Chats({
                         </div>
                         
                         <div className="text-[10px] text-zinc-300 uppercase tracking-widest font-bold">
-                          Selected {mediaPreviews.length} Media Files
+                          Selected {mediaPreviews.length} Files
                         </div>
                       </div>
                     ) : (
@@ -7166,6 +7344,15 @@ export default function Chats({
 
                   {/* Send interface for attachment */}
                   <div className="bg-black/30 backdrop-blur-sm p-4 border-t border-white/10 flex items-center gap-3 pb-safe">
+                    <button
+                      type="button"
+                      onClick={handleCancelAttachment}
+                      className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                      aria-label="Cancel file send"
+                      title="Cancel all operations"
+                    >
+                      <X size={20} />
+                    </button>
                     <input 
                       type="text" 
                       autoComplete="off"
@@ -7173,11 +7360,14 @@ export default function Chats({
                       className="flex-1 bg-black/40 border border-white/10 text-white rounded-full px-5 py-3 outline-none text-xs placeholder-zinc-400 focus:border-[#53bdeb] transition-colors"
                       value={attachmentCaption}
                       onChange={e => setAttachmentCaption(e.target.value)}
+                      disabled={isPreparingAttachments}
                     />
                     <button 
+                      type="button"
+                      disabled={isPreparingAttachments}
                       onClick={handleSendAttachment}
                       style={{ backgroundColor: chatThemeColor }}
-                      className="w-12 h-12 text-white rounded-full flex items-center justify-center shrink-0 shadow-lg transition-transform active:scale-95 cursor-pointer"
+                      className="w-12 h-12 text-white rounded-full flex items-center justify-center shrink-0 shadow-lg transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
                       title="Commit and Send"
                     >
                       <Send size={20} className="ml-0.5 text-white" />
@@ -7188,16 +7378,33 @@ export default function Chats({
             </AnimatePresence>
 
             {/* Input Area */}
-            <div className="bg-[#F0F0F0] dark:bg-[#121214] p-2 shrink-0 pb-safe flex flex-col relative z-10 shadow-md">
+            <div className="bg-[#EFEAE2]/95 dark:bg-[#0B141A]/95 backdrop-blur-md px-3 py-2.5 shrink-0 pb-safe flex flex-col relative z-10 border-t border-black/5 dark:border-white/5">
+              {isSendingAttachment && (
+                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border border-zinc-200 dark:border-zinc-700 flex justify-between items-center mr-[52px] shadow-sm text-xs">
+                  <div className="flex items-center gap-2 text-[#111B21] dark:text-[#E9EDEF] font-medium truncate">
+                    <LoaderCircle size={14} className="animate-spin text-[#00A884] shrink-0" />
+                    <span className="truncate">Sending file attachment...</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCancelAttachment}
+                    className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white p-1 shrink-0 cursor-pointer"
+                    aria-label="Cancel sending files"
+                    title="Cancel upload"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
               {replyTo && (
-                <div className="bg-zinc-100 dark:bg-[#1a1a1c] px-3 py-1.5 mb-2 rounded-lg border-l-4 border-emerald-500 flex justify-between items-center mr-12 shadow-sm text-xs">
-                  <div className="truncate text-zinc-700 dark:text-zinc-300">
-                    <span className="font-bold text-emerald-600 block text-[10px] uppercase">
+                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border-l-4 border-[#00A884] flex justify-between items-center mr-[52px] shadow-sm text-xs">
+                  <div className="truncate text-[#111B21] dark:text-[#E9EDEF]">
+                    <span className="font-bold text-[#00A884] dark:text-[#06CF9C] block text-[10.5px]">
                       {replyTo.senderName ? `Replying to ${replyTo.senderName}` : 'Reply'}
                     </span> 
                     {replyTo.text}
                   </div>
-                  <button onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-white p-1">
+                  <button onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-white p-1 shrink-0">
                     <X size={14} />
                   </button>
                 </div>
@@ -7219,20 +7426,20 @@ export default function Chats({
                   multiple
                 />
                 
-                <div className="flex-1 bg-[#F0F0F0] dark:bg-[#1c1c1e] border border-transparent shadow-none overflow-hidden flex items-center relative rounded-xl min-h-[48px]">
+                <div className="flex-1 bg-[#FFFFFF] dark:bg-[#2A3942] border border-black/5 dark:border-white/5 shadow-sm overflow-hidden flex items-center relative rounded-3xl min-h-[44px] px-1.5 box-border">
                 {!isRecording && (
-                  <button onClick={() => fileInputRef.current?.click()} className="p-3 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200" title="Auto-fill File Payload">
-                    <Paperclip size={20} />
+                  <button onClick={() => fileInputRef.current?.click()} className="w-9 h-9 flex items-center justify-center text-[#54656F] hover:text-zinc-800 dark:text-[#8696A0] dark:hover:text-zinc-200 shrink-0 rounded-full" title="Auto-fill File Payload">
+                    <Paperclip size={19} />
                   </button>
                 )}
                 {!isRecording && (
-                  <button onClick={() => mediaInputRef.current?.click()} className="p-3 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200" title="Select Image or Video">
-                    <Image size={20} />
+                  <button onClick={() => mediaInputRef.current?.click()} className="w-9 h-9 flex items-center justify-center text-[#54656F] hover:text-zinc-800 dark:text-[#8696A0] dark:hover:text-zinc-200 shrink-0 rounded-full" title="Select Image or Video">
+                    <Image size={19} />
                   </button>
                 )}
                 
                 {isRecording ? (
-                  <div className="flex-1 flex items-center justify-between gap-3 px-4 py-2 bg-red-50 dark:bg-red-950/20 rounded-md">
+                  <div className="flex-1 flex items-center justify-between gap-3 px-3 py-1.5 bg-red-50 dark:bg-red-950/20 rounded-2xl">
                     <div className="flex items-center gap-3">
                       <button 
                         onClick={deleteRecordingAudio} 
@@ -7311,8 +7518,8 @@ export default function Chats({
                       setMessageText(e.target.value);
                       handleLocalUserTyping();
                     }}
-                    placeholder="Type message..."
-                    className="flex-1 bg-transparent resize-none max-h-24 min-h-[40px] px-3 py-3 text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none placeholder-zinc-400 font-semibold"
+                    placeholder="Message"
+                    className="block flex-1 bg-transparent resize-none max-h-24 min-h-[42px] px-2 py-[11px] text-[13.5px] leading-[20px] text-[#111B21] dark:text-[#E9EDEF] focus:outline-none placeholder-[#667781] dark:placeholder-[#8696A0]"
                     rows={1}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
@@ -7328,7 +7535,7 @@ export default function Chats({
                 <button 
                   onClick={handleSendMessage}
                   style={{ backgroundColor: chatThemeColor }}
-                  className="w-10 h-10 flex items-center justify-center shrink-0 transition-opacity rounded-full shadow-sm text-white hover:opacity-90 active:scale-95 cursor-pointer"
+                  className="w-11 h-11 flex items-center justify-center shrink-0 transition-opacity rounded-full shadow-sm text-white hover:opacity-90 active:scale-95 cursor-pointer"
                   title="Send Message"
                 >
                   <Send size={18} className="ml-0.5" />
@@ -7351,12 +7558,12 @@ export default function Chats({
                     }
                   }}
                   style={isRecording ? undefined : { backgroundColor: chatThemeColor }}
-                  className={`w-10 h-10 flex items-center justify-center shrink-0 transition-all rounded-full shadow-sm cursor-pointer select-none touch-none ${
+                  className={`w-11 h-11 flex items-center justify-center shrink-0 transition-all rounded-full shadow-sm cursor-pointer select-none touch-none ${
                     isRecording ? 'bg-red-500 text-white animate-pulse' : 'text-white hover:opacity-90 active:scale-95'
                   }`}
                   title={isRecording ? "Send / Slide left to cancel" : "Record Voice Note"}
                 >
-                  {isRecording ? <Send size={18} className="ml-0.5" /> : <Mic size={18} />}
+                  {isRecording ? <Send size={18} className="ml-0.5" /> : <Mic size={19} />}
                 </motion.div>
               )}
               </div>
@@ -8108,30 +8315,34 @@ export default function Chats({
                   pointerEvents: 'none',
                   ...(overlayMsg.isMe ? { backgroundColor: chatThemeColor, borderColor: chatThemeColor, color: 'white' } : {})
                 }}
-                className={`p-2.5 rounded-md shadow-lg border max-w-[90%] inline-block ${
+                className={`px-3 py-2 rounded-2xl shadow-lg border max-w-[90%] inline-block ${
                   overlayMsg.isMe 
                     ? 'text-white' 
-                    : 'bg-white border-zinc-200 dark:bg-[#1c1c1e] dark:border-[#1c1c1e] dark:text-zinc-200 shadow-md'
-                } ${overlayMsg.isMe ? 'rounded-tr-none' : 'rounded-tl-none'} scale-100 z-[160] overflow-visible`}
+                    : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
+                } ${overlayMsg.isMe ? 'rounded-tr-[4px]' : 'rounded-tl-[4px]'} scale-100 z-[160] overflow-visible`}
               >
                 {!overlayMsg.isMe && activeChat?.isGroup && (
-                  <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mb-1">{overlayMsg.senderName}</p>
+                  <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1 leading-tight">{overlayMsg.senderName}</p>
                 )}
 
                 {overlayMsg.replyTo && (
-                  <div className="mb-2 p-2 bg-black/5 dark:bg-white/5 border-l-4 border-emerald-500 rounded text-xs text-zinc-655 dark:text-zinc-300 truncate max-w-full">
+                  <div className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs truncate max-w-full ${
+                    overlayMsg.isMe
+                      ? 'bg-black/15 border-white/80 text-white'
+                      : 'bg-[#F0F2F5] dark:bg-[#182229] border-[#00A884] text-[#54656F] dark:text-[#8696A0]'
+                  }`}>
                     {overlayMsg.replyTo.text}
                   </div>
                 )}
 
                 {overlayMsg.attachments && overlayMsg.attachments.length > 0 ? (
-                  <div className="flex flex-col gap-2 max-w-sm">
+                  <div className="flex flex-col gap-1.5 max-w-sm">
                     {renderMsgAttachments(overlayMsg)}
-                    {overlayMsg.text && <p className={`text-xs pt-1 break-words font-medium whitespace-pre-wrap ${overlayMsg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{overlayMsg.text}</p>}
+                    {overlayMsg.text && <p className={`text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap ${overlayMsg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{overlayMsg.text}</p>}
                   </div>
                 ) : (
                   overlayMsg.type === 'text' && overlayMsg.text && (
-                    <p className={`text-xs break-words font-medium whitespace-pre-wrap ${overlayMsg.isMe ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{overlayMsg.text}</p>
+                    <p className={`text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap ${overlayMsg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{overlayMsg.text}</p>
                   )
                 )}
                                 
@@ -8139,17 +8350,33 @@ export default function Chats({
                   <VoicePlayer mediaUrl={overlayMsg.mediaUrl} duration={overlayMsg.duration} scope={activeChat?.id ? `chat:${activeChat.id}` : undefined} />
                 )}
 
-                <div className={`flex justify-between items-center gap-4 mt-1.5 w-full ${overlayMsg.isMe ? 'text-white/80' : 'text-zinc-500'}`}>
-                  <div className="flex items-center gap-1 ml-auto shrink-0 whitespace-nowrap">
-                    <p className="text-[9px] font-semibold uppercase shrink-0 whitespace-nowrap">{overlayMsg.time}</p>
-                    {overlayMsg.isMe && (
-                      <CheckCheck size={12} className={`${getMessageTickColor(overlayMsg)} shrink-0`} />
-                    )}
-                  </div>
+                <div className={`flex items-center justify-end gap-1 mt-1 select-none ${overlayMsg.isMe ? 'text-white/80' : 'text-[#667781] dark:text-[#8696A0]'}`}>
+                  <p className="text-[10px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{overlayMsg.time}</p>
+                  {overlayMsg.isMe && (
+                    <CheckCheck size={13} className={`${getMessageTickColor(overlayMsg)} shrink-0`} />
+                  )}
                 </div>
                 
-                {/* Small tail */}
-                <div className={`absolute top-0 w-2.5 h-2.5 ${overlayMsg.isMe ? '-right-2.5' : '-left-2.5 bg-white dark:bg-[#1c1c1e]'}`} style={{ clipPath: overlayMsg.isMe ? 'polygon(0 0, 100% 0, 0 100%)' : 'polygon(100% 0, 0 0, 100% 100%)', backgroundColor: overlayMsg.isMe ? chatThemeColor : undefined }}></div>
+                {/* Curved WhatsApp corner tail */}
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute top-0 ${
+                    overlayMsg.isMe
+                      ? '-right-[7px]'
+                      : '-left-[7px] text-[#FFFFFF] dark:text-[#202C33]'
+                  }`}
+                  style={overlayMsg.isMe ? { color: chatThemeColor } : undefined}
+                >
+                  {overlayMsg.isMe ? (
+                    <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
+                      <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
+                      <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
+                    </svg>
+                  )}
+                </span>
               </div>
             )}
 
@@ -8203,18 +8430,20 @@ export default function Chats({
                 </button>
               )}
 
-              {/* Forward */}
-              <button 
-                onClick={() => {
-                  setMessageToForward(overlayMsg);
-                  setOverlayMessageId(null);
-                  setShowForwardDialog(true);
-                }}
-                className="w-full px-4 py-3 bg-transparent border-t border-zinc-100 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-850/80 transition-colors cursor-pointer text-xs font-bold text-zinc-800 dark:text-zinc-200 flex justify-between items-center text-left"
-              >
-                <span>Forward</span>
-                <Forward size={16} className="text-zinc-500 dark:text-zinc-400" />
-              </button>
+              {/* Forward (only for plain text messages without media or document files) */}
+              {!hasMediaOrDocument(overlayMsg) && (
+                <button 
+                  onClick={() => {
+                    setMessageToForward(overlayMsg);
+                    setOverlayMessageId(null);
+                    setShowForwardDialog(true);
+                  }}
+                  className="w-full px-4 py-3 bg-transparent border-t border-zinc-100 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-850/80 transition-colors cursor-pointer text-xs font-bold text-zinc-800 dark:text-zinc-200 flex justify-between items-center text-left"
+                >
+                  <span>Forward</span>
+                  <Forward size={16} className="text-zinc-500 dark:text-zinc-400" />
+                </button>
+              )}
 
               {/* Copy */}
               <button 
@@ -8268,7 +8497,7 @@ export default function Chats({
       </AnimatePresence>
 
       <AnimatePresence>
-        {showForwardDialog && (
+        {showForwardDialog && !hasMediaOrDocument(messageToForward) && (
           <motion.div 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -8416,7 +8645,21 @@ export default function Chats({
 
       {/* Premium Full-Screen WhatsApp-style Calling Overlay */}
       <AnimatePresence>
-        {callState !== 'idle' && activeCall && !isCallMinimized && (
+        {callState !== 'idle' && activeCall && !isCallMinimized && (() => {
+          const isGroupCall = Boolean(activeCall.isGroup || activeCall.IsGroup);
+          const isVideoCallType = activeCall.type === 2 || activeCall.Type === 2;
+          const hasAnyRemoteVideo = Object.values(remoteStreams).some(
+            (s: MediaStream) => s && s.getVideoTracks().some((t) => t.readyState === 'live')
+          );
+          const isOtherSharing = (activeCall.participants || []).some(
+            (p: any) =>
+              Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId) &&
+              Boolean(p.isSharing || p.IsSharing)
+          );
+          const isVideoMode = isVideoCallType || isScreenSharing || hasAnyRemoteVideo || isOtherSharing;
+          const isFullScreenOneToOneVideo = callState === 'connected' && !isGroupCall && isVideoMode;
+
+          return (
           <motion.div
             initial={{ opacity: 0, scale: 1.05 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -8429,32 +8672,129 @@ export default function Chats({
                 triggerHaptic('light');
                 setIsCallMinimized(true);
               }}
-              className="absolute top-6 left-6 z-[260] p-2.5 bg-white/10 hover:bg-white/20 active:scale-95 text-white rounded-xl backdrop-blur-md transition-all border border-white/10 flex items-center justify-center cursor-pointer"
+              className="absolute top-6 left-6 z-[265] p-2.5 bg-black/35 hover:bg-black/55 active:scale-95 text-white rounded-xl backdrop-blur-md transition-all border border-white/15 flex items-center justify-center cursor-pointer"
               title="Minimize Call"
             >
               <ChevronDown size={18} />
             </button>
 
             {/* Elegant dark calling backdrop gradient */}
-            <div className="absolute inset-0 z-0 bg-gradient-to-b from-zinc-900/60 via-zinc-950 to-black pointer-events-none" />
+            {!isFullScreenOneToOneVideo && (
+              <div className="absolute inset-0 z-0 bg-gradient-to-b from-zinc-900/60 via-zinc-950 to-black pointer-events-none" />
+            )}
             
             {/* Secure end-to-end encryption tag */}
-            <div className="absolute top-6 left-0 right-0 flex justify-center z-10 pointer-events-none">
-              <span className="bg-white/10 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-400 flex items-center gap-1.5 border border-white/5">
+            <div className="absolute top-6 left-0 right-0 flex justify-center z-[260] pointer-events-none">
+              <span className="bg-black/40 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-400 flex items-center gap-1.5 border border-white/10">
                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping"></span>
                 End-To-End Encrypted
               </span>
             </div>
 
+            {/* FULL-SCREEN 1-ON-1 CONNECTED REMOTE CAMERA LAYER */}
+            {isFullScreenOneToOneVideo && (() => {
+              const partner = activeCall.participants?.find((p: any) => {
+                const pId = p.personId || p.PersonId || p.id || p.Id;
+                return Number(pId) !== Number(currentUserId);
+              });
+              const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id || 0;
+              const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
+              const pName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
+              const pImg = activeCall.imageUrl || activeCall.ImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl;
+              const rStream = remoteStreams[Number(partnerId)];
+              const isParticipantCameraEnabled = partner ? (partner.isCameraEnabled !== undefined ? partner.isCameraEnabled : (partner.IsCameraEnabled !== undefined ? partner.IsCameraEnabled : true)) : true;
+              const isParticipantSharing = partner ? (partner.isSharing !== undefined ? partner.isSharing : (partner.IsSharing !== undefined ? partner.IsSharing : false)) : false;
+              const hasRemoteVideoTrack = !!(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
+              const showVideo = Boolean(rStream && (isParticipantSharing || (isParticipantCameraEnabled && hasRemoteVideoTrack)));
+              const pStatus = partner ? (partner.status !== undefined ? partner.status : partner.Status) : 1;
+
+              return (
+                <>
+                  <div className="absolute inset-0 z-0 w-full h-full bg-black flex items-center justify-center overflow-hidden">
+                    {showVideo ? (
+                      <video
+                        ref={(el) => {
+                          if (el && el.srcObject !== rStream) {
+                            el.srcObject = rStream;
+                            el.play().catch(() => {});
+                          }
+                        }}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center text-center text-zinc-500 gap-4">
+                        <div className="w-24 h-24 bg-zinc-800 border-2 border-emerald-500/30 rounded-full flex items-center justify-center text-4xl font-black overflow-hidden shadow-2xl">
+                          {pImg ? (
+                            <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                          ) : (
+                            pName.charAt(0).toUpperCase()
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <p className="text-base font-black text-white">{pName}</p>
+                          <span className="text-[11px] uppercase tracking-widest text-zinc-400 font-bold flex items-center justify-center gap-2">
+                            {!isParticipantCameraEnabled ? (
+                              "Camera Disabled"
+                            ) : (
+                              <>
+                                <LoaderCircle className="animate-spin text-emerald-500" size={13} />
+                                {pStatus === 0 || pStatus === "Ringing" ? "Calling..." : "Connecting stream..."}
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    {/* Top scrim for overlaid caller name & timer */}
+                    <div className="absolute top-0 left-0 right-0 h-40 bg-gradient-to-b from-black/75 via-black/30 to-transparent pointer-events-none" />
+                  </div>
+
+                  {/* Overlaid Partner Header + Timer */}
+                  <div className="absolute top-16 left-6 right-6 z-[260] flex items-center justify-between pointer-events-none select-none">
+                    <div className="flex items-center gap-3 pointer-events-auto">
+                      {pImg ? (
+                        <AuthImage
+                          src={pImg}
+                          alt={pName}
+                          className="w-11 h-11 rounded-full object-cover border border-white/25 shadow-lg"
+                          priority={FilePriority.NORMAL}
+                          fallback={
+                            <div className="w-11 h-11 rounded-full bg-zinc-800 border border-white/25 flex items-center justify-center font-black text-white text-base shadow-lg">
+                              {pName.charAt(0).toUpperCase()}
+                            </div>
+                          }
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-full bg-zinc-800 border border-white/25 flex items-center justify-center font-black text-white text-base shadow-lg">
+                          {pName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="flex flex-col items-start text-left">
+                        <h2 className="text-base font-black text-white leading-tight drop-shadow-md tracking-tight">
+                          {pName}
+                        </h2>
+                        <span className="text-zinc-200 font-mono text-xs mt-0.5 leading-none drop-shadow-md font-bold tabular-nums">
+                          {formatCallDuration(callDuration)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+
             {/* MAIN RINGING / CONNECTED CONTENT AREA */}
-            <div className="flex-1 flex flex-col items-center justify-center pt-24 px-6 z-10">
+            <div className={`flex-1 flex flex-col items-center justify-center ${isFullScreenOneToOneVideo ? 'z-20 pointer-events-none' : 'pt-24 px-6 z-10'}`}>
               
               {/* Outgoing Call Ringing View */}
               {callState === 'ringing_outgoing' && (
                 <div className="flex flex-col items-center text-center w-full">
                   {/* WhatsApp-style live video background if video call */}
-                  {(activeCall.type === 2 || activeCall.Type === 2) && localStream && (
-                    <div className="absolute inset-0 z-0 bg-black overflow-hidden rounded-3xl">
+                  {isVideoCallType && localStream && (
+                    <div className="absolute inset-0 z-0 bg-black overflow-hidden">
                       <video
                         ref={(el) => {
                           if (el && el.srcObject !== localStream) {
@@ -8478,7 +8818,7 @@ export default function Chats({
                     />
                     <div className="w-32 h-32 bg-zinc-800 border-2 border-emerald-500 rounded-full flex items-center justify-center text-5xl font-black shadow-2xl overflow-hidden">
                       {(() => {
-                        if (activeCall.isGroup || activeCall.IsGroup) {
+                        if (isGroupCall) {
                           const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
                           const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
                           const displayName = foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
@@ -8505,9 +8845,9 @@ export default function Chats({
                       })()}
                     </div>
                   </div>
-                  <h2 className="text-2xl font-black tracking-wide text-white drop-shadow-md">
+                  <h2 className="text-2xl font-black tracking-wide text-white drop-shadow-md z-10">
                     {(() => {
-                      if (activeCall.isGroup || activeCall.IsGroup) {
+                      if (isGroupCall) {
                         const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
                         return foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
                       } else {
@@ -8521,11 +8861,10 @@ export default function Chats({
                       }
                     })()}
                   </h2>
-                  <p className="text-zinc-400 font-bold uppercase tracking-wider text-xs mt-2 animate-pulse">Ringing secure line...</p>
                   
                   {/* WhatsApp-style Group Participants avatars layout on calling */}
-                  {(activeCall.isGroup || activeCall.IsGroup) && (
-                    <div className="mt-8 flex flex-col items-center gap-3">
+                  {isGroupCall && (
+                    <div className="mt-8 flex flex-col items-center gap-3 z-10">
                       <p className="text-xs text-zinc-400 font-bold uppercase tracking-wider">Group Call Participants</p>
                       <div className="flex -space-x-3 overflow-hidden p-1">
                         {(activeCall.participants || []).map((p: any) => {
@@ -8561,7 +8900,7 @@ export default function Chats({
                     />
                     <div className="w-32 h-32 bg-zinc-800 border-2 border-indigo-500 rounded-full flex items-center justify-center text-5xl font-black shadow-2xl overflow-hidden">
                       {(() => {
-                        if (activeCall.isGroup || activeCall.IsGroup) {
+                        if (isGroupCall) {
                           // Group call avatar
                           const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
                           const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
@@ -8592,7 +8931,7 @@ export default function Chats({
                   </div>
                   <h2 className="text-2xl font-black tracking-wide text-white drop-shadow-md">
                     {(() => {
-                      if (activeCall.isGroup || activeCall.IsGroup) {
+                      if (isGroupCall) {
                         const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
                         return foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
                       } else {
@@ -8608,7 +8947,7 @@ export default function Chats({
                   </h2>
                   
                   {/* Subtitle with caller name for group calls */}
-                  {(activeCall.isGroup || activeCall.IsGroup) && (
+                  {isGroupCall && (
                     <p className="text-zinc-400 text-sm mt-1 font-semibold">
                       Started by {(() => {
                         const callerId = activeCall.callerPersonId || activeCall.CallerPersonId;
@@ -8617,13 +8956,13 @@ export default function Chats({
                       })()}
                     </p>
                   )}
-                  <p className="text-indigo-400 font-black uppercase tracking-widest text-[10px] mt-2.5 flex items-center gap-2 justify-center">
-                    <Phone className="animate-bounce animate-duration-1000" size={12} />
-                    Incoming {activeCall.type === 2 || activeCall.Type === 2 ? 'Secure Video' : 'Secure Voice'} Call
+                  <p className="text-indigo-400 font-bold lowercase tracking-wide text-xs mt-2.5 flex items-center gap-2 justify-center">
+                    <Phone className="animate-bounce animate-duration-1000" size={13} />
+                    {isVideoCallType ? 'incoming video call' : 'incoming voice call'}
                   </p>
                   
                   {/* WhatsApp-style Group Participants avatars layout on incoming */}
-                  {(activeCall.isGroup || activeCall.IsGroup) && (
+                  {isGroupCall && (
                     <div className="mt-8 flex flex-col items-center gap-3">
                       <p className="text-xs text-zinc-400 font-bold uppercase tracking-wider">Group Call Participants</p>
                       <div className="flex -space-x-3 overflow-hidden p-1">
@@ -8653,63 +8992,12 @@ export default function Chats({
               {callState === 'connected' && (
                 <div className="w-full h-full flex flex-col items-center justify-between relative">
                   
-                  {/* Video Streams Container (also shown if screen sharing or remote video track is active in an audio call) */}
-                  {(activeCall.type === 2 || activeCall.Type === 2 || isScreenSharing || Object.values(remoteStreams).some((s: MediaStream) => s && s.getVideoTracks().some(t => t.readyState === 'live')) || (activeCall.participants || []).some((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId) && (p.isSharing || p.IsSharing))) ? (
-                    <div className="w-full h-full absolute inset-0 z-0 bg-black flex items-center justify-center overflow-hidden rounded-3xl">
-                      {/* Direct Video Call Header - Fully transparent, caller image, bolder name, timer right below */}
-                      {!activeCall.isGroup && !activeCall.IsGroup && (() => {
-                        const partner = activeCall.participants?.find((p: any) => {
-                          const pId = p.personId || p.PersonId || p.id || p.Id;
-                          return Number(pId) !== Number(currentUserId);
-                        });
-                        const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                        const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                        const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
-                        const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                        const partnerSharing = partner ? (partner.isSharing !== undefined ? partner.isSharing : (partner.IsSharing !== undefined ? partner.IsSharing : false)) : false;
-                        
-                        return (
-                          <div className="absolute top-16 left-6 right-6 z-20 flex items-center justify-between pointer-events-none select-none">
-                            <div className="flex items-center gap-3 bg-transparent border-none pointer-events-auto">
-                              {partnerImg ? (
-                                <AuthImage
-                                  src={partnerImg}
-                                  alt={partnerName}
-                                  className="w-11 h-11 rounded-full object-cover border border-zinc-700/50 shadow-lg"
-                                  priority={FilePriority.NORMAL}
-                                  fallback={
-                                    <div className="w-11 h-11 rounded-full bg-zinc-800 border border-zinc-700/50 flex items-center justify-center font-black text-white text-base shadow-lg">
-                                      {partnerName.charAt(0).toUpperCase()}
-                                    </div>
-                                  }
-                                />
-                              ) : (
-                                <div className="w-11 h-11 rounded-full bg-zinc-800 border border-zinc-700/50 flex items-center justify-center font-black text-white text-base shadow-lg">
-                                  {partnerName.charAt(0).toUpperCase()}
-                                </div>
-                              )}
-                              <div className="flex flex-col items-start bg-transparent text-left">
-                                <h2 className="text-sm font-black text-white leading-tight drop-shadow-md tracking-tight">
-                                  {partnerName}
-                                </h2>
-                                <span className="text-zinc-300 font-mono text-[10px] mt-0.5 leading-none drop-shadow-sm font-bold">
-                                  {formatCallDuration(callDuration)}
-                                </span>
-                              </div>
-                            </div>
-
-                            {partnerSharing && (
-                              <div className="bg-emerald-500/85 backdrop-blur-md text-white px-2.5 py-1 rounded-md border border-emerald-400/50 flex items-center gap-1.5 shadow-[0_0_15px_rgba(16,185,129,0.4)] pointer-events-auto">
-                                <Monitor size={10} className="animate-pulse text-white" />
-                                <span className="text-[9px] font-black uppercase tracking-wider">Sharing Screen</span>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                      {activeCall.isGroup || activeCall.IsGroup ? (
+                  {/* Group Video or Voice Connected Content */}
+                  {!isFullScreenOneToOneVideo && (
+                    isVideoMode && isGroupCall ? (
+                      <div className="w-full h-full absolute inset-0 z-0 bg-black flex items-center justify-center overflow-hidden rounded-3xl">
                         <div className="w-full h-full flex flex-col pt-16 pb-20">
-                          {/* Group Name Header - Fully transparent, group image, bolder name, timer right below */}
+                          {/* Group Name Header */}
                           <div className="text-center py-4 px-4 bg-transparent border-none flex flex-col items-center shrink-0 z-10">
                             <div className="w-14 h-14 bg-zinc-800 border border-zinc-700/50 rounded-full flex items-center justify-center shadow-lg overflow-hidden mb-1.5">
                               {(() => {
@@ -8741,7 +9029,7 @@ export default function Chats({
                               return Number(pId) === Number(currentUserId) || pStatus === 1 || pStatus === "Connected";
                             }).map((p: any) => {
                               const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                              if (pId === Number(currentUserId)) return null; // We are in Picture-in-Picture
+                              if (pId === Number(currentUserId)) return null;
                               const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === pId);
                               const pName = personDetails?.name || personDetails?.Name || `User ${pId}`;
                               const rStream = remoteStreams[pId];
@@ -8755,13 +9043,6 @@ export default function Chats({
 
                               return (
                                 <div key={pId} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden relative flex items-center justify-center min-h-[140px]">
-                                  {/* Screen Share Indicator Overlay */}
-                                  {isParticipantSharing && (
-                                    <div className="absolute top-2 left-2 z-10 bg-emerald-500/80 backdrop-blur-md text-white px-1.5 py-1 rounded-md border border-emerald-400/50 flex items-center gap-1">
-                                      <Monitor size={10} className="animate-pulse text-white" />
-                                      <span className="text-[8px] font-black uppercase tracking-wider">Sharing</span>
-                                    </div>
-                                  )}
                                   {showVideo ? (
                                     <video
                                       ref={(el) => {
@@ -8801,7 +9082,6 @@ export default function Chats({
                                     ) : (
                                       <>
                                         <Mic size={10} className="text-emerald-400" />
-                                        {/* Mini wave animation */}
                                         <div className="flex gap-0.5 items-end h-2.5">
                                           {[1, 2, 3].map((idx) => {
                                             let hVal = 2;
@@ -8840,233 +9120,180 @@ export default function Chats({
                             })}
                           </div>
                         </div>
-                      ) : (
-                        /* Remote Video Feed */
-                        (() => {
-                          const partner = activeCall.participants?.find((p: any) => {
-                            const pId = p.personId || p.PersonId || p.id || p.Id;
-                            return Number(pId) !== Number(currentUserId);
-                          });
-                          const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id || 0;
-                          const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                          const pName = personDetails?.name || personDetails?.Name || "Secure Contact";
-                          const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl;
-                          const rStream = remoteStreams[Number(partnerId)];
-                          const isParticipantCameraEnabled = partner ? (partner.isCameraEnabled !== undefined ? partner.isCameraEnabled : (partner.IsCameraEnabled !== undefined ? partner.IsCameraEnabled : true)) : true;
-                          const isParticipantSharing = partner ? (partner.isSharing !== undefined ? partner.isSharing : (partner.IsSharing !== undefined ? partner.IsSharing : false)) : false;
-                          const hasRemoteVideoTrack = !!(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
-                          const showVideo = rStream && (isParticipantSharing || (isParticipantCameraEnabled && hasRemoteVideoTrack));
-                          const pStatus = partner ? (partner.status !== undefined ? partner.status : partner.Status) : 1;
-                          
-                          return showVideo ? (
-                            <video
-                              ref={(el) => {
-                                if (el && el.srcObject !== rStream) {
-                                  el.srcObject = rStream;
-                                  el.play().catch(() => {});
+                      </div>
+                    ) : (
+                      /* Voice Call Layout: Multiple Users Card Grid or Direct Voice Call */
+                      <div className="w-full max-w-md flex flex-col items-center justify-center gap-8 py-10 my-auto">
+                        {isGroupCall ? (
+                          <div className="w-full px-4 flex flex-col items-center gap-6">
+                            <div className="text-center flex flex-col items-center gap-2 bg-transparent border-none">
+                              <div className="w-16 h-16 bg-zinc-800 border border-zinc-700/50 rounded-full flex items-center justify-center shadow-lg overflow-hidden relative mb-1">
+                                {(() => {
+                                  const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
+                                  const chatImg = chatRoom?.imageUrl || chatRoom?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
+                                  const displayName = chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
+                                  return chatImg ? (
+                                    <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={28} className="text-indigo-400" />} />
+                                  ) : (
+                                    <Users size={28} className="text-indigo-400" />
+                                  );
+                                })()}
+                              </div>
+                              <h2 className="text-xl font-black text-white tracking-tight">
+                                {(() => {
+                                  const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
+                                  return chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
+                                })()}
+                              </h2>
+                              <span className="text-zinc-300 font-mono text-xs font-bold mt-0.5">
+                                {formatCallDuration(callDuration)}
+                              </span>
+                            </div>
+
+                            <div className="w-full grid grid-cols-2 gap-3.5 max-h-[360px] overflow-y-auto pr-1">
+                              {(activeCall.participants || []).filter((p: any) => {
+                                const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+                                const pStatus = p.status !== undefined ? p.status : p.Status;
+                                return pId === Number(currentUserId) || pStatus === 1 || pStatus === "Connected";
+                              }).map((p: any) => {
+                                const pId = p.personId || p.PersonId || p.id || p.Id;
+                                const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(pId));
+                                const pName = Number(pId) === Number(currentUserId) ? "You" : (personDetails?.name || personDetails?.Name || `User ${pId}`);
+                                const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
+                                const pStatus = p.status !== undefined ? p.status : p.Status;
+                                
+                                let statusText = "Ringing";
+                                let statusColor = "bg-amber-500/10 text-amber-400 border-amber-500/20";
+                                
+                                if (pStatus === 0 || pStatus === "Ringing") {
+                                  statusText = "Calling";
+                                  statusColor = "bg-amber-500/10 text-amber-400 border-amber-500/20";
+                                } else if (pStatus === 1 || pStatus === "Connected") {
+                                  statusText = "Joined";
+                                  statusColor = "bg-emerald-500/10 text-emerald-400 border-emerald-500/20";
+                                } else if (pStatus === 2 || pStatus === "Declined" || pStatus === "Rejected") {
+                                  statusText = "Declined";
+                                  statusColor = "bg-rose-500/10 text-rose-400 border-rose-500/20";
+                                } else if (pStatus === 3 || pStatus === "Left") {
+                                  statusText = "Left";
+                                  statusColor = "bg-zinc-500/10 text-zinc-400 border-zinc-500/20";
+                                } else if (pStatus === 4 || pStatus === "Missed") {
+                                  statusText = "Missed";
+                                  statusColor = "bg-orange-500/10 text-orange-400 border-orange-500/20";
                                 }
-                              }}
-                              autoPlay
-                              playsInline
-                              muted
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex flex-col items-center text-center text-zinc-500 gap-4">
-                              <div className="w-20 h-20 bg-zinc-800 border-2 border-emerald-500/30 rounded-full flex items-center justify-center text-4xl font-black overflow-hidden shadow-2xl">
-                                {pImg ? (
-                                  <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
-                                ) : (
-                                  pName.charAt(0).toUpperCase()
-                                )}
-                              </div>
-                              <div className="flex flex-col gap-1">
-                                <p className="text-sm font-black text-white">{pName}</p>
-                                <span className="text-[10px] uppercase tracking-widest text-zinc-400 font-bold flex items-center justify-center gap-2">
-                                  {!isParticipantCameraEnabled ? (
-                                    "Camera Disabled"
-                                  ) : (
-                                    <>
-                                      <LoaderCircle className="animate-spin text-emerald-500" size={12} />
-                                      {pStatus === 0 || pStatus === "Ringing" ? "Calling..." : "Connecting stream..."}
-                                    </>
-                                  )}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })()
-                      )}
 
-                    </div>
-                  ) : (
-                    /* Voice Call Layout: Multiple Users Card Grid */
-                    <div className="w-full max-w-md flex flex-col items-center justify-center gap-8 py-10 my-auto">
-                      {activeCall.isGroup || activeCall.IsGroup ? (
-                        <div className="w-full px-4 flex flex-col items-center gap-6">
-                          <div className="text-center flex flex-col items-center gap-2 bg-transparent border-none">
-                            <div className="w-16 h-16 bg-zinc-800 border border-zinc-700/50 rounded-full flex items-center justify-center shadow-lg overflow-hidden relative mb-1">
-                              {(() => {
-                                const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
-                                const chatImg = chatRoom?.imageUrl || chatRoom?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
-                                const displayName = chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
-                                return chatImg ? (
-                                  <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={28} className="text-indigo-400" />} />
-                                ) : (
-                                  <Users size={28} className="text-indigo-400" />
-                                );
-                              })()}
-                            </div>
-                            <h2 className="text-xl font-black text-white tracking-tight">
-                              {(() => {
-                                const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
-                                return chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
-                              })()}
-                            </h2>
-                            <span className="text-zinc-300 font-mono text-xs font-bold mt-0.5">
-                              {formatCallDuration(callDuration)}
-                            </span>
-                          </div>
+                                const isParticipantMuted = Number(pId) === Number(currentUserId) 
+                                  ? isMuted 
+                                  : (p.isMuted !== undefined ? p.isMuted : p.IsMuted);
 
-                          <div className="w-full grid grid-cols-2 gap-3.5 max-h-[360px] overflow-y-auto pr-1">
-                            {(activeCall.participants || []).filter((p: any) => {
-                              const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                              const pStatus = p.status !== undefined ? p.status : p.Status;
-                              return pId === Number(currentUserId) || pStatus === 1 || pStatus === "Connected";
-                            }).map((p: any) => {
-                              const pId = p.personId || p.PersonId || p.id || p.Id;
-                              const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(pId));
-                              const pName = Number(pId) === Number(currentUserId) ? "You" : (personDetails?.name || personDetails?.Name || `User ${pId}`);
-                              const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
-                              const pStatus = p.status !== undefined ? p.status : p.Status;
-                              
-                              let statusText = "Ringing";
-                              let statusColor = "bg-amber-500/10 text-amber-400 border-amber-500/20";
-                              
-                              if (pStatus === 0 || pStatus === "Ringing") {
-                                statusText = "Calling";
-                                statusColor = "bg-amber-500/10 text-amber-400 border-amber-500/20";
-                              } else if (pStatus === 1 || pStatus === "Connected") {
-                                statusText = "Joined";
-                                statusColor = "bg-emerald-500/10 text-emerald-400 border-emerald-500/20";
-                              } else if (pStatus === 2 || pStatus === "Declined" || pStatus === "Rejected") {
-                                statusText = "Declined";
-                                statusColor = "bg-rose-500/10 text-rose-400 border-rose-500/20";
-                              } else if (pStatus === 3 || pStatus === "Left") {
-                                statusText = "Left";
-                                statusColor = "bg-zinc-500/10 text-zinc-400 border-zinc-500/20";
-                              } else if (pStatus === 4 || pStatus === "Missed") {
-                                statusText = "Missed";
-                                statusColor = "bg-orange-500/10 text-orange-400 border-orange-500/20";
-                              }
+                                return (
+                                  <motion.div 
+                                    key={pId}
+                                    className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-3.5 flex flex-col items-center text-center gap-2.5 relative overflow-hidden backdrop-blur-md"
+                                    whileHover={{ scale: 1.02 }}
+                                  >
+                                    {/* Microphone Status Icon Overlay */}
+                                    <div className="absolute top-2 right-2 z-10">
+                                      {isParticipantMuted ? (
+                                        <span className="p-1 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-400 flex items-center justify-center" title="Muted">
+                                          <MicOff size={10} />
+                                        </span>
+                                      ) : (
+                                        <span className="p-1 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center animate-pulse" title="Active">
+                                          <Mic size={10} />
+                                        </span>
+                                      )}
+                                    </div>
 
-                              const isParticipantMuted = Number(pId) === Number(currentUserId) 
-                                ? isMuted 
-                                : (p.isMuted !== undefined ? p.isMuted : p.IsMuted);
-
-                              const isParticipantSharing = Number(pId) === Number(currentUserId)
-                                ? isScreenSharing
-                                : (p.isSharing !== undefined ? p.isSharing : (p.IsSharing !== undefined ? p.IsSharing : false));
-
-                              return (
-                                <motion.div 
-                                  key={pId}
-                                  className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-3.5 flex flex-col items-center text-center gap-2.5 relative overflow-hidden backdrop-blur-md"
-                                  whileHover={{ scale: 1.02 }}
-                                >
-                                  {/* Screen Share Status Overlay */}
-                                  {isParticipantSharing && (
-                                    <div className="absolute top-2 left-2 z-10">
-                                      <span className="p-1 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center animate-bounce" title="Sharing Screen">
-                                        <Monitor size={10} />
+                                    <div className="w-14 h-14 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden relative">
+                                      {pImg ? (
+                                        <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                                      ) : (
+                                        pName.charAt(0).toUpperCase()
+                                      )}
+                                      {(pStatus === 1 || pStatus === "Connected") && (
+                                        <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-zinc-900 rounded-full animate-pulse" />
+                                      )}
+                                    </div>
+                                    
+                                    <div className="min-w-0 w-full">
+                                      <p className="text-xs font-bold text-white truncate leading-tight">{pName}</p>
+                                      <span className={`inline-block text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${statusColor} mt-1`}>
+                                        {statusText}
                                       </span>
                                     </div>
-                                  )}
 
-                                  {/* Microphone Status Icon Overlay */}
-                                  <div className="absolute top-2 right-2 z-10">
+                                    {/* Audio Wave Animation */}
                                     {isParticipantMuted ? (
-                                      <span className="p-1 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-400 flex items-center justify-center" title="Muted">
-                                        <MicOff size={10} />
-                                      </span>
+                                      <div className="flex gap-0.5 items-center justify-center h-4 mt-1 opacity-40">
+                                        <span className="text-[9px] uppercase tracking-wider font-extrabold text-rose-400">Muted</span>
+                                      </div>
                                     ) : (
-                                      <span className="p-1 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center animate-pulse" title="Active">
-                                        <Mic size={10} />
-                                      </span>
+                                      <div className="flex gap-0.5 items-end justify-center h-4 mt-1">
+                                        {[1, 2, 3, 4, 5].map((idx) => {
+                                          let hVal = 4;
+                                          if (Number(pId) === Number(currentUserId)) {
+                                            const val = audioAnalyserData[idx % audioAnalyserData.length] || 15;
+                                            hVal = Math.max(4, Math.min(16, val / 4));
+                                          } else {
+                                            const levels = remoteAudioLevels[pId];
+                                            hVal = levels ? (levels[(idx - 1) % levels.length] || 4) : 4;
+                                          }
+                                          return (
+                                            <motion.div
+                                              key={idx}
+                                              className="w-0.75 bg-emerald-400 rounded-full"
+                                              animate={{
+                                                height: [4, hVal, 4],
+                                              }}
+                                              transition={{
+                                                duration: 0.15,
+                                                ease: "easeInOut"
+                                              }}
+                                              style={{ height: 4 }}
+                                            />
+                                          );
+                                        })}
+                                      </div>
                                     )}
-                                  </div>
-
-                                  <div className="w-14 h-14 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden relative">
-                                    {pImg ? (
-                                      <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
-                                    ) : (
-                                      pName.charAt(0).toUpperCase()
-                                    )}
-                                    {(pStatus === 1 || pStatus === "Connected") && (
-                                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-zinc-900 rounded-full animate-pulse" />
-                                    )}
-                                  </div>
-                                  
-                                  <div className="min-w-0 w-full">
-                                    <p className="text-xs font-bold text-white truncate leading-tight">{pName}</p>
-                                    <span className={`inline-block text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${statusColor} mt-1`}>
-                                      {statusText}
-                                    </span>
-                                  </div>
-
-                                  {/* Audio Wave Animation */}
-                                  {isParticipantMuted ? (
-                                    <div className="flex gap-0.5 items-center justify-center h-4 mt-1 opacity-40">
-                                      <span className="text-[9px] uppercase tracking-wider font-extrabold text-rose-400">Muted</span>
-                                    </div>
-                                  ) : (
-                                    <div className="flex gap-0.5 items-end justify-center h-4 mt-1">
-                                      {[1, 2, 3, 4, 5].map((idx) => {
-                                        let hVal = 4;
-                                        if (Number(pId) === Number(currentUserId)) {
-                                          const val = audioAnalyserData[idx % audioAnalyserData.length] || 15;
-                                          hVal = Math.max(4, Math.min(16, val / 4));
-                                        } else {
-                                          const levels = remoteAudioLevels[pId];
-                                          hVal = levels ? (levels[(idx - 1) % levels.length] || 4) : 4;
-                                        }
-                                        return (
-                                          <motion.div
-                                            key={idx}
-                                            className="w-0.75 bg-emerald-400 rounded-full"
-                                            animate={{
-                                              height: [4, hVal, 4],
-                                            }}
-                                            transition={{
-                                              duration: 0.15,
-                                              ease: "easeInOut"
-                                            }}
-                                            style={{ height: 4 }}
-                                          />
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </motion.div>
-                              );
-                            })}
+                                  </motion.div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-center">
-                          <div className="relative mb-6">
-                            {/* Animated rings reflecting talking activity */}
-                            <motion.div
-                              animate={{ scale: [1, 1.25, 1], opacity: [0.4, 0.1, 0.4] }}
-                              transition={{ duration: 2, repeat: Infinity }}
-                              className="absolute inset-0 bg-emerald-500/20 rounded-full"
-                            />
-                            <motion.div
-                              animate={{ scale: [1, 1.45, 1], opacity: [0.3, 0.05, 0.3] }}
-                              transition={{ duration: 2, delay: 0.5, repeat: Infinity }}
-                              className="absolute inset-0 bg-emerald-500/10 rounded-full"
-                            />
-                            <div className="w-28 h-28 bg-zinc-800 border border-emerald-500 rounded-full flex items-center justify-center text-4xl font-black shadow-2xl overflow-hidden">
+                        ) : (
+                          <div className="flex flex-col items-center">
+                            <div className="relative mb-6">
+                              {/* Animated rings reflecting talking activity */}
+                              <motion.div
+                                animate={{ scale: [1, 1.25, 1], opacity: [0.4, 0.1, 0.4] }}
+                                transition={{ duration: 2, repeat: Infinity }}
+                                className="absolute inset-0 bg-emerald-500/20 rounded-full"
+                              />
+                              <motion.div
+                                animate={{ scale: [1, 1.45, 1], opacity: [0.3, 0.05, 0.3] }}
+                                transition={{ duration: 2, delay: 0.5, repeat: Infinity }}
+                                className="absolute inset-0 bg-emerald-500/10 rounded-full"
+                              />
+                              <div className="w-28 h-28 bg-zinc-800 border border-emerald-500 rounded-full flex items-center justify-center text-4xl font-black shadow-2xl overflow-hidden">
+                                {(() => {
+                                  const partner = activeCall.participants?.find((p: any) => {
+                                    const pId = p.personId || p.PersonId || p.id || p.Id;
+                                    return Number(pId) !== Number(currentUserId);
+                                  });
+                                  const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
+                                  const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
+                                  const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
+                                  const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
+                                  return partnerImg ? (
+                                    <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
+                                  ) : (
+                                    partnerName.charAt(0).toUpperCase()
+                                  );
+                                })()}
+                              </div>
+                            </div>
+                            <h2 className="text-xl font-extrabold tracking-wide text-white">
                               {(() => {
                                 const partner = activeCall.participants?.find((p: any) => {
                                   const pId = p.personId || p.PersonId || p.id || p.Id;
@@ -9074,75 +9301,40 @@ export default function Chats({
                                 });
                                 const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
                                 const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                                const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
-                                const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                                return partnerImg ? (
-                                  <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
-                                ) : (
-                                  partnerName.charAt(0).toUpperCase()
-                                );
+                                return personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
                               })()}
+                            </h2>
+                            
+                            {/* Elegant duration timer */}
+                            <span className="text-zinc-400 font-mono text-sm mt-1">
+                              {formatCallDuration(callDuration)}
+                            </span>
+
+                            {/* Animated Audio Flex Bar Waves */}
+                            <div className="flex items-end gap-1.5 h-10 justify-center mt-6">
+                              {[1, 2, 3, 4, 5, 6, 7, 8].map((bar) => (
+                                <motion.div
+                                  key={bar}
+                                  className="w-1 bg-emerald-500 rounded-full"
+                                  animate={{
+                                    height: [10, 36, 14, 42, 10][bar % 5],
+                                  }}
+                                  transition={{
+                                    duration: 0.6 + (bar * 0.1) % 0.4,
+                                    repeat: Infinity,
+                                    repeatType: "reverse",
+                                    ease: "easeInOut",
+                                  }}
+                                />
+                              ))}
                             </div>
                           </div>
-                          <h2 className="text-xl font-extrabold tracking-wide text-white">
-                            {(() => {
-                              const partner = activeCall.participants?.find((p: any) => {
-                                const pId = p.personId || p.PersonId || p.id || p.Id;
-                                return Number(pId) !== Number(currentUserId);
-                              });
-                              const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                              const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                              return personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                            })()}
-                          </h2>
-
-                          {/* Screen share badge for direct voice call */}
-                          {(() => {
-                            const partner = activeCall.participants?.find((p: any) => {
-                              const pId = p.personId || p.PersonId || p.id || p.Id;
-                              return Number(pId) !== Number(currentUserId);
-                            });
-                            const isPartnerSharing = partner ? (partner.isSharing !== undefined ? partner.isSharing : (partner.IsSharing !== undefined ? partner.IsSharing : false)) : false;
-                            if (isPartnerSharing) {
-                              return (
-                                <span className="mt-2.5 inline-flex items-center gap-1.5 bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full animate-pulse shadow-[0_0_10px_rgba(16,185,129,0.2)]">
-                                  <Monitor size={11} />
-                                  Sharing Screen
-                                </span>
-                              );
-                            }
-                            return null;
-                          })()}
-                          
-                          {/* Elegant duration timer */}
-                          <span className="text-zinc-400 font-mono text-sm mt-1">
-                            {formatCallDuration(callDuration)}
-                          </span>
-
-                          {/* Animated Audio Flex Bar Waves */}
-                          <div className="flex items-end gap-1.5 h-10 justify-center mt-6">
-                            {[1, 2, 3, 4, 5, 6, 7, 8].map((bar) => (
-                              <motion.div
-                                key={bar}
-                                className="w-1 bg-emerald-500 rounded-full"
-                                animate={{
-                                  height: [10, 36, 14, 42, 10][bar % 5],
-                                }}
-                                transition={{
-                                  duration: 0.6 + (bar * 0.1) % 0.4,
-                                  repeat: Infinity,
-                                  repeatType: "reverse",
-                                  ease: "easeInOut",
-                                }}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                        )}
+                      </div>
+                    )
                   )}
 
-                  {/* Hidden audio players for all remote streams to ensure voice audio plays during voice calls */}
+                  {/* Hidden audio players for all remote streams to ensure voice audio plays cleanly */}
                   {Object.entries(remoteStreams).map(([pIdStr, stream]) => {
                     const pId = Number(pIdStr);
                     if (pId === Number(currentUserId)) return null;
@@ -9165,11 +9357,11 @@ export default function Chats({
                   })}
 
                   {/* Local Video Picture-in-Picture */}
-                  {isCameraEnabled && localStream && (activeCall.type === 2 || activeCall.Type === 2) && (
+                  {isCameraEnabled && localStream && isVideoCallType && (
                     <motion.div
                       drag
                       dragConstraints={{ left: -150, right: 150, top: -250, bottom: 250 }}
-                      className="absolute top-20 right-4 w-32 h-44 bg-zinc-900 border-2 border-white/20 rounded-xl shadow-2xl overflow-hidden z-[200] cursor-grab active:cursor-grabbing"
+                      className="fixed top-20 right-4 w-28 h-40 sm:w-32 sm:h-44 bg-zinc-900 border-2 border-white/25 rounded-2xl shadow-2xl overflow-hidden z-[265] cursor-grab active:cursor-grabbing pointer-events-auto"
                     >
                       <video
                         ref={(el) => {
@@ -9196,36 +9388,33 @@ export default function Chats({
             </div>
 
             {/* CONTROLS OVERLAY AREA */}
-            <div className="p-10 pb-16 flex flex-col items-center gap-6 z-10 bg-gradient-to-t from-black/90 via-black/40 to-transparent">
+            <div className={`${isFullScreenOneToOneVideo ? 'absolute bottom-0 left-0 right-0 z-[260]' : 'relative z-20'} p-8 pb-14 flex flex-col items-center gap-6 bg-gradient-to-t from-black/90 via-black/45 to-transparent`}>
               
               <div className="flex items-center gap-6 justify-center">
                 
                 {/* Outgoing Ringing controls */}
                 {callState === 'ringing_outgoing' && (
                   <>
-                    {/* Speaker simulation */}
                     <button
                       onClick={() => {
                         const nextVal = !isSpeakerMuted;
                         setIsSpeakerMuted(nextVal);
                         triggerToast(nextVal ? "Call Volume Muted" : "Speaker Volume Unmuted");
                       }}
-                      className={`p-4 rounded-full transition-all border border-zinc-700/50 ${isSpeakerMuted ? 'bg-zinc-600 text-white' : 'bg-zinc-800 hover:bg-zinc-700 text-white'}`}
+                      className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isSpeakerMuted ? 'bg-zinc-600/80 text-white' : 'bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
                       title={isSpeakerMuted ? "Unmute Speaker" : "Mute Speaker"}
                     >
                       {isSpeakerMuted ? <VolumeX size={20} /> : <Volume2 size={20} />}
                     </button>
-                    {/* End Call / Cancel */}
                     <button
                       onClick={handleEndCall}
                       className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95"
                     >
                       <Phone size={24} className="rotate-[135deg]" />
                     </button>
-                    {/* Mic mute */}
                     <button
                       onClick={handleToggleMic}
-                      className={`p-4 rounded-full transition-all border border-zinc-700/50 ${isMuted ? 'bg-zinc-600 text-white' : 'bg-zinc-800 hover:bg-zinc-700 text-white'}`}
+                      className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isMuted ? 'bg-zinc-600/80 text-white' : 'bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
                     >
                       {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
                     </button>
@@ -9235,7 +9424,6 @@ export default function Chats({
                 {/* Incoming Ringing controls */}
                 {callState === 'ringing_incoming' && (
                   <div className="flex gap-12">
-                    {/* Reject button */}
                     <button
                       onClick={handleRejectCall}
                       className="flex flex-col items-center gap-2"
@@ -9243,10 +9431,9 @@ export default function Chats({
                       <div className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95">
                         <Phone size={24} className="rotate-[135deg]" />
                       </div>
-                      <span className="text-[10px] font-black uppercase tracking-widest text-rose-500">Decline</span>
+                      <span className="text-[11px] font-bold lowercase tracking-wider text-rose-500">decline</span>
                     </button>
 
-                    {/* Accept button */}
                     {Number(activeCall?.callerPersonId || activeCall?.CallerPersonId) !== Number(currentUserId) && (
                       <button
                         onClick={handleAcceptCall}
@@ -9255,20 +9442,20 @@ export default function Chats({
                         <div className="p-5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full shadow-2xl transition-all border border-emerald-400 transform hover:scale-110 active:scale-95 animate-bounce">
                           <Phone size={24} />
                         </div>
-                        <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">Accept</span>
+                        <span className="text-[11px] font-bold lowercase tracking-wider text-emerald-400">accept</span>
                       </button>
                     )}
                   </div>
                 )}
 
-                {/* Connected active controls */}
+                {/* Connected active controls (Share Screen removed) */}
                 {callState === 'connected' && (
                   <>
                     {/* Toggle Camera */}
-                    {(activeCall.type === 2 || activeCall.Type === 2) && (
+                    {isVideoCallType && (
                       <button
                         onClick={handleToggleCamera}
-                        className={`p-4 rounded-full transition-all border border-zinc-700/50 ${isCameraEnabled ? 'bg-zinc-800 hover:bg-zinc-700 text-white' : 'bg-zinc-600 text-white'}`}
+                        className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isCameraEnabled ? 'bg-zinc-800/80 hover:bg-zinc-700 text-white' : 'bg-zinc-600/80 text-white'}`}
                         title={isCameraEnabled ? 'Disable Camera' : 'Enable Camera'}
                       >
                         {isCameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}
@@ -9278,19 +9465,10 @@ export default function Chats({
                     {/* Toggle Microphone */}
                     <button
                       onClick={handleToggleMic}
-                      className={`p-4 rounded-full transition-all border border-zinc-700/50 ${isMuted ? 'bg-rose-600 text-white border-rose-500 shadow-[0_0_15px_rgba(225,29,72,0.3)]' : 'bg-zinc-800 hover:bg-zinc-700 text-white'}`}
+                      className={`p-4 rounded-full transition-all border backdrop-blur-md ${isMuted ? 'bg-rose-600 text-white border-rose-500 shadow-[0_0_15px_rgba(225,29,72,0.3)]' : 'border-white/15 bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
                       title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
                     >
                       {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
-                    </button>
-
-                    {/* Toggle Screen Share */}
-                    <button
-                      onClick={handleToggleScreenShare}
-                      className={`p-4 rounded-full transition-all border border-zinc-700/50 ${isScreenSharing ? 'bg-emerald-600 border-emerald-500 text-white shadow-[0_0_15px_rgba(16,185,129,0.3)]' : 'bg-zinc-800 hover:bg-zinc-700 text-white'}`}
-                      title={isScreenSharing ? 'Stop Presenting' : 'Present Screen'}
-                    >
-                      <Monitor size={20} className={isScreenSharing ? "animate-pulse" : ""} />
                     </button>
 
                     {/* End Call / Leave Call */}
@@ -9316,7 +9494,7 @@ export default function Chats({
                         setIsSpeakerMuted(nextVal);
                         triggerToast(nextVal ? "Loudspeaker Off (Muted)" : "Loudspeaker On");
                       }}
-                      className={`p-4 rounded-full transition-all border border-zinc-700/50 ${!isSpeakerMuted ? 'bg-emerald-600 border-emerald-500 text-white shadow-[0_0_15px_rgba(16,185,129,0.3)]' : 'bg-zinc-800 hover:bg-zinc-700 text-white'}`}
+                      className={`p-4 rounded-full transition-all border backdrop-blur-md ${!isSpeakerMuted ? 'bg-emerald-600/90 border-emerald-400/50 text-white shadow-[0_0_15px_rgba(16,185,129,0.3)]' : 'border-white/15 bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
                       title={!isSpeakerMuted ? "Disable Loudspeaker" : "Enable Loudspeaker"}
                     >
                       {!isSpeakerMuted ? <Volume2 size={20} /> : <VolumeX size={20} />}
@@ -9328,90 +9506,72 @@ export default function Chats({
             </div>
 
           </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
-      {/* Floating Minimized Call Button */}
-      <AnimatePresence>
-        {callState !== 'idle' && activeCall && isCallMinimized && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.8, y: 50 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.8, y: 50 }}
+      {/* Active Call Banner rendered between App Header and contents below */}
+      {callState !== 'idle' && activeCall && isCallMinimized && (() => {
+        const isGroupCall = Boolean(activeCall.isGroup || activeCall.IsGroup);
+        const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
+        let bannerChatName = '';
+        if (isGroupCall) {
+          bannerChatName = foundChat?.name || activeCall.chatName || activeCall.ChatName || activeCall.groupName || activeCall.GroupName || 'Secure Group';
+        } else {
+          const partner = activeCall.participants?.find((p: any) => {
+            const pId = p.personId || p.PersonId || p.id || p.Id;
+            return Number(pId) !== Number(currentUserId);
+          });
+          const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
+          const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
+          bannerChatName = foundChat?.name || personDetails?.name || personDetails?.Name || activeChat?.name || 'Secure Contact';
+        }
+
+        const bannerElement = (
+          <div
             onClick={() => {
               triggerHaptic('light');
               setIsCallMinimized(false);
             }}
-            className="fixed bottom-6 right-6 z-[270] bg-zinc-950/95 backdrop-blur-md text-white p-3.5 rounded-2xl shadow-2xl border-2 border-emerald-500 cursor-pointer flex items-center gap-3.5 hover:bg-zinc-900 transition-all select-none group"
-            style={{ touchAction: 'none' }}
+            className="w-full bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-white px-4 py-2 flex items-center justify-between gap-3 cursor-pointer select-none border-b border-emerald-500/40 shadow-sm transition-colors"
+            role="button"
+            tabIndex={0}
+            title="Tap to return to call"
           >
-            {/* Pulsing indicator */}
-            <div className="relative shrink-0">
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-500 rounded-full animate-ping"></span>
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-500 rounded-full"></span>
-              <div className="w-10 h-10 rounded-xl bg-zinc-850 flex items-center justify-center font-bold text-sm overflow-hidden border border-zinc-800">
-                {(() => {
-                  if (activeCall.isGroup || activeCall.IsGroup) {
-                    const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
-                    const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
-                    const displayName = foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
-                    return chatImg ? (
-                      <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<Users size={16} className="text-emerald-400" />} />
-                    ) : (
-                      <Users size={16} className="text-emerald-400" />
-                    );
-                  } else {
-                    const partner = activeCall.participants?.find((p: any) => {
-                      const pId = p.personId || p.PersonId || p.id || p.Id;
-                      return Number(pId) !== Number(currentUserId);
-                    });
-                    const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                    const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                    const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
-                    const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                    return partnerImg ? (
-                      <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
-                    ) : (
-                      partnerName.charAt(0).toUpperCase()
-                    );
-                  }
-                })()}
-              </div>
-            </div>
-            
-            <div className="flex flex-col pr-1 min-w-[100px]">
-              <span className="text-[9px] font-black uppercase tracking-wider text-emerald-400">
-                {callState === 'connected' ? 'Active Call' : 'Ringing...'}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
               </span>
-              <span className="text-xs font-bold text-zinc-100 max-w-[120px] truncate leading-tight">
-                {(() => {
-                  if (activeCall.isGroup || activeCall.IsGroup) {
-                    const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
-                    return foundChat?.name || activeCall.chatName || activeCall.ChatName || 'Secure Group';
-                  } else {
-                    const partner = activeCall.participants?.find((p: any) => {
-                      const pId = p.personId || p.PersonId || p.id || p.Id;
-                      return Number(pId) !== Number(currentUserId);
-                    });
-                    const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                    const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                    return personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                  }
-                })()}
-              </span>
-              {callState === 'connected' && (
-                <span className="text-[10px] font-mono text-zinc-400 mt-0.5 leading-none">
-                  {formatCallDuration(callDuration)}
-                </span>
+              {activeCall.type === 2 || activeCall.Type === 2 ? (
+                <Video size={14} className="shrink-0 text-white/95" />
+              ) : (
+                <Phone size={14} className="shrink-0 text-white/95" />
               )}
+              <span className="text-xs font-bold truncate">{bannerChatName}</span>
             </div>
-            
-            <div className="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center group-hover:bg-emerald-500 group-hover:text-white transition-all shrink-0">
-              {activeCall.type === 2 || activeCall.Type === 2 ? <Video size={14} /> : <Phone size={14} />}
+
+            <div className="flex items-center gap-3 shrink-0">
+              <span className="text-xs font-mono font-bold tabular-nums bg-black/20 px-2 py-0.5 rounded-full">
+                {callState === 'connected' ? formatCallDuration(callDuration) : 'Ringing...'}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleEndCall();
+                }}
+                className="p-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors cursor-pointer"
+                title="End Call"
+              >
+                <PhoneOff size={13} />
+              </button>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        );
+
+        return callBannerContainer ? createPortal(bannerElement, callBannerContainer) : null;
+      })()}
 
       {/* Camera and Microphone Permission Modal */}
       <AnimatePresence>
@@ -9441,7 +9601,7 @@ export default function Chats({
               </h3>
               
               <p className="text-zinc-400 text-xs leading-relaxed max-w-xs mb-6 font-medium">
-                HanssonHub requires access to your camera and microphone to start high-fidelity, end-to-end encrypted video calls just like in WhatsApp.
+                Home Security requires access to your camera and microphone to start high-fidelity, end-to-end encrypted video calls just like in WhatsApp.
               </p>
 
               {/* Secure tag */}

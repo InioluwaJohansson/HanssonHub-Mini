@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import HLSPlayer from '../components/HLSPlayer';
 import { useData, CameraData } from '../context/DataContext';
 import { triggerHaptic } from '../utils/haptics';
-import { getRecordingFilePointer } from '../utils/api';
+import { getRecordingFilePointer, parseServerDate } from '../utils/api';
 import { fetchAuthenticatedFile, FilePriority } from '../utils/fileLoader';
 import { filterViewableEntities, getAccessLevelLabel } from '../utils/accessControl';
 
@@ -463,7 +463,7 @@ export default function Cameras({ onBack }: CamerasProps) {
                               <p className="text-xs font-bold truncate">{recName}</p>
                               <div className="flex gap-2 text-[10px] text-zinc-500 font-medium mt-1">
                                 <span className="flex items-center gap-0.5">
-                                  <Calendar size={10} /> {rec.startTime ? new Date(rec.startTime).toLocaleDateString() : 'N/A'}
+                                  <Calendar size={10} /> {rec.startTime ? parseServerDate(rec.startTime).toLocaleDateString() : 'N/A'}
                                 </span>
                                 {rec.duration && <span>{rec.duration}s</span>}
                               </div>

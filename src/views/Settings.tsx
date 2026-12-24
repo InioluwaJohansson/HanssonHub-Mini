@@ -1,8 +1,29 @@
 import React, { useState, useEffect } from 'react';
 import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { isBiometricAvailable, authenticateBiometric, saveBiometricStoredToken, getBiometricStoredToken } from '../utils/biometrics';
-import { getToken, changePassword, changeAuthCode, getUserDetails, getBaseUrl, saveBaseUrl, api, DeviceSessionDto, acceptDeviceSession, revokeDeviceSession } from '../utils/api';
+import {
+  isBiometricAvailable,
+  registerBiometric,
+  saveBiometricStoredToken,
+  getBiometricStoredToken,
+  saveBiometricSnapshot,
+  clearBiometricData,
+  isBiometricEnabled,
+  setBiometricDisabled,
+} from '../utils/biometrics';
+import {
+  getToken,
+  changePassword,
+  changeAuthCode,
+  getUserDetails,
+  getBaseUrl,
+  saveBaseUrl,
+  api,
+  DeviceSessionDto,
+  acceptDeviceSession,
+  revokeDeviceSession,
+  parseServerDate,
+} from '../utils/api';
 import { rebuildHubConnections, homeSecurityHubConnection, startHomeSecurityHub } from '../utils/signalr';
 import ConfirmAuthModal from '../components/ConfirmAuthModal';
 import { triggerHaptic } from '../utils/haptics';
@@ -146,7 +167,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
       setTimeLeft('');
       return;
     }
-    const expiryDate = new Date(tokenExpiryTime).getTime();
+    const expiryDate = parseServerDate(tokenExpiryTime).getTime();
     
     const interval = setInterval(() => {
       const now = new Date().getTime();
@@ -296,6 +317,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   const [showPassModal, setShowPassModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showLogoutDevicesConfirm, setShowLogoutDevicesConfirm] = useState(false);
   const [showLogoutAllUsersConfirm, setShowLogoutAllUsersConfirm] = useState(false);
   const [pendingAction, setPendingAction] = useState<'password' | 'authCode' | 'logoutDevices' | 'logoutAllUsers' | null>(null);
@@ -332,7 +354,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     triggerHaptic('medium');
     const outcome = await promptPWAInstall();
     if (outcome === 'accepted') {
-      setInstallStatus('HanssonHub installed successfully!');
+      setInstallStatus('Home Security installed successfully!');
       setIsPwaInstalled(true);
       setCanInstall(false);
       setTimeout(() => setInstallStatus(null), 3000);
@@ -343,21 +365,25 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   };
 
   useEffect(() => {
-    isBiometricAvailable().then(avail => setBioAvailable(true));
-    setBioEnabled(!!getBiometricStoredToken());
+    isBiometricAvailable().then(() => setBioAvailable(true));
+    setBioEnabled(isBiometricEnabled());
   }, []);
 
   const handleToggleBio = async () => {
     triggerHaptic('heavy');
     if (bioEnabled) {
-      saveBiometricStoredToken('');
+      clearBiometricData();
+      setBiometricDisabled(true);
       setBioEnabled(false);
     } else {
-      const success = await authenticateBiometric();
-      if (success) {
+      const currentUser = getUserDetails();
+      const uname = currentUser?.userName || currentUser?.UserName || 'User';
+      const registered = await registerBiometric(uname);
+      if (registered) {
+        setBiometricDisabled(false);
         const token = getToken();
         if (token) {
-          saveBiometricStoredToken(token);
+          await saveBiometricSnapshot(token, currentUser);
           setBioEnabled(true);
         }
       }
@@ -618,7 +644,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
               </div>
               <div>
                 <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">
-                  {isPwaInstalled ? 'Installed Application' : 'Install HanssonHub App'}
+                  {isPwaInstalled ? 'Installed Application' : 'Install Home Security App'}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
                   {isPwaInstalled 
@@ -919,18 +945,9 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
               <button
                 type="button"
                 disabled={isLoggingOut}
-                onClick={async () => {
+                onClick={() => {
                   triggerHaptic('medium');
-                  setIsLoggingOut(true);
-                  try {
-                    if (onLogout) {
-                      await onLogout(false);
-                    } else {
-                      window.dispatchEvent(new Event('app_logout'));
-                    }
-                  } finally {
-                    setIsLoggingOut(false);
-                  }
+                  setShowLogoutConfirm(true);
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
               >
@@ -1142,6 +1159,82 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
             </motion.div>
           </div>
         )}
+        {/* Standard logout confirmation modal (current device) */}
+        {showLogoutConfirm && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[90] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-6 w-full max-w-sm flex flex-col shadow-2xl relative"
+            >
+              <button
+                onClick={() => setShowLogoutConfirm(false)}
+                disabled={isLoggingOut}
+                className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300"
+              >
+                <X size={20} />
+              </button>
+
+              <div className="flex flex-col items-center text-center mb-6">
+                <div className="p-3.5 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 mb-3">
+                  <LogOut size={28} />
+                </div>
+                <h2 className="text-lg font-black text-slate-900 dark:text-zinc-100 mb-1.5">
+                  Log Out of This Device
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed max-w-xs">
+                  Are you sure you want to log out? You will be disconnected from live updates and required to sign in again.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  disabled={isLoggingOut}
+                  onClick={async () => {
+                    triggerHaptic('heavy');
+                    setIsLoggingOut(true);
+                    try {
+                      const details = getUserDetails();
+                      const personId = Number(details?.id || details?.Id || details?.personId || details?.PersonId || 0);
+                      if (personId) {
+                        try {
+                          if (homeSecurityHubConnection && String(homeSecurityHubConnection.state) === 'Connected') {
+                            await homeSecurityHubConnection.invoke('UserOffline', personId);
+                          }
+                        } catch (hubErr) {
+                          console.warn('Could not invoke UserOffline via SignalR:', hubErr);
+                        }
+                      }
+                      setShowLogoutConfirm(false);
+                      if (onLogout) {
+                        await onLogout(false);
+                      } else {
+                        window.dispatchEvent(new Event('app_logout'));
+                      }
+                    } finally {
+                      setIsLoggingOut(false);
+                    }
+                  }}
+                  className="w-full py-3.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white font-bold text-xs transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  {isLoggingOut ? <LoaderCircle size={16} className="animate-spin" /> : <LogOut size={16} />}
+                  <span>{isLoggingOut ? 'Logging out...' : 'Confirm Logout'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoggingOut}
+                  onClick={() => setShowLogoutConfirm(false)}
+                  className="w-full py-3 rounded-xl border border-slate-300 dark:border-zinc-700 font-bold text-xs text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
         {/* Logout from all devices confirmation modal */}
         {showLogoutDevicesConfirm && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[90] flex items-center justify-center p-4">

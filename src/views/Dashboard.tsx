@@ -323,7 +323,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
       >
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
-            Facilities ({activeSlide + 1}/{carouselCards.length})
+            Facilities
           </span>
         </div>
 

@@ -2,10 +2,25 @@ import { useState, useEffect } from 'react';
 import { Eye, EyeOff, User, Lock, LogIn, LoaderCircle, Fingerprint } from 'lucide-react';
 import ShieldHLogo from './ShieldHLogo';
 import { loginUser, saveToken, saveUserDetails, getAppNamesIdList, saveAppNamesList } from '../utils/api';
-import { isBiometricAvailable, registerBiometric, authenticateBiometric, getBiometricStoredToken, saveBiometricStoredToken } from '../utils/biometrics';
+import {
+  isBiometricAvailable,
+  isBiometricDisabled,
+  registerBiometric,
+  authenticateBiometric,
+  getBiometricStoredToken,
+  saveBiometricSnapshot,
+} from '../utils/biometrics';
 import { triggerHaptic } from '../utils/haptics';
 
-export default function Login({ onLogin }: { onLogin: () => void }) {
+export default function Login({
+  onLogin,
+  onBiometricLogin,
+  skipAutoBiometric = false,
+}: {
+  onLogin: () => void;
+  onBiometricLogin?: () => void | Promise<void>;
+  skipAutoBiometric?: boolean;
+}) {
   const [showPassword, setShowPassword] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -16,39 +31,46 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   const [hasStoredBiometric, setHasStoredBiometric] = useState(false);
 
   useEffect(() => {
-    isBiometricAvailable().then(available => {
+    isBiometricAvailable().then((available) => {
       setBiometricAvailable(available);
       const token = getBiometricStoredToken();
       if (token) {
         setHasStoredBiometric(true);
-        // Automatically prompt fingerprint verification on load if stored token exists in cache
+        if (skipAutoBiometric) return;
+
         setError('');
         setIsLoading(true);
-        authenticateBiometric().then(async (success) => {
-          if (success && token) {
-            saveToken(token);
-            try {
-              const appNamesData = await getAppNamesIdList();
-              if (appNamesData) {
-                saveAppNamesList(appNamesData);
+        authenticateBiometric()
+          .then(async (success) => {
+            if (success && token) {
+              saveToken(token);
+              try {
+                const appNamesData = await getAppNamesIdList();
+                if (appNamesData) {
+                  saveAppNamesList(appNamesData);
+                }
+              } catch (e) {
+                console.error('Failed to fetch app names id list');
               }
-            } catch (e) {
-              console.error("Failed to fetch app names id list");
+              if (onBiometricLogin) {
+                await onBiometricLogin();
+              } else {
+                onLogin();
+              }
+            } else {
+              setError('Fingerprint verification cancelled or failed.');
+              setIsLoading(false);
             }
-            onLogin();
-          } else {
-            setError('Fingerprint verification cancelled or failed.');
+          })
+          .catch(() => {
+            setError('Fingerprint verification error.');
             setIsLoading(false);
-          }
-        }).catch(() => {
-          setError('Fingerprint verification error.');
-          setIsLoading(false);
-        });
+          });
       }
     });
-  }, []);
+  }, [skipAutoBiometric, onBiometricLogin, onLogin]);
 
-  const handleBiometricLogin = async () => {
+  const handleBiometricLoginClick = async () => {
     setError('');
     setIsLoading(true);
     triggerHaptic('medium');
@@ -60,15 +82,20 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
           triggerHaptic('success');
           saveToken(t);
 
-          // Fetch App names immediately after login
           try {
-             const appNamesData = await getAppNamesIdList();
-             if (appNamesData) {
-               saveAppNamesList(appNamesData);
-             }
-          } catch(e) { console.error("Failed to fetch app names id list"); }
+            const appNamesData = await getAppNamesIdList();
+            if (appNamesData) {
+              saveAppNamesList(appNamesData);
+            }
+          } catch (e) {
+            console.error('Failed to fetch app names id list');
+          }
 
-          onLogin();
+          if (onBiometricLogin) {
+            await onBiometricLogin();
+          } else {
+            onLogin();
+          }
           return;
         } else {
           triggerHaptic('warning');
@@ -110,22 +137,24 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
             }
             saveUserDetails(userDetails);
           }
-          
-          if (biometricAvailable) {
-             const success = await registerBiometric(username);
-             if (success) {
-                saveBiometricStoredToken(token);
-             }
-          }
 
           // Fetch App names immediately after login
           try {
-             const appNamesData = await getAppNamesIdList();
-             if (appNamesData) {
-               saveAppNamesList(appNamesData);
-             }
-          } catch(e) { console.error("Failed to fetch app names id list"); }
-          
+            const appNamesData = await getAppNamesIdList();
+            if (appNamesData) {
+              saveAppNamesList(appNamesData);
+            }
+          } catch (e) {
+            console.error('Failed to fetch app names id list');
+          }
+
+          if (biometricAvailable && !isBiometricDisabled()) {
+            const success = await registerBiometric(username);
+            if (success) {
+              await saveBiometricSnapshot(token, userDetails);
+            }
+          }
+
           onLogin();
         } else {
           triggerHaptic('warning');
@@ -143,28 +172,39 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   return (
     <div className="flex h-full w-full flex-col bg-zinc-50 dark:bg-zinc-950 justify-center px-6">
       <div className="flex flex-col gap-6 w-full max-w-sm mx-auto">
-        
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-8 shadow-2xl rounded-xl">
-          <h1 className="text-3xl tracking-tight text-zinc-900 dark:text-zinc-100 text-center mb-8 select-none flex justify-center items-center gap-3">
+          <h1 className="text-2xl tracking-tight text-zinc-900 dark:text-zinc-100 text-center mb-8 select-none flex justify-center items-center gap-3">
             <div className="p-1.5 bg-black rounded-xl border border-zinc-700 shadow-md flex-shrink-0 flex items-center justify-center">
               <ShieldHLogo size={24} />
             </div>
-            <span>
-              <span className="font-black text-zinc-900 dark:text-white">H</span><span className="font-medium tracking-tighter text-zinc-800 dark:text-zinc-300">ansson</span><span className="font-black text-zinc-900 dark:text-white">H</span><span className="font-medium tracking-tighter text-zinc-800 dark:text-zinc-300">ub</span>
+            <span className="font-black tracking-tight text-zinc-900 dark:text-white">
+              Home Security
             </span>
           </h1>
           <h2 className="text-xl font-bold mb-6 text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
             <LogIn size={24} className="text-zinc-500 dark:text-zinc-400" /> Sign in
           </h2>
-          <form 
-            autoComplete="off" 
-            onSubmit={(e) => { e.preventDefault(); handleLogin(); }}
+          <form
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleLogin();
+            }}
             className="space-y-7"
           >
             {/* Username Input */}
             <div className="flex flex-col gap-1.5 w-full">
               <label className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 peer-focus:text-black dark:peer-focus:text-white">
-                <User size={14} className={`${error || (isSubmitted && !username) ? 'text-red-500' : username ? 'text-emerald-500' : 'text-zinc-400'}`} />
+                <User
+                  size={14}
+                  className={`${
+                    error || (isSubmitted && !username)
+                      ? 'text-red-500'
+                      : username
+                      ? 'text-emerald-500'
+                      : 'text-zinc-400'
+                  }`}
+                />
                 Username
               </label>
               <input
@@ -176,19 +216,34 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
                 spellCheck="false"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className={`w-full py-2 bg-transparent border-b-2 focus:outline-none text-zinc-900 dark:text-zinc-100 rounded-none ${error || (isSubmitted && !username) ? 'border-red-500' : username ? 'border-emerald-500' : 'border-zinc-300 dark:border-zinc-700'}`}
+                className={`w-full py-2 bg-transparent border-b-2 focus:outline-none text-zinc-900 dark:text-zinc-100 rounded-none ${
+                  error || (isSubmitted && !username)
+                    ? 'border-red-500'
+                    : username
+                    ? 'border-emerald-500'
+                    : 'border-zinc-300 dark:border-zinc-700'
+                }`}
               />
             </div>
 
             {/* Password Input */}
             <div className="flex flex-col gap-1.5 w-full">
               <label className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 peer-focus:text-black dark:peer-focus:text-white">
-                <Lock size={14} className={`${error || (isSubmitted && !password) ? 'text-red-500' : password ? 'text-emerald-500' : 'text-zinc-400'}`} />
+                <Lock
+                  size={14}
+                  className={`${
+                    error || (isSubmitted && !password)
+                      ? 'text-red-500'
+                      : password
+                      ? 'text-emerald-500'
+                      : 'text-zinc-400'
+                  }`}
+                />
                 Password
               </label>
               <div className="relative flex items-center">
                 <input
-                  type={showPassword ? "text" : "password"}
+                  type={showPassword ? 'text' : 'password'}
                   name="signin_password_no_autocomplete"
                   autoComplete="off"
                   autoCapitalize="none"
@@ -196,9 +251,15 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
                   spellCheck="false"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`w-full py-2 pr-8 bg-transparent border-b-2 focus:outline-none text-zinc-900 dark:text-zinc-100 rounded-none ${error || (isSubmitted && !password) ? 'border-red-500' : password ? 'border-emerald-500' : 'border-zinc-300 dark:border-zinc-700'}`}
+                  className={`w-full py-2 pr-8 bg-transparent border-b-2 focus:outline-none text-zinc-900 dark:text-zinc-100 rounded-none ${
+                    error || (isSubmitted && !password)
+                      ? 'border-red-500'
+                      : password
+                      ? 'border-emerald-500'
+                      : 'border-zinc-300 dark:border-zinc-700'
+                  }`}
                 />
-                <div 
+                <div
                   className="absolute right-0 cursor-pointer text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 z-10 transition-colors"
                   onClick={() => setShowPassword(!showPassword)}
                 >
@@ -211,25 +272,31 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
               <button
                 type="submit"
                 disabled={isLoading}
-                className={`flex items-center justify-center gap-2 bg-transparent text-zinc-900 dark:text-zinc-100 py-3 font-bold text-sm tracking-widest border-2 border-zinc-900 dark:border-zinc-100 rounded-md disabled:opacity-50 disabled:cursor-not-allowed ${hasStoredBiometric ? 'w-[80%]' : 'w-full'}`}
+                className={`flex items-center justify-center gap-2 bg-transparent text-zinc-900 dark:text-zinc-100 py-3 font-bold text-sm tracking-widest border-2 border-zinc-900 dark:border-zinc-100 rounded-md disabled:opacity-50 disabled:cursor-not-allowed ${
+                  hasStoredBiometric ? 'w-[80%]' : 'w-full'
+                }`}
               >
-                {isLoading ? <LoaderCircle size={18} className="animate-spin" /> : <LogIn size={18} strokeWidth={2.5} />}
+                {isLoading ? (
+                  <LoaderCircle size={18} className="animate-spin" />
+                ) : (
+                  <LogIn size={18} strokeWidth={2.5} />
+                )}
                 {isLoading ? 'SIGNING IN...' : 'Sign in'}
               </button>
-              
+
               {hasStoredBiometric && (
                 <button
                   type="button"
-                  onClick={handleBiometricLogin}
+                  onClick={handleBiometricLoginClick}
                   disabled={isLoading}
                   title="Login with Fingerprint"
-                  className="w-[20%] flex items-center justify-center bg-zinc-900 dark:bg-zinc-100 text-zinc-100 dark:text-zinc-900 py-3 border-2 border-zinc-900 dark:border-zinc-100 rounded-md hover:bg-zinc-700 dark:hover:bg-zinc-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-[20%] flex items-center justify-center bg-zinc-900 dark:bg-zinc-100 text-zinc-100 dark:text-zinc-900 py-3 border-2 border-zinc-900 dark:border-zinc-100 rounded-md hover:bg-zinc-700 dark:hover:bg-zinc-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Fingerprint size={24} />
                 </button>
               )}
             </div>
-            
+
             {error && (
               <p className="text-red-500 text-xs text-center font-bold tracking-wide">{error}</p>
             )}

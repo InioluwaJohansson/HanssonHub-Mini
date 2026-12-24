@@ -1,7 +1,7 @@
-// HanssonHub Production-Ready Service Worker
-// Version: 1.1.0
+// Home Security Production-Ready Service Worker
+// Version: 1.2.0
 
-const CACHE_VERSION = 'hanssonhub-v2';
+const CACHE_VERSION = 'home-security-v3';
 const STATIC_CACHE_NAME = `${CACHE_VERSION}-static`;
 const OFFLINE_CACHE_NAME = `${CACHE_VERSION}-offline`;
 
@@ -12,6 +12,7 @@ const PRECACHE_ASSETS = [
   '/offline.html',
   '/manifest.webmanifest',
   '/manifest.json',
+  '/favicon.ico',
   '/icons/icon.svg',
   '/icons/icon-192x192.png',
   '/icons/icon-192x192-maskable.png',
@@ -169,7 +170,7 @@ self.addEventListener('fetch', (event) => {
           return offlinePage;
         }
 
-        return new Response('<h1>HanssonHub is offline</h1>', {
+        return new Response('<h1>Home Security is offline</h1>', {
           headers: { 'Content-Type': 'text/html' }
         });
       })()

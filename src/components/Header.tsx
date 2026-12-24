@@ -51,7 +51,7 @@ export function Header({ setView }: { onLogout?: () => void; setView: (v: ViewTy
         <div className="p-1 bg-black rounded-lg border border-zinc-700 shadow-sm flex items-center justify-center">
           <ShieldHLogo size={18} />
         </div>
-        <span><span className="font-black text-black">H</span><span className="font-bold tracking-tighter">ansson</span><span className="font-black text-black">H</span><span className="font-bold tracking-tighter">ub</span></span>
+        <span className="font-black tracking-tight text-zinc-900">Home Security</span>
       </div>
 
       <button

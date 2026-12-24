@@ -1,6 +1,6 @@
 {
-  "name": "HanssonHub",
-  "short_name": "HanssonHub",
+  "name": "Home Security",
+  "short_name": "Home Security",
   "description": "Mobile security hub for monitoring doors, cameras, and chats.",
   "id": "/",
   "start_url": "/",
@@ -87,7 +87,7 @@
     {
       "name": "Chats",
       "short_name": "Chats",
-      "description": "Open Hansson security messages",
+      "description": "Open Home Security messages",
       "url": "/?tab=chats",
       "icons": [{ "src": "/icons/icon-192x192.png", "sizes": "192x192" }]
     }
