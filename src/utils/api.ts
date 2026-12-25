@@ -533,13 +533,193 @@ export const changeAuthCode = async (data: any) => {
   return response.data;
 };
 
-export const refreshLoginToken = async () => {
+export interface UserLoginResponse {
+  status?: boolean;
+  Status?: boolean;
+  message?: string;
+  Message?: string;
+  token?: string;
+  Token?: string;
+  data?: any;
+  Data?: any;
+  result?: any;
+  Result?: any;
+  [key: string]: any;
+}
+
+export interface RefreshLoginTokenResult {
+  ok: boolean;
+  expired: boolean;
+  token?: string;
+  userDetails?: any;
+  message?: string;
+  response?: UserLoginResponse;
+}
+
+export const extractUserLoginResponseData = (res: any) => {
+  if (typeof res === 'string') {
+    const trimmed = res.trim();
+    return {
+      status: trimmed.length > 0 ? true : false,
+      token: trimmed.length > 0 ? trimmed : undefined,
+      userDetails: undefined,
+      message: undefined,
+    };
+  }
+
+  if (!res || typeof res !== 'object') {
+    return {
+      status: false,
+      token: undefined,
+      userDetails: undefined,
+      message: undefined,
+    };
+  }
+
+  const rawStatus = res.status ?? res.Status ?? res.success ?? res.Success;
+  const status = typeof rawStatus === 'boolean' ? rawStatus : undefined;
+  const message = res.message ?? res.Message;
+
+  const rawToken =
+    res.token ??
+    res.Token ??
+    res.data?.token ??
+    res.Data?.Token ??
+    res.data?.Token ??
+    res.Data?.token ??
+    res.result?.token ??
+    res.Result?.Token ??
+    res.result?.Token ??
+    res.Result?.token;
+  const token = typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : undefined;
+
+  const rawContainer = res.data ?? res.Data ?? res.result ?? res.Result;
+  let userDetails: Record<string, any> | undefined;
+  if (rawContainer && typeof rawContainer === 'object' && !Array.isArray(rawContainer)) {
+    const nestedUser =
+      rawContainer.user ??
+      rawContainer.User ??
+      rawContainer.person ??
+      rawContainer.Person ??
+      rawContainer.userDetails ??
+      rawContainer.UserDetails;
+    if (nestedUser && typeof nestedUser === 'object' && !Array.isArray(nestedUser)) {
+      userDetails = { ...nestedUser };
+    } else if (!('token' in rawContainer || 'Token' in rawContainer)) {
+      userDetails = { ...rawContainer };
+    }
+  }
+
+  const userImg =
+    res.imageUrl ??
+    res.ImageUrl ??
+    res.profileImageUrl ??
+    res.ProfileImageUrl ??
+    res.profileImage ??
+    res.ProfileImage ??
+    res.avatarUrl ??
+    res.AvatarUrl ??
+    userDetails?.imageUrl ??
+    userDetails?.ImageUrl ??
+    userDetails?.profileImageUrl ??
+    userDetails?.ProfileImageUrl ??
+    userDetails?.profileImage ??
+    userDetails?.ProfileImage ??
+    userDetails?.avatarUrl ??
+    userDetails?.AvatarUrl;
+
+  if (userImg) {
+    userDetails = { ...(userDetails || {}) };
+    userDetails.imageUrl = userImg;
+    userDetails.ImageUrl = userImg;
+    userDetails.profileImageUrl = userImg;
+    userDetails.ProfileImageUrl = userImg;
+  }
+
+  return { status, token, userDetails, message };
+};
+
+export const refreshLoginToken = async (tokenOverride?: string): Promise<UserLoginResponse> => {
+  const headers: Record<string, string> = {
+    accept: '*/*',
+  };
+  if (tokenOverride) {
+    headers['Authorization'] = `Bearer ${tokenOverride}`;
+  }
   const response = await api.post('/User/RefreshLoginToken', '', {
-    headers: {
-      accept: '*/*',
-    },
+    headers,
   });
   return response.data;
+};
+
+let pendingLoginTokenRefresh: Promise<RefreshLoginTokenResult> | null = null;
+
+export const refreshAndStoreLoginToken = async (
+  tokenOverride?: string
+): Promise<RefreshLoginTokenResult> => {
+  if (pendingLoginTokenRefresh) {
+    return pendingLoginTokenRefresh;
+  }
+
+  const effectiveToken = tokenOverride?.trim() || getToken()?.trim() || '';
+  if (!effectiveToken) {
+    return {
+      ok: false,
+      expired: true,
+      message: 'No stored authentication token found.',
+    };
+  }
+
+  pendingLoginTokenRefresh = (async (): Promise<RefreshLoginTokenResult> => {
+    try {
+      const res = await refreshLoginToken(effectiveToken);
+      const parsed = extractUserLoginResponseData(res);
+
+      if (parsed.status === false || !parsed.token) {
+        return {
+          ok: false,
+          expired: parsed.status === false,
+          message: parsed.message || 'Failed to refresh login token.',
+          response: res,
+        };
+      }
+
+      saveToken(parsed.token);
+
+      let mergedUserDetails: any;
+      if (parsed.userDetails && typeof parsed.userDetails === 'object') {
+        const existing = getUserDetails() || {};
+        mergedUserDetails = { ...existing, ...parsed.userDetails };
+        saveUserDetails(mergedUserDetails);
+      }
+
+      return {
+        ok: true,
+        expired: false,
+        token: parsed.token,
+        userDetails: mergedUserDetails,
+        message: parsed.message,
+        response: res,
+      };
+    } catch (err: any) {
+      const httpStatus = err?.response?.status;
+      const errData = err?.response?.data;
+      const expired = httpStatus === 401 || httpStatus === 403;
+      const message =
+        errData?.message ||
+        errData?.Message ||
+        (expired ? 'Session expired. Please sign in again.' : 'Failed to refresh login token.');
+      return {
+        ok: false,
+        expired,
+        message,
+      };
+    } finally {
+      pendingLoginTokenRefresh = null;
+    }
+  })();
+
+  return pendingLoginTokenRefresh;
 };
 
 export const createDirectChat = async (recipientPersonId: number) => {

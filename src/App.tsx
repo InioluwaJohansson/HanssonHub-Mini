@@ -18,7 +18,7 @@ import Settings from './views/Settings';
 import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections } from './utils/signalr';
 import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge, ShieldAlert, CheckCircle2, X, MapPinOff, RefreshCw, Laptop, Smartphone } from 'lucide-react';
 import {
-  refreshLoginToken,
+  refreshAndStoreLoginToken,
   saveAppNamesList,
   getStoredAppNamesList,
   saveToken,
@@ -269,15 +269,13 @@ export default function App() {
   useEffect(() => {
     // Attempt to refresh the token on interval
     const initTokenRefresh = async () => {
-      const token = localStorage.getItem('auth_token');
+      const token = localStorage.getItem('auth_token') || (isBiometricEnabled() ? getBiometricStoredToken() : null);
       if (token) {
         try {
-          const res = await refreshLoginToken();
-          if (res) {
-            const newToken = typeof res === 'string' ? res : (res.token || res.Token || res.data?.token || res.Data?.Token || res.result?.token || res.Result?.Token);
-            if (newToken) {
-              saveToken(newToken);
-              console.log("Token refreshed and saved successfully.");
+          const result = await refreshAndStoreLoginToken(token);
+          if (result.ok && result.token) {
+            if (isBiometricEnabled()) {
+              saveBiometricStoredToken(result.token);
             }
           }
         } catch (e) {
@@ -966,43 +964,49 @@ export default function App() {
       return;
     }
 
-    setIsQuickLocked(false);
-    quickLockReturnViewRef.current = null;
+    // Refresh the stored JWT via POST /Home_Security/User/RefreshLoginToken
+    // and apply the returned UserLoginResponse before entering the app.
+    const refreshResult = await refreshAndStoreLoginToken(activeToken);
+    if (!refreshResult.ok && refreshResult.expired) {
+      setIsQuickLocked(false);
+      quickLockReturnViewRef.current = null;
+      setAuthVerified(false);
+      localStorage.removeItem('auth_verified');
+      localStorage.removeItem('auth_token');
+      saveBiometricStoredToken('');
+      setSkipAutoLoginBiometric(true);
+      setAppStateWithTransition('login', -1);
+      return;
+    }
 
-    saveToken(activeToken);
+    const latestToken =
+      refreshResult.ok && refreshResult.token
+        ? refreshResult.token
+        : activeToken;
+
+    if (!refreshResult.ok) {
+      // Transient network error — keep using the stored JWT so offline/flaky tunnels don't lock the user out.
+      saveToken(activeToken);
+      console.warn('Failed to refresh login token for returning user:', refreshResult.message);
+    }
+
+    const shouldSyncBio = !wasQuickLocked || isBiometricEnabled();
+    if (shouldSyncBio && latestToken) {
+      saveBiometricStoredToken(latestToken);
+    }
+
     const bioProfile = getBiometricUserProfile();
     if (!getUserDetails() && bioProfile?.userDetails) {
       saveUserDetails(bioProfile.userDetails);
     }
 
+    setIsQuickLocked(false);
+    quickLockReturnViewRef.current = null;
+
     localStorage.setItem('auth_verified', 'true');
     setAuthVerified(true);
     setCurrentView(returnView || 'dashboard');
     setAppStateWithTransition('app', 1);
-
-    // Refresh login token via POST /Home_Security/User/RefreshLoginToken
-    try {
-      const res = await refreshLoginToken();
-      if (res) {
-        const newToken =
-          typeof res === 'string'
-            ? res
-            : res.token ||
-              res.Token ||
-              res.data?.token ||
-              res.Data?.Token ||
-              res.result?.token ||
-              res.Result?.Token;
-        if (newToken) {
-          saveToken(newToken);
-          if (!wasQuickLocked || isBiometricEnabled()) {
-            saveBiometricStoredToken(newToken);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to refresh login token after fingerprint verification:', e);
-    }
 
     try {
       const appNamesData = await getAppNamesIdList();
@@ -1013,8 +1017,7 @@ export default function App() {
       console.warn('Failed to fetch app names list after fingerprint unlock:', e);
     }
 
-    const latestToken = localStorage.getItem('auth_token') || activeToken;
-    if (!wasQuickLocked || isBiometricEnabled()) {
+    if (shouldSyncBio && latestToken) {
       saveBiometricSnapshot(latestToken, getUserDetails()).catch(() => {});
     }
 

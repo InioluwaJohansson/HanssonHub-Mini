@@ -43,18 +43,18 @@ export default function Login({
         authenticateBiometric()
           .then(async (success) => {
             if (success && token) {
-              saveToken(token);
-              try {
-                const appNamesData = await getAppNamesIdList();
-                if (appNamesData) {
-                  saveAppNamesList(appNamesData);
-                }
-              } catch (e) {
-                console.error('Failed to fetch app names id list');
-              }
               if (onBiometricLogin) {
                 await onBiometricLogin();
               } else {
+                saveToken(token);
+                try {
+                  const appNamesData = await getAppNamesIdList();
+                  if (appNamesData) {
+                    saveAppNamesList(appNamesData);
+                  }
+                } catch (e) {
+                  console.error('Failed to fetch app names id list');
+                }
                 onLogin();
               }
             } else {
@@ -80,20 +80,18 @@ export default function Login({
         const t = getBiometricStoredToken();
         if (t) {
           triggerHaptic('success');
-          saveToken(t);
-
-          try {
-            const appNamesData = await getAppNamesIdList();
-            if (appNamesData) {
-              saveAppNamesList(appNamesData);
-            }
-          } catch (e) {
-            console.error('Failed to fetch app names id list');
-          }
-
           if (onBiometricLogin) {
             await onBiometricLogin();
           } else {
+            saveToken(t);
+            try {
+              const appNamesData = await getAppNamesIdList();
+              if (appNamesData) {
+                saveAppNamesList(appNamesData);
+              }
+            } catch (e) {
+              console.error('Failed to fetch app names id list');
+            }
             onLogin();
           }
           return;

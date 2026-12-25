@@ -1,7 +1,54 @@
 
-const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+export type NotificationSoundPreset = 'pop' | 'chime' | 'bell' | 'pulse' | 'alert' | 'silent';
+
+export interface NotificationSoundOption {
+  id: NotificationSoundPreset;
+  label: string;
+  description: string;
+}
+
+export const NOTIFICATION_SOUND_PRESETS: NotificationSoundOption[] = [
+  { id: 'pop', label: 'Soft Pop', description: 'Short crisp tone' },
+  { id: 'chime', label: 'Chime', description: 'Warm two-note rise' },
+  { id: 'bell', label: 'Bell', description: 'Clear harmonic ring' },
+  { id: 'pulse', label: 'Double Ping', description: 'Security dual tap' },
+  { id: 'alert', label: 'Alert Siren', description: 'Urgent three-tone' },
+  { id: 'silent', label: 'Silent', description: 'Visual alerts only' },
+];
+
+const SOUND_PRESET_KEY = 'notification_sound_preset';
+
+export const getNotificationSoundPreset = (): NotificationSoundPreset => {
+  if (typeof window === 'undefined') return 'pop';
+  const stored = localStorage.getItem(SOUND_PRESET_KEY);
+  if (stored && NOTIFICATION_SOUND_PRESETS.some(p => p.id === stored)) {
+    return stored as NotificationSoundPreset;
+  }
+  return 'pop';
+};
+
+export const setNotificationSoundPreset = (preset: NotificationSoundPreset) => {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(SOUND_PRESET_KEY, preset);
+  window.dispatchEvent(new Event('sound_preset_changed'));
+};
+
+let sharedAudioCtx: AudioContext | null = null;
 let currentlyPlaying: HTMLAudioElement | null = null;
 let recordingSoundPlayed = false;
+
+const getAudioContext = (): AudioContext | null => {
+  if (typeof window === 'undefined') return null;
+  const AudioCtxCtor = window.AudioContext || (window as any).webkitAudioContext;
+  if (!AudioCtxCtor) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new AudioCtxCtor();
+  }
+  if (sharedAudioCtx.state === 'suspended') {
+    sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+};
 
 export const setCurrentlyPlaying = (audio: HTMLAudioElement | null) => {
   currentlyPlaying = audio;
@@ -19,6 +66,67 @@ export const stopAllSounds = () => {
   pauseAllAudio();
 };
 
+const playTone = (
+  ctx: AudioContext,
+  frequency: number,
+  startOffset: number,
+  duration: number,
+  peakGain: number,
+  type: OscillatorType = 'sine',
+  endFrequency?: number
+) => {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+
+  const startTime = ctx.currentTime + startOffset;
+  osc.type = type;
+  osc.frequency.setValueAtTime(frequency, startTime);
+  if (endFrequency !== undefined) {
+    osc.frequency.exponentialRampToValueAtTime(endFrequency, startTime + duration);
+  }
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  osc.start(startTime);
+  osc.stop(startTime + duration + 0.01);
+};
+
+export const previewNotificationSound = (preset: NotificationSoundPreset) => {
+  if (preset === 'silent') return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    switch (preset) {
+      case 'chime':
+        playTone(ctx, 1046.5, 0, 0.16, 0.35, 'sine');
+        playTone(ctx, 1318.5, 0.12, 0.28, 0.38, 'sine');
+        break;
+      case 'bell':
+        playTone(ctx, 880, 0, 0.42, 0.34, 'sine');
+        playTone(ctx, 1760, 0, 0.24, 0.14, 'triangle');
+        break;
+      case 'pulse':
+        playTone(ctx, 740, 0, 0.09, 0.36, 'sine');
+        playTone(ctx, 740, 0.13, 0.09, 0.36, 'sine');
+        break;
+      case 'alert':
+        playTone(ctx, 920, 0, 0.11, 0.34, 'triangle');
+        playTone(ctx, 1180, 0.13, 0.11, 0.36, 'triangle');
+        playTone(ctx, 920, 0.26, 0.15, 0.34, 'triangle');
+        break;
+      case 'pop':
+      default:
+        playTone(ctx, 800, 0, 0.06, 0.48, 'sine');
+        break;
+    }
+  } catch (e) {
+    console.warn('Sound playback failed:', e);
+  }
+};
+
 export const playNotificationSound = (type: 'messageReceived' | 'messageSent' | 'typingKeyStroke' | 'recording') => {
   if (localStorage.getItem('sounds_enabled') === 'false') return;
 
@@ -28,54 +136,26 @@ export const playNotificationSound = (type: 'messageReceived' | 'messageSent' | 
     setTimeout(() => { recordingSoundPlayed = false; }, 2000);
   }
 
-  const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-  const oscillator = audioCtx.createOscillator();
-  const gainNode = audioCtx.createGain();
-
-  oscillator.connect(gainNode);
-  gainNode.connect(audioCtx.destination);
-
   if (type === 'messageReceived') {
-    // iMessage received: soft pop
-    oscillator.type = 'sine';
-    const time = audioCtx.currentTime;
-    oscillator.frequency.setValueAtTime(800, time);
-    gainNode.gain.setValueAtTime(0.5, time);
-    gainNode.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
-    oscillator.start();
-    oscillator.stop(time + 0.05);
-  } else if (type === 'messageSent') {
-    // iMessage sent: soft, slightly higher pop
-    oscillator.type = 'sine';
-    const time = audioCtx.currentTime;
-    oscillator.frequency.setValueAtTime(1200, time);
-    gainNode.gain.setValueAtTime(0.5, time);
-    gainNode.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
-    oscillator.start();
-    oscillator.stop(time + 0.05);
-  } else if (type === 'typingKeyStroke') {
-    // Triple keystroke: fast, clicky
-    [0, 0.05, 0.1].forEach(delay => {
-        const osc = audioCtx.createOscillator();
-        const gn = audioCtx.createGain();
-        osc.connect(gn);
-        gn.connect(audioCtx.destination);
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(1000, audioCtx.currentTime + delay);
-        gn.gain.setValueAtTime(0.3, audioCtx.currentTime + delay);
-        gn.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + delay + 0.03);
-        osc.start(audioCtx.currentTime + delay);
-        osc.stop(audioCtx.currentTime + delay + 0.03);
-    });
-  } else if (type === 'recording') {
-    // WhatsApp-like sound
-    oscillator.type = 'sine';
-    oscillator.frequency.setValueAtTime(800, audioCtx.currentTime);
-    oscillator.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
-    gainNode.gain.setValueAtTime(0.8, audioCtx.currentTime);
-    gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
-    oscillator.start();
-    oscillator.stop(audioCtx.currentTime + 0.2);
+    previewNotificationSound(getNotificationSoundPreset());
+    return;
+  }
+
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    if (type === 'messageSent') {
+      playTone(ctx, 1200, 0, 0.05, 0.45, 'sine');
+    } else if (type === 'typingKeyStroke') {
+      [0, 0.05, 0.1].forEach(delay => {
+        playTone(ctx, 1000, delay, 0.03, 0.22, 'square');
+      });
+    } else if (type === 'recording') {
+      playTone(ctx, 800, 0, 0.2, 0.55, 'sine', 1200);
+    }
+  } catch (e) {
+    console.warn('Notification sound failed:', e);
   }
 };
 

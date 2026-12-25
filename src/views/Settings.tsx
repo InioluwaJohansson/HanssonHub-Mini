@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop } from 'lucide-react';
+import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Play } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   isBiometricAvailable,
@@ -26,7 +26,22 @@ import {
 } from '../utils/api';
 import { rebuildHubConnections, homeSecurityHubConnection, startHomeSecurityHub } from '../utils/signalr';
 import ConfirmAuthModal from '../components/ConfirmAuthModal';
-import { triggerHaptic } from '../utils/haptics';
+import {
+  triggerHaptic,
+  isHapticSupported,
+  HAPTIC_PATTERN_PRESETS,
+  HapticPatternPreset,
+  getHapticPatternPreset,
+  setHapticPatternPreset,
+  previewHapticPattern,
+} from '../utils/haptics';
+import {
+  NOTIFICATION_SOUND_PRESETS,
+  NotificationSoundPreset,
+  getNotificationSoundPreset,
+  setNotificationSoundPreset,
+  previewNotificationSound,
+} from '../utils/audio';
 import { isStandaloneMode, canInstallPWA, promptPWAInstall, onInstallableChange } from '../utils/pwa';
 
 function ModalInput({
@@ -264,6 +279,28 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   // Notification states
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('alerts_enabled') !== 'false');
   const [soundsEnabled, setSoundsEnabled] = useState(() => localStorage.getItem('sounds_enabled') !== 'false');
+  const [soundPreset, setSoundPreset] = useState<NotificationSoundPreset>(() => getNotificationSoundPreset());
+  const [hapticPreset, setHapticPreset] = useState<HapticPatternPreset>(() => getHapticPatternPreset());
+  const [testingHaptic, setTestingHaptic] = useState(false);
+  const hapticSupported = isHapticSupported();
+
+  const handleSelectSoundPreset = (preset: NotificationSoundPreset) => {
+    setSoundPreset(preset);
+    setNotificationSoundPreset(preset);
+    if (preset !== 'silent') {
+      previewNotificationSound(preset);
+    }
+  };
+
+  const handleSelectHapticPreset = (preset: HapticPatternPreset) => {
+    setHapticPreset(preset);
+    setHapticPatternPreset(preset);
+    if (preset !== 'off') {
+      setTestingHaptic(true);
+      previewHapticPattern(preset);
+      window.setTimeout(() => setTestingHaptic(false), 380);
+    }
+  };
 
   const handleToggleDarkTheme = () => {
     const nextTheme = !darkEnabled ? 'dark' : 'light';
@@ -564,6 +601,125 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
             >
               <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${soundsEnabled ? 'left-7' : 'left-1'}`} />
             </button>
+          </div>
+        </div>
+
+        {/* Alert Sounds & Haptics Card */}
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-5 transition-colors">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+              <Volume2 size={24} />
+            </div>
+            <div>
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Alert Sounds & Haptics</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">Customize notification tones and vibration feel</p>
+            </div>
+          </div>
+
+          {/* Notification Sound Presets */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
+                {soundPreset === 'silent' ? <VolumeX size={14} className="text-slate-400" /> : <Volume2 size={14} className="text-emerald-600 dark:text-emerald-400" />}
+                Notification Sound
+              </span>
+              <button
+                type="button"
+                disabled={soundPreset === 'silent'}
+                onClick={() => previewNotificationSound(soundPreset)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-bold transition-colors disabled:opacity-45 cursor-pointer"
+              >
+                <Play size={11} className="fill-current" />
+                <span>Preview</span>
+              </button>
+            </div>
+
+            {!soundsEnabled && (
+              <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                Sound Effects are currently muted above. Enable them to hear alerts automatically.
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              {NOTIFICATION_SOUND_PRESETS.map((option) => {
+                const active = soundPreset === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => handleSelectSoundPreset(option.id)}
+                    className={`flex items-center justify-between gap-2 px-3 py-2.5 min-h-[48px] rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                      active
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-slate-50 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-slate-300 dark:hover:border-zinc-600'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold leading-tight truncate">{option.label}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 truncate">{option.description}</p>
+                    </div>
+                    {active && <Check size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+          {/* Haptic Vibration Patterns */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
+                <Vibrate size={14} className={hapticPreset === 'off' ? 'text-slate-400' : 'text-indigo-600 dark:text-indigo-400'} />
+                Vibration Pattern
+              </span>
+              <button
+                type="button"
+                disabled={hapticPreset === 'off'}
+                onClick={() => {
+                  setTestingHaptic(true);
+                  previewHapticPattern(hapticPreset);
+                  window.setTimeout(() => setTestingHaptic(false), 380);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-bold transition-transform disabled:opacity-45 cursor-pointer ${
+                  testingHaptic ? 'scale-95 ring-2 ring-indigo-400' : ''
+                }`}
+              >
+                <Vibrate size={12} />
+                <span>Test</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {HAPTIC_PATTERN_PRESETS.map((option) => {
+                const active = hapticPreset === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => handleSelectHapticPreset(option.id)}
+                    className={`flex items-center justify-between gap-2 px-3 py-2.5 min-h-[48px] rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                      active
+                        ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 text-indigo-900 dark:text-indigo-200'
+                        : 'bg-slate-50 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-slate-300 dark:hover:border-zinc-600'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold leading-tight truncate">{option.label}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 truncate">{option.description}</p>
+                    </div>
+                    {active && <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {!hapticSupported && (
+              <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                Saved for supported mobile devices that allow vibration feedback.
+              </p>
+            )}
           </div>
         </div>
 

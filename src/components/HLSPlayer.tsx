@@ -5,9 +5,9 @@ import {
   AUTH_CREDENTIALS_UPDATED_EVENT,
   getCameraHlsUrl,
   getToken,
-  refreshLoginToken,
-  saveToken,
+  refreshAndStoreLoginToken,
 } from '../utils/api';
+import { getBiometricStoredToken, isBiometricEnabled, saveBiometricStoredToken } from '../utils/biometrics';
 import { getDeviceSessionHeaders } from '../utils/deviceInfo';
 
 interface HLSPlayerProps {
@@ -20,45 +20,18 @@ interface HLSPlayerProps {
   compact?: boolean;
 }
 
-let pendingCredentialRefresh: Promise<boolean> | null = null;
-
 async function tryRefreshAuthCredentials(): Promise<boolean> {
-  if (pendingCredentialRefresh) {
-    return pendingCredentialRefresh;
-  }
+  const token = getToken() || (isBiometricEnabled() ? getBiometricStoredToken() : null);
+  if (!token) return false;
 
-  pendingCredentialRefresh = (async () => {
-    try {
-      let updated = false;
-
-      if (getToken()) {
-        const res = await refreshLoginToken().catch(() => null);
-        if (res) {
-          const newToken =
-            typeof res === 'string'
-              ? res
-              : res.token ||
-                res.Token ||
-                res.data?.token ||
-                res.Data?.Token ||
-                res.result?.token ||
-                res.Result?.Token;
-          if (newToken && typeof newToken === 'string') {
-            saveToken(newToken);
-            updated = true;
-          }
-        }
-      }
-
-      return updated;
-    } catch {
-      return false;
-    } finally {
-      pendingCredentialRefresh = null;
+  const result = await refreshAndStoreLoginToken(token);
+  if (result.ok && result.token) {
+    if (isBiometricEnabled()) {
+      saveBiometricStoredToken(result.token);
     }
-  })();
-
-  return pendingCredentialRefresh;
+    return true;
+  }
+  return false;
 }
 
 export default function HLSPlayer({

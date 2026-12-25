@@ -815,8 +815,214 @@ export default function Chats({
   const [showChatFabMenu, setShowChatFabMenu] = useState(false);
   const signalRMsgIdsRef = useRef<Set<string>>(new Set());
   const [messageText, setMessageText] = useState('');
-  const [replyTo, setReplyTo] = useState<{ id: string, text: string, senderName?: string } | null>(null);
+  type ReplyPreviewMeta = {
+    id: string;
+    text: string;
+    senderName?: string;
+    mediaKind?: 'image' | 'video' | 'audio' | 'file';
+    thumbUrl?: string;
+    fileName?: string;
+    contentType?: string;
+  };
+  const [replyTo, setReplyTo] = useState<ReplyPreviewMeta | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+
+  const buildReplyPreview = (m: any, senderNameOverride?: string, idOverride?: string): ReplyPreviewMeta => {
+    const id = idOverride ?? String(m?.id ?? m?.Id ?? '0');
+    const senderName = senderNameOverride ?? (m?.isMe ? 'You' : (m?.senderName || m?.SenderName));
+    if (!m) {
+      return { id, text: 'Referenced Message', senderName };
+    }
+
+    const rawText = String(m.text ?? m.content ?? m.Content ?? '').trim();
+    const attachments: any[] = Array.isArray(m.attachments || m.Attachments) ? (m.attachments || m.Attachments) : [];
+    const firstAtt = attachments[0];
+
+    if (firstAtt) {
+      const attName = firstAtt.fileName || firstAtt.FileName || 'Document';
+      const cType = String(firstAtt.contentType || firstAtt.ContentType || '').toLowerCase();
+      const typeVal = firstAtt.type !== undefined ? firstAtt.type : firstAtt.Type;
+      const pointer = getAttachmentFilePointer(firstAtt) || m.mediaUrl;
+
+      const isAud = cType.includes('audio') ||
+        typeVal === MessageType.Audio ||
+        typeVal === 'Audio' ||
+        typeVal === 2 ||
+        (!cType.includes('video') && typeVal !== MessageType.Video && Boolean(attName.toLowerCase().match(/\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/)));
+
+      const isImg = !isAud && (
+        cType.includes('image') ||
+        typeVal === MessageType.Image ||
+        typeVal === 'Image' ||
+        typeVal === 1 ||
+        Boolean(attName.toLowerCase().match(/\.(jpg|jpeg|png|gif|webp|svg|bmp)$/)));
+
+      const isVid = !isAud && !isImg && (
+        cType.includes('video') ||
+        typeVal === MessageType.Video ||
+        typeVal === 'Video' ||
+        typeVal === 3 ||
+        Boolean(attName.toLowerCase().match(/\.(mp4|m4v|webm|mov|avi|mkv)$/)));
+
+      if (isImg) {
+        return {
+          id,
+          senderName,
+          mediaKind: 'image',
+          thumbUrl: pointer || undefined,
+          text: rawText || 'Photo',
+          contentType: cType || undefined,
+        };
+      }
+      if (isVid) {
+        return {
+          id,
+          senderName,
+          mediaKind: 'video',
+          thumbUrl: pointer || undefined,
+          text: rawText || 'Video',
+          contentType: cType || undefined,
+        };
+      }
+      if (isAud) {
+        return {
+          id,
+          senderName,
+          mediaKind: 'audio',
+          text: rawText || 'Voice message',
+          contentType: cType || undefined,
+        };
+      }
+      return {
+        id,
+        senderName,
+        mediaKind: 'file',
+        fileName: attName,
+        text: rawText || attName,
+        contentType: cType || undefined,
+      };
+    }
+
+    if (m.type === 'image' || m.type === MessageType.Image) {
+      return {
+        id,
+        senderName,
+        mediaKind: 'image',
+        thumbUrl: m.mediaUrl || undefined,
+        text: rawText || 'Photo',
+      };
+    }
+    if (m.type === 'video' || m.type === MessageType.Video) {
+      return {
+        id,
+        senderName,
+        mediaKind: 'video',
+        thumbUrl: m.mediaUrl || undefined,
+        text: rawText || 'Video',
+      };
+    }
+    if (m.type === 'audio' || m.type === MessageType.Audio) {
+      return {
+        id,
+        senderName,
+        mediaKind: 'audio',
+        text: rawText || 'Voice message',
+      };
+    }
+
+    return {
+      id,
+      senderName,
+      text: rawText || 'Referenced Message',
+    };
+  };
+
+  const renderReplyPreviewBody = (
+    meta: ReplyPreviewMeta,
+    variant: 'outgoing' | 'incoming' | 'composer',
+    scope?: string
+  ) => {
+    const isOutgoing = variant === 'outgoing';
+    const textClass = isOutgoing
+      ? 'text-white/90'
+      : 'text-[#54656F] dark:text-[#8696A0]';
+    const iconClass = isOutgoing
+      ? 'text-white/85 shrink-0'
+      : 'text-[#54656F] dark:text-[#8696A0] shrink-0';
+
+    const showThumb = (meta.mediaKind === 'image' || meta.mediaKind === 'video') && Boolean(meta.thumbUrl);
+
+    return (
+      <div className="flex items-center justify-between gap-2.5 min-w-0 w-full">
+        <div className="min-w-0 flex-1">
+          {meta.senderName && (
+            <span
+              className={`block text-[10.5px] font-bold mb-0.5 truncate ${
+                isOutgoing ? 'text-white/95' : 'text-[#00A884] dark:text-[#06CF9C]'
+              }`}
+            >
+              {variant === 'composer' ? `Replying to ${meta.senderName}` : meta.senderName}
+            </span>
+          )}
+          <div className={`flex items-center gap-1.5 text-[11.5px] min-w-0 ${textClass}`}>
+            {meta.mediaKind === 'image' && <Image size={12} className={iconClass} />}
+            {meta.mediaKind === 'video' && <Video size={12} className={iconClass} />}
+            {meta.mediaKind === 'audio' && <Mic size={12} className={iconClass} />}
+            {meta.mediaKind === 'file' && <FileText size={13} className={iconClass} />}
+            <span className="truncate font-normal">
+              {meta.mediaKind === 'file'
+                ? (meta.fileName || meta.text || 'Document')
+                : meta.mediaKind === 'image'
+                ? (meta.text && meta.text !== 'Photo' ? meta.text : 'Photo')
+                : meta.mediaKind === 'video'
+                ? (meta.text && meta.text !== 'Video' ? meta.text : 'Video')
+                : meta.mediaKind === 'audio'
+                ? 'Voice message'
+                : meta.text}
+            </span>
+          </div>
+          {meta.mediaKind === 'file' && meta.text && meta.fileName && meta.text !== meta.fileName && (
+            <p className={`truncate text-[10.5px] mt-0.5 opacity-80 ${textClass}`}>{meta.text}</p>
+          )}
+        </div>
+
+        {showThumb && (
+          <div className="relative w-11 h-11 rounded-md overflow-hidden shrink-0 bg-black/15 border border-black/10">
+            {meta.mediaKind === 'image' ? (
+              <AuthImage
+                src={meta.thumbUrl!}
+                priority={FilePriority.CHAT_IMAGE}
+                scope={scope}
+                alt="Photo preview"
+                className="w-full h-full object-cover"
+                fallback={
+                  <div className="w-full h-full flex items-center justify-center bg-black/10">
+                    <Image size={16} className={iconClass} />
+                  </div>
+                }
+              />
+            ) : (
+              <>
+                <AuthVideo
+                  src={meta.thumbUrl!}
+                  contentType={meta.contentType}
+                  priority={FilePriority.CHAT_AUDIO_VIDEO}
+                  scope={scope}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-cover pointer-events-none"
+                />
+                <div className="absolute inset-0 flex items-center justify-center bg-black/30 pointer-events-none">
+                  <Play size={14} className="text-white fill-white drop-shadow" />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
   const [overlayMessage, setOverlayMessage] = useState<any>(null);
   const [previewItems, setPreviewItems] = useState<any[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
@@ -4729,7 +4935,7 @@ export default function Chats({
       attachments: [],
       replyMessageId: validReplyId,
       replyToMessageId: validReplyId,
-      replyTo: currentReplyTo ? { id: currentReplyTo.id, text: currentReplyTo.text } : undefined,
+      replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
       pending: true
     };
     
@@ -5033,7 +5239,7 @@ export default function Chats({
       })),
       replyMessageId: validReplyId,
       replyToMessageId: validReplyId,
-      replyTo: currentReplyTo ? { id: currentReplyTo.id, text: currentReplyTo.text } : undefined,
+      replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
       pending: true
     };
 
@@ -5178,7 +5384,7 @@ export default function Chats({
       ],
       replyMessageId: validReplyId,
       replyToMessageId: validReplyId,
-      replyTo: currentReplyTo ? { id: currentReplyTo.id, text: currentReplyTo.text } : undefined,
+      replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
       pending: true
     };
 
@@ -5548,10 +5754,7 @@ export default function Chats({
 
   // Initiate reply function
   const handleInitiateReply = (msg: any) => {
-    setReplyTo({ 
-      id: String(msg.id), 
-      text: msg.text || (msg.type === 'image' ? 'Image File' : msg.type === 'video' ? 'Video' : msg.type === 'audio' ? 'Voice Message' : 'Message') 
-    });
+    setReplyTo(buildReplyPreview(msg));
   };
 
   const lastTypingSentRef = useRef<number>(0);
@@ -5678,10 +5881,7 @@ export default function Chats({
 
       if (deltaX > 55 && !swipeTriggeredRef.current) {
         swipeTriggeredRef.current = true;
-        setReplyTo({ 
-          id: msg.id, 
-          text: msg.text || (msg.type === 'image' ? 'Image File' : msg.type === 'video' ? 'Video' : msg.type === 'audio' ? 'Voice Message' : 'Attachment') 
-        });
+        setReplyTo(buildReplyPreview(msg));
         setTimeout(() => {
           messageInputRef.current?.focus();
         }, 100);
@@ -6072,19 +6272,13 @@ export default function Chats({
       if (refMsg) {
         return {
           ...rawOverlayMsg,
-          replyTo: {
-            id: String(replyId),
-            text: refMsg.text || (refMsg.type === 'image' ? 'Image File 📷' : refMsg.type === 'video' ? 'Video 🎥' : refMsg.type === 'audio' ? 'Voice Message 🎤' : 'Attachment 📄')
-          }
+          replyTo: buildReplyPreview(refMsg, refMsg.isMe ? 'You' : refMsg.senderName, String(replyId))
         };
       } else {
-        const fallbackText = rawOverlayMsg.replyTo?.text || rawOverlayMsg.ReplyTo?.Text || rawOverlayMsg.replyTo?.content || rawOverlayMsg.ReplyTo?.Content || 'Referenced Message 📄';
+        const replyObj = rawOverlayMsg.replyTo || rawOverlayMsg.ReplyTo;
         return {
           ...rawOverlayMsg,
-          replyTo: {
-            id: String(replyId),
-            text: fallbackText
-          }
+          replyTo: buildReplyPreview(replyObj, replyObj?.senderName || replyObj?.SenderName, String(replyId))
         };
       }
     }
@@ -6632,24 +6826,14 @@ export default function Chats({
                       const finalReplyId = replyId ? String(replyId) : '0';
                       const refMsg = messages.find(m => String(m.id) === finalReplyId);
                       
-                      let displayText = 'Referenced Message';
-                      let displaySender: string | undefined = undefined;
-                      if (refMsg) {
-                        displayText = getReplySnippet(refMsg);
-                        displaySender = refMsg.isMe ? 'You' : refMsg.senderName;
-                      } else if (replyObj) {
-                        displayText = replyObj.text || replyObj.Text || replyObj.content || replyObj.Content || getReplySnippet(replyObj);
-                        displaySender = replyObj.senderName || replyObj.SenderName;
-                      }
+                      const replyMeta = refMsg
+                        ? buildReplyPreview(refMsg, refMsg.isMe ? 'You' : refMsg.senderName, finalReplyId)
+                        : buildReplyPreview(replyObj, replyObj?.senderName || replyObj?.SenderName, finalReplyId);
                       
                       return {
                         ...msg,
                         itemType: 'message' as const,
-                        replyTo: {
-                          id: finalReplyId,
-                          text: displayText,
-                          senderName: displaySender
-                        }
+                        replyTo: replyMeta
                       };
                     }
                     return {
@@ -6938,18 +7122,20 @@ export default function Chats({
                           </div>
                         )}
 
-                        <div className={`group/msgrow flex items-center gap-2 w-full px-1 ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
+                        <div
+                          className={`group/msgrow flex items-center gap-2 w-full px-1 rounded-xl transition-colors duration-500 ${
+                            highlightedMessageId === String(msg.id)
+                              ? 'bg-[#00A884]/20 dark:bg-[#00A884]/25 py-1.5'
+                              : ''
+                          } ${msg.isMe ? 'justify-end' : 'justify-start'}`}
+                        >
                           {msg.isMe && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 triggerHaptic('light');
-                                setReplyTo({
-                                  id: String(msg.id),
-                                  text: getReplySnippet(msg),
-                                  senderName: 'You',
-                                });
+                                setReplyTo(buildReplyPreview(msg, 'You'));
                                 setTimeout(() => messageInputRef.current?.focus(), 60);
                               }}
                               className="opacity-0 group-hover/msgrow:opacity-100 focus:opacity-100 p-1.5 rounded-full bg-white/85 dark:bg-zinc-800/85 text-zinc-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400 shadow-sm border border-zinc-200/70 dark:border-zinc-700/70 transition-opacity shrink-0 cursor-pointer"
@@ -6979,9 +7165,9 @@ export default function Chats({
                               transition: swipingMessageId === String(msg.id) ? 'none' : 'transform 150ms cubic-bezier(0.16, 1, 0.3, 1)',
                               ...(highlightedMessageId === String(msg.id) ? {} : (msg.isMe ? { backgroundColor: chatThemeColor, borderColor: chatThemeColor } : {}))
                             }}
-                            className={`px-3 py-2 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[88px] inline-block relative border cursor-pointer select-none transition-all duration-300 active:scale-[0.99] ${
+                            className={`px-3 py-2 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[88px] inline-block relative border cursor-pointer select-none transition-all duration-500 active:scale-[0.99] ${
                               highlightedMessageId === String(msg.id)
-                                ? 'bg-amber-100 dark:bg-amber-900/50 border-amber-400 text-zinc-900 dark:text-white ring-4 ring-amber-400/60 scale-[1.02] shadow-md'
+                                ? 'bg-[#D9FDD3] dark:bg-[#025144] border-[#00A884]/55 text-[#111B21] dark:text-[#E9EDEF] ring-2 ring-[#00A884]/40 shadow-md'
                                 : (msg.isMe ? 'text-white' : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]')
                             }`}
                           >
@@ -6997,18 +7183,19 @@ export default function Chats({
                                   handleReplyClick(String(msg.replyTo!.id));
                                 }}
                                 className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs cursor-pointer transition-colors select-none ${
-                                  msg.isMe
+                                  highlightedMessageId === String(msg.id)
+                                    ? 'bg-black/[0.06] hover:bg-black/[0.1] dark:bg-black/20 dark:hover:bg-black/30 border-[#00A884] text-[#111B21] dark:text-[#E9EDEF]'
+                                    : msg.isMe
                                     ? 'bg-black/15 hover:bg-black/25 border-white/80 text-white'
                                     : 'bg-[#F0F2F5] hover:bg-[#E4E6EB] dark:bg-[#182229] dark:hover:bg-[#1D2830] border-[#00A884] text-[#111B21] dark:text-[#E9EDEF]'
                                 }`}
                                 title="Click to jump to referenced message"
                               >
-                                {msg.replyTo.senderName && (
-                                  <span className={`block text-[10.5px] font-bold mb-0.5 ${msg.isMe ? 'text-white/95' : 'text-[#00A884] dark:text-[#06CF9C]'}`}>
-                                    {msg.replyTo.senderName}
-                                  </span>
+                                {renderReplyPreviewBody(
+                                  msg.replyTo,
+                                  highlightedMessageId === String(msg.id) ? 'incoming' : (msg.isMe ? 'outgoing' : 'incoming'),
+                                  chatScope
                                 )}
-                                <p className={`truncate text-[11.5px] ${msg.isMe ? 'text-white/85' : 'text-[#54656F] dark:text-[#8696A0]'}`}>{msg.replyTo.text}</p>
                               </div>
                             )}
 
@@ -7087,11 +7274,7 @@ export default function Chats({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 triggerHaptic('light');
-                                setReplyTo({
-                                  id: String(msg.id),
-                                  text: getReplySnippet(msg),
-                                  senderName: msg.senderName,
-                                });
+                                setReplyTo(buildReplyPreview(msg, msg.senderName));
                                 setTimeout(() => messageInputRef.current?.focus(), 60);
                               }}
                               className="opacity-0 group-hover/msgrow:opacity-100 focus:opacity-100 p-1.5 rounded-full bg-white/85 dark:bg-zinc-800/85 text-zinc-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400 shadow-sm border border-zinc-200/70 dark:border-zinc-700/70 transition-opacity shrink-0 cursor-pointer"
@@ -7329,14 +7512,15 @@ export default function Chats({
                 </div>
               )}
               {replyTo && (
-                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border-l-4 border-[#00A884] flex justify-between items-center mr-[52px] shadow-sm text-xs">
-                  <div className="truncate text-[#111B21] dark:text-[#E9EDEF]">
-                    <span className="font-bold text-[#00A884] dark:text-[#06CF9C] block text-[10.5px]">
-                      {replyTo.senderName ? `Replying to ${replyTo.senderName}` : 'Reply'}
-                    </span> 
-                    {replyTo.text}
+                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border-l-4 border-[#00A884] flex justify-between items-center gap-2 mr-[52px] shadow-sm text-xs">
+                  <div className="min-w-0 flex-1">
+                    {renderReplyPreviewBody(
+                      replyTo,
+                      'composer',
+                      activeChat?.id ? `chat:${activeChat.id}` : undefined
+                    )}
                   </div>
-                  <button onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-white p-1 shrink-0">
+                  <button onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-white p-1 shrink-0 cursor-pointer">
                     <X size={14} />
                   </button>
                 </div>
@@ -8381,12 +8565,16 @@ export default function Chats({
                 )}
 
                 {overlayMsg.replyTo && (
-                  <div className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs truncate max-w-full ${
+                  <div className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs max-w-full ${
                     overlayMsg.isMe
                       ? 'bg-black/15 border-white/80 text-white'
                       : 'bg-[#F0F2F5] dark:bg-[#182229] border-[#00A884] text-[#54656F] dark:text-[#8696A0]'
                   }`}>
-                    {overlayMsg.replyTo.text}
+                    {renderReplyPreviewBody(
+                      overlayMsg.replyTo,
+                      overlayMsg.isMe ? 'outgoing' : 'incoming',
+                      activeChat?.id ? `chat:${activeChat.id}` : undefined
+                    )}
                   </div>
                 )}
 
@@ -8438,7 +8626,7 @@ export default function Chats({
               {/* Reply */}
               <button 
                 onClick={() => {
-                  setReplyTo({ id: overlayMsg.id, text: overlayMsg.text || (overlayMsg.type === 'image' ? 'Image File' : overlayMsg.type === 'video' ? 'Video' : overlayMsg.type === 'audio' ? 'Voice Message' : 'Attachment') });
+                  setReplyTo(buildReplyPreview(overlayMsg));
                   setOverlayMessageId(null);
                   setTimeout(() => {
                     messageInputRef.current?.focus();
