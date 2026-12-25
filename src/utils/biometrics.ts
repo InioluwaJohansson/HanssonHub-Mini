@@ -1,4 +1,5 @@
 import { getImageUrl, getStoredAppNamesList, getUserDetails, getToken } from './api';
+import { getDeviceSessionHeaders } from './deviceInfo';
 
 export interface BiometricUserProfile {
   name: string;
@@ -266,9 +267,15 @@ export const resolveCurrentUserProfile = (userOverride?: any): BiometricUserProf
     user?.ProfileImageUrl ||
     user?.imageUrl ||
     user?.ImageUrl ||
+    user?.profileImage ||
+    user?.ProfileImage ||
+    user?.avatarUrl ||
+    user?.AvatarUrl ||
+    user?.photoUrl ||
+    user?.PhotoUrl ||
     '';
 
-  if ((!name || !imageUrl) && personId) {
+  if (!name || !imageUrl) {
     const appNames = getStoredAppNamesList();
     if (appNames) {
       const possibleArrays = [
@@ -288,10 +295,27 @@ export const resolveCurrentUserProfile = (userOverride?: any): BiometricUserProf
       ];
       const list = possibleArrays.find((arr) => Array.isArray(arr));
       if (Array.isArray(list)) {
-        const match = list.find((ap: any) => Number(ap.id || ap.Id) === personId);
+        const match =
+          (personId
+            ? list.find((ap: any) => Number(ap.id || ap.Id || ap.personId || ap.PersonId) === personId)
+            : undefined) ||
+          (userName
+            ? list.find(
+                (ap: any) =>
+                  String(ap.userName || ap.UserName || ap.name || ap.Name || '').toLowerCase() ===
+                  userName.toLowerCase()
+              )
+            : undefined);
         if (match) {
           if (!name) name = match.name || match.Name || '';
-          if (!imageUrl) imageUrl = match.imageUrl || match.ImageUrl || '';
+          if (!imageUrl) {
+            imageUrl =
+              match.imageUrl ||
+              match.ImageUrl ||
+              match.profileImageUrl ||
+              match.ProfileImageUrl ||
+              '';
+          }
         }
       }
     }
@@ -331,7 +355,11 @@ export const saveBiometricSnapshot = async (token: string, userOverride?: any) =
     if (fetchUrl && activeToken) {
       try {
         const res = await fetch(fetchUrl, {
-          headers: { Authorization: `Bearer ${activeToken}` },
+          headers: {
+            accept: '*/*',
+            Authorization: `Bearer ${activeToken}`,
+            ...getDeviceSessionHeaders(),
+          },
         });
         if (res.ok) {
           const blob = await res.blob();

@@ -60,6 +60,8 @@ export default function App() {
   const { refreshData } = useData();
   const [appState, setAppState] = useState<AppState>('splash');
   const [skipAutoLoginBiometric, setSkipAutoLoginBiometric] = useState(false);
+  const [isQuickLocked, setIsQuickLocked] = useState(false);
+  const quickLockReturnViewRef = useRef<ViewType | null>(null);
   const [transitionDir, setTransitionDir] = useState(1); // 1 for left (forward), -1 for right (backward)
   const [currentView, setCurrentView] = useState<ViewType>(() => {
     const saved = localStorage.getItem('current_view');
@@ -935,13 +937,37 @@ export default function App() {
     }
   }, [appState, authVerified, locationBlocked.blocked, fetchAllPostLoginData]);
 
-  const handleBiometricWelcomeVerified = async () => {
-    const storedBioToken = getBiometricStoredToken();
-    const activeToken = storedBioToken || localStorage.getItem('auth_token');
+  const handleQuickLock = () => {
+    const activeToken = localStorage.getItem('auth_token');
     if (!activeToken) {
+      setIsQuickLocked(false);
+      quickLockReturnViewRef.current = null;
       setAppStateWithTransition('login', -1);
       return;
     }
+    quickLockReturnViewRef.current = currentView;
+    setIsQuickLocked(true);
+    setAuthVerified(false);
+    localStorage.removeItem('auth_verified');
+    setNavHidden(false);
+    stopAllSounds();
+    setAppStateWithTransition('welcome', -1);
+  };
+
+  const handleBiometricWelcomeVerified = async () => {
+    const wasQuickLocked = isQuickLocked;
+    const returnView = wasQuickLocked ? quickLockReturnViewRef.current : null;
+    const storedBioToken = getBiometricStoredToken();
+    const activeToken = storedBioToken || localStorage.getItem('auth_token');
+    if (!activeToken) {
+      setIsQuickLocked(false);
+      quickLockReturnViewRef.current = null;
+      setAppStateWithTransition('login', -1);
+      return;
+    }
+
+    setIsQuickLocked(false);
+    quickLockReturnViewRef.current = null;
 
     saveToken(activeToken);
     const bioProfile = getBiometricUserProfile();
@@ -951,7 +977,7 @@ export default function App() {
 
     localStorage.setItem('auth_verified', 'true');
     setAuthVerified(true);
-    setCurrentView('dashboard');
+    setCurrentView(returnView || 'dashboard');
     setAppStateWithTransition('app', 1);
 
     // Refresh login token via POST /Home_Security/User/RefreshLoginToken
@@ -969,7 +995,9 @@ export default function App() {
               res.Result?.Token;
         if (newToken) {
           saveToken(newToken);
-          saveBiometricStoredToken(newToken);
+          if (!wasQuickLocked || isBiometricEnabled()) {
+            saveBiometricStoredToken(newToken);
+          }
         }
       }
     } catch (e) {
@@ -986,7 +1014,9 @@ export default function App() {
     }
 
     const latestToken = localStorage.getItem('auth_token') || activeToken;
-    saveBiometricSnapshot(latestToken, getUserDetails()).catch(() => {});
+    if (!wasQuickLocked || isBiometricEnabled()) {
+      saveBiometricSnapshot(latestToken, getUserDetails()).catch(() => {});
+    }
 
     rebuildHubConnections().catch(err => console.warn("Failed to rebuild hubs on biometric unlock:", err));
     setTimeout(() => {
@@ -1001,6 +1031,10 @@ export default function App() {
   const handleAuthSuccess = () => {
     localStorage.setItem('auth_verified', 'true');
     setAuthVerified(true);
+    const activeToken = localStorage.getItem('auth_token');
+    if (activeToken && isBiometricEnabled()) {
+      saveBiometricSnapshot(activeToken, getUserDetails()).catch(() => {});
+    }
     rebuildHubConnections().catch(err => console.warn("Failed to rebuild hubs on auth success:", err));
     setAppStateWithTransition('app', 1);
     setTimeout(() => {
@@ -1021,6 +1055,8 @@ export default function App() {
     localStorage.removeItem('app_state');
     localStorage.removeItem('auth_token');
     localStorage.removeItem('user_details');
+    setIsQuickLocked(false);
+    quickLockReturnViewRef.current = null;
     clearBiometricData();
     localStorage.removeItem('app_names_list');
     setAppStateWithTransition('login', -1);
@@ -1054,6 +1090,8 @@ export default function App() {
       localStorage.removeItem('auth_token');
       localStorage.removeItem('user_details');
       localStorage.removeItem('app_names_list');
+      setIsQuickLocked(false);
+      quickLockReturnViewRef.current = null;
       clearBiometricData();
       localStorage.removeItem('activeChatId');
       localStorage.removeItem('current_view');
@@ -1151,8 +1189,11 @@ export default function App() {
               className="bg-white dark:bg-zinc-950"
             >
               <WelcomeBack
+                isQuickLock={isQuickLocked}
                 onVerified={handleBiometricWelcomeVerified}
                 onUsePassword={() => {
+                  setIsQuickLocked(false);
+                  quickLockReturnViewRef.current = null;
                   setSkipAutoLoginBiometric(true);
                   setAppStateWithTransition('login', -1);
                 }}
@@ -1205,7 +1246,7 @@ export default function App() {
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
               className="flex flex-col h-full bg-white relative w-full overflow-hidden"
             >
-              <Header setView={changeViewWithTransition} />
+              <Header setView={changeViewWithTransition} onQuickLock={handleQuickLock} />
 
               {/* Active Call Banner Slot between App Header and contents below */}
               <div ref={setCallBannerContainer} className="shrink-0 w-full z-30" />

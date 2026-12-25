@@ -126,17 +126,38 @@ export default function Login({
         if (status && token) {
           triggerHaptic('success');
           saveToken(token);
-          const userDetails = response?.data ?? response?.Data;
-          if (userDetails) {
-            const userImg = response?.imageUrl ?? response?.ImageUrl;
-            if (userImg) {
-              userDetails.imageUrl = userImg;
-              userDetails.ImageUrl = userImg;
-              userDetails.profileImageUrl = userImg;
-              userDetails.ProfileImageUrl = userImg;
-            }
-            saveUserDetails(userDetails);
+          const rawDetails = response?.data ?? response?.Data ?? response?.result ?? response?.Result;
+          const userDetails =
+            rawDetails && typeof rawDetails === 'object'
+              ? { ...rawDetails }
+              : { userName: username };
+          const userImg =
+            response?.imageUrl ??
+            response?.ImageUrl ??
+            response?.profileImageUrl ??
+            response?.ProfileImageUrl ??
+            response?.profileImage ??
+            response?.ProfileImage ??
+            response?.avatarUrl ??
+            response?.AvatarUrl ??
+            userDetails.imageUrl ??
+            userDetails.ImageUrl ??
+            userDetails.profileImageUrl ??
+            userDetails.ProfileImageUrl ??
+            userDetails.profileImage ??
+            userDetails.ProfileImage ??
+            userDetails.avatarUrl ??
+            userDetails.AvatarUrl;
+          if (userImg) {
+            userDetails.imageUrl = userImg;
+            userDetails.ImageUrl = userImg;
+            userDetails.profileImageUrl = userImg;
+            userDetails.ProfileImageUrl = userImg;
           }
+          if (!userDetails.userName && !userDetails.UserName) {
+            userDetails.userName = username;
+          }
+          saveUserDetails(userDetails);
 
           // Fetch App names immediately after login
           try {

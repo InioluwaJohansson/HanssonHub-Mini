@@ -1,3 +1,4 @@
+import { Lock } from 'lucide-react';
 import { ViewType } from './BottomNav';
 import { getUserDetails, getStoredAppNamesList } from '../utils/api';
 import { triggerHaptic } from '../utils/haptics';
@@ -5,7 +6,14 @@ import ShieldHLogo from './ShieldHLogo';
 import { AuthImage } from './AuthMedia';
 import { FilePriority } from '../utils/fileLoader';
 
-export function Header({ setView }: { onLogout?: () => void; setView: (v: ViewType) => void }) {
+export function Header({
+  setView,
+  onQuickLock,
+}: {
+  onLogout?: () => void;
+  onQuickLock?: () => void;
+  setView: (v: ViewType) => void;
+}) {
   const user = getUserDetails();
   const name = user?.fullName || user?.FullName || user?.userName || user?.UserName || 'User';
   const userId = user?.id || user?.Id;
@@ -54,28 +62,45 @@ export function Header({ setView }: { onLogout?: () => void; setView: (v: ViewTy
         <span className="font-black tracking-tight text-zinc-900">Home Security</span>
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          triggerHaptic('light');
-          setView('settings');
-        }}
-        title="Settings"
-        aria-label="Open Settings"
-        className="w-8 h-8 rounded-full bg-[#3b82f6] text-white overflow-hidden border border-black flex justify-center items-center focus:outline-none transition-all hover:bg-blue-600 hover:scale-105 active:scale-95 shadow-sm cursor-pointer"
-      >
-        {image ? (
-          <AuthImage
-            src={image}
-            priority={FilePriority.NORMAL}
-            alt="User profile"
-            className="w-full h-full object-cover"
-            fallback={initialsFallback}
-          />
-        ) : (
-          initialsFallback
+      <div className="flex items-center gap-2.5 shrink-0">
+        {onQuickLock && (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('medium');
+              onQuickLock();
+            }}
+            title="Quick Lock"
+            aria-label="Quick lock app"
+            className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-black dark:border-zinc-500 flex justify-center items-center focus:outline-none transition-all hover:bg-black hover:text-white dark:hover:bg-zinc-100 dark:hover:text-zinc-900 hover:scale-105 active:scale-95 shadow-sm cursor-pointer"
+          >
+            <Lock size={15} strokeWidth={2.5} />
+          </button>
         )}
-      </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setView('settings');
+          }}
+          title="Settings"
+          aria-label="Open Settings"
+          className="w-8 h-8 rounded-full bg-[#3b82f6] text-white overflow-hidden border border-black flex justify-center items-center focus:outline-none transition-all hover:bg-blue-600 hover:scale-105 active:scale-95 shadow-sm cursor-pointer"
+        >
+          {image ? (
+            <AuthImage
+              src={image}
+              priority={FilePriority.NORMAL}
+              alt="User profile"
+              className="w-full h-full object-cover"
+              fallback={initialsFallback}
+            />
+          ) : (
+            initialsFallback
+          )}
+        </button>
+      </div>
     </header>
   );
 }

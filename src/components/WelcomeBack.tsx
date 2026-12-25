@@ -8,6 +8,7 @@ import {
   authenticateBiometric,
   getBiometricStoredToken,
   getBiometricUserProfile,
+  isBiometricEnabled,
   resolveCurrentUserProfile,
   saveBiometricStoredToken,
   BiometricUserProfile,
@@ -18,16 +19,28 @@ import { triggerHaptic } from '../utils/haptics';
 interface WelcomeBackProps {
   onVerified: () => void | Promise<void>;
   onUsePassword: () => void;
+  isQuickLock?: boolean;
 }
 
-export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackProps) {
+export default function WelcomeBack({ onVerified, onUsePassword, isQuickLock = false }: WelcomeBackProps) {
   const [profile] = useState<BiometricUserProfile>(() => {
     const storedProfile = getBiometricUserProfile();
     const userDetails = getUserDetails();
-    if (storedProfile && storedProfile.name) {
-      return storedProfile;
+    const liveResolved = resolveCurrentUserProfile(userDetails);
+    if (storedProfile) {
+      return {
+        ...liveResolved,
+        ...storedProfile,
+        name:
+          storedProfile.name && storedProfile.name !== 'User'
+            ? storedProfile.name
+            : liveResolved.name,
+        userName: storedProfile.userName || liveResolved.userName,
+        imageUrl: storedProfile.imageUrl || liveResolved.imageUrl,
+        cachedAvatarDataUrl: storedProfile.cachedAvatarDataUrl,
+      };
     }
-    return resolveCurrentUserProfile(userDetails);
+    return liveResolved;
   });
 
   const [authMode, setAuthMode] = useState<'fingerprint' | 'pin'>('fingerprint');
@@ -51,7 +64,9 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
     }
 
     try {
-      const bioToken = getBiometricStoredToken();
+      const bioToken = isQuickLock
+        ? (getBiometricStoredToken() || localStorage.getItem('auth_token'))
+        : getBiometricStoredToken();
       if (!bioToken) {
         triggerHaptic('warning');
         setBiometricFailed(true);
@@ -80,7 +95,7 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
       setError('Could not complete fingerprint verification. Try again or use your PIN.');
       setIsVerifying(false);
     }
-  }, [isVerifying, pinLoading, onVerified, profile.name, profile.userName]);
+  }, [isVerifying, pinLoading, onVerified, profile.name, profile.userName, isQuickLock]);
 
   useEffect(() => {
     if (attemptedAutoRef.current) return;
@@ -135,7 +150,9 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
             res?.Result?.Token;
           if (newToken) {
             saveToken(newToken);
-            saveBiometricStoredToken(newToken);
+            if (!isQuickLock || isBiometricEnabled()) {
+              saveBiometricStoredToken(newToken);
+            }
           } else {
             saveToken(bioToken);
           }
@@ -173,7 +190,7 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
         setPinLoading(false);
       }
     }
-  }, [pinCode, pinLoading, onVerified, profile.userDetails]);
+  }, [pinCode, pinLoading, onVerified, profile.userDetails, isQuickLock]);
 
   useEffect(() => {
     if (authMode !== 'pin') return;
@@ -219,47 +236,69 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
           </div>
 
           {/* Saved User Profile Avatar */}
-          <div className="relative mb-4">
-            <div
-              className={`${
-                authMode === 'pin' ? 'w-16 h-16' : 'w-24 h-24'
-              } rounded-full bg-zinc-900 dark:bg-zinc-800 border-2 border-zinc-900 dark:border-zinc-200 shadow-lg overflow-hidden flex items-center justify-center transition-all`}
+          <div className="relative mb-4 flex items-center justify-center">
+            <motion.div
+              aria-hidden="true"
+              animate={{ scale: [0.92, 1.18, 0.92], opacity: [0.32, 0.72, 0.32] }}
+              transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+              className="pointer-events-none absolute -inset-2.5 rounded-full blur-md bg-emerald-400/35 dark:bg-emerald-400/30"
+            />
+            <motion.div
+              aria-hidden="true"
+              animate={{ scale: [0.98, 1.24, 0.98], opacity: [0.55, 0, 0.55] }}
+              transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+              className="pointer-events-none absolute -inset-1 rounded-full border-2 border-emerald-400/45 dark:border-emerald-300/40"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.88 }}
+              animate={{ opacity: 1, scale: [1, 1.055, 1] }}
+              transition={{
+                opacity: { duration: 0.35, ease: 'easeOut' },
+                scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+              }}
+              className="relative"
             >
-              {profile.cachedAvatarDataUrl ? (
-                <img
-                  src={profile.cachedAvatarDataUrl}
-                  alt={displayName}
-                  className="w-full h-full object-cover"
-                />
-              ) : avatarSrc ? (
-                <AuthImage
-                  src={avatarSrc}
-                  priority={FilePriority.NORMAL}
-                  alt={displayName}
-                  className="w-full h-full object-cover"
-                  fallback={
-                    <span className={`${authMode === 'pin' ? 'text-xl' : 'text-3xl'} font-black uppercase text-white select-none`}>
+              <div
+                className={`${
+                  authMode === 'pin' ? 'w-16 h-16' : 'w-24 h-24'
+                } rounded-full bg-zinc-900 dark:bg-zinc-800 border-2 border-zinc-900 dark:border-zinc-200 shadow-[0_0_24px_rgba(16,185,129,0.3)] overflow-hidden flex items-center justify-center transition-all`}
+              >
+                {profile.cachedAvatarDataUrl ? (
+                  <img
+                    src={profile.cachedAvatarDataUrl}
+                    alt={displayName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : avatarSrc ? (
+                  <AuthImage
+                    src={avatarSrc}
+                    priority={FilePriority.NORMAL}
+                    alt={displayName}
+                    className="w-full h-full object-cover"
+                    fallback={
+                      <span className={`${authMode === 'pin' ? 'text-xl' : 'text-3xl'} font-black uppercase text-white select-none`}>
+                        {displayName.charAt(0)}
+                      </span>
+                    }
+                  />
+                ) : (
+                  authMode === 'pin' ? (
+                    <span className="text-xl font-black uppercase text-white select-none">
                       {displayName.charAt(0)}
                     </span>
-                  }
-                />
-              ) : (
-                authMode === 'pin' ? (
-                  <span className="text-xl font-black uppercase text-white select-none">
-                    {displayName.charAt(0)}
-                  </span>
-                ) : (
-                  initialsFallback
-                )
-              )}
-            </div>
-            <div className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-emerald-600 border-2 border-white dark:border-zinc-900 flex items-center justify-center text-white shadow-sm">
-              {authMode === 'pin' ? <KeyRound size={13} /> : <ShieldCheck size={15} />}
-            </div>
+                  ) : (
+                    initialsFallback
+                  )
+                )}
+              </div>
+              <div className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-emerald-600 border-2 border-white dark:border-zinc-900 flex items-center justify-center text-white shadow-sm">
+                {authMode === 'pin' ? <KeyRound size={13} /> : <ShieldCheck size={15} />}
+              </div>
+            </motion.div>
           </div>
 
           <p className="text-xs font-bold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
-            Welcome back
+            {isQuickLock ? 'App locked' : 'Welcome back'}
           </p>
           <h2 className="text-2xl font-black text-zinc-900 dark:text-zinc-100 mt-1 truncate max-w-full">
             {displayName}
@@ -273,7 +312,9 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
           {authMode === 'fingerprint' ? (
             <>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-4 mb-6 leading-relaxed max-w-[260px]">
-                Verify your fingerprint to unlock your Home Security dashboard.
+                {isQuickLock
+                  ? 'Verify your fingerprint to unlock Home Security.'
+                  : 'Verify your fingerprint to unlock your Home Security dashboard.'}
               </p>
 
               <button
@@ -320,7 +361,9 @@ export default function WelcomeBack({ onVerified, onUsePassword }: WelcomeBackPr
           ) : (
             <div className="w-full flex flex-col items-center mt-3">
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-4 leading-relaxed max-w-[260px]">
-                Enter your 6-digit security PIN to unlock your Home Security dashboard.
+                {isQuickLock
+                  ? 'Enter your 6-digit security PIN to unlock Home Security.'
+                  : 'Enter your 6-digit security PIN to unlock your Home Security dashboard.'}
               </p>
 
               {/* 6-digit PIN Indicator Boxes */}

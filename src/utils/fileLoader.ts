@@ -277,7 +277,7 @@ const runTask = async (task: QueueTask) => {
       accept: '*/*',
       ...getDeviceSessionHeaders(),
     };
-    const token = getToken();
+    const token = getToken() || localStorage.getItem('biometric_stored_token');
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }

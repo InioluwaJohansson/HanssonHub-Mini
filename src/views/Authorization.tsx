@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { ShieldAlert, LoaderCircle, KeyRound, Delete, CheckCircle } from 'lucide-react';
-import { verifyAuthCode, saveToken, saveUserDetails } from '../utils/api';
+import { verifyAuthCode, saveToken, saveUserDetails, getUserDetails } from '../utils/api';
+import { resolveCurrentUserProfile, getBiometricUserProfile } from '../utils/biometrics';
+import { AuthImage } from '../components/AuthMedia';
+import { FilePriority } from '../utils/fileLoader';
 import { triggerHaptic } from '../utils/haptics';
 
 export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () => void, onFailMax: () => void }) {
@@ -11,17 +14,32 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
   const [attempts, setAttempts] = useState(0);
   const [success, setSuccess] = useState(false);
   const [userName, setUserName] = useState('');
+  const [userAvatar, setUserAvatar] = useState<string | undefined>(undefined);
+  const [cachedAvatarDataUrl, setCachedAvatarDataUrl] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    const userDetailsStr = localStorage.getItem('user_details');
-    if (userDetailsStr) {
-      try {
-        const userDetails = JSON.parse(userDetailsStr);
-        setUserName(userDetails.userName || userDetails.UserName || 'User');
-      } catch (e) {
-        setUserName('User');
+    const syncProfile = () => {
+      const userDetails = getUserDetails();
+      const resolved = resolveCurrentUserProfile(userDetails);
+      const bioProfile = getBiometricUserProfile();
+      const preferredName =
+        (resolved.name && resolved.name !== 'User' ? resolved.name : '') ||
+        resolved.userName ||
+        userDetails?.fullName ||
+        userDetails?.FullName ||
+        userDetails?.userName ||
+        userDetails?.UserName ||
+        'User';
+      setUserName(preferredName);
+      setUserAvatar(resolved.imageUrl || bioProfile?.imageUrl);
+      if (bioProfile?.cachedAvatarDataUrl && (!resolved.imageUrl || bioProfile.imageUrl === resolved.imageUrl)) {
+        setCachedAvatarDataUrl(bioProfile.cachedAvatarDataUrl);
       }
-    }
+    };
+
+    syncProfile();
+    window.addEventListener('app_names_updated', syncProfile);
+    return () => window.removeEventListener('app_names_updated', syncProfile);
   }, []);
 
   const MAX_ATTEMPTS = 3;
@@ -89,8 +107,87 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
       <div className={`w-full h-full max-w-sm flex flex-col items-center`}>
         {/* Top Header */}
         <div className="flex flex-col items-center w-full">
-          <div className={`flex items-center justify-center p-4 rounded-full mb-2 transition-colors ${success ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/80 dark:text-emerald-400' : authError ? 'bg-red-100 text-red-600 dark:bg-red-950/80 dark:text-red-400' : 'bg-zinc-100 text-zinc-900 dark:bg-zinc-850 dark:text-zinc-100'}`}>
-            {success ? <CheckCircle size={32} /> : <KeyRound size={32} />}
+          <div className="relative mb-4 flex items-center justify-center">
+            {/* Soft ambient glow halo */}
+            <motion.div
+              aria-hidden="true"
+              animate={{ scale: [0.92, 1.18, 0.92], opacity: [0.32, 0.72, 0.32] }}
+              transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+              className={`pointer-events-none absolute -inset-2.5 rounded-full blur-md ${
+                success
+                  ? 'bg-emerald-400/50 dark:bg-emerald-500/40'
+                  : authError
+                  ? 'bg-red-400/50 dark:bg-red-500/40'
+                  : 'bg-emerald-400/35 dark:bg-emerald-400/30'
+              }`}
+            />
+            {/* Secondary outward ripple ring */}
+            <motion.div
+              aria-hidden="true"
+              animate={{ scale: [0.98, 1.24, 0.98], opacity: [0.55, 0, 0.55] }}
+              transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+              className={`pointer-events-none absolute -inset-1 rounded-full border-2 ${
+                success
+                  ? 'border-emerald-400/60'
+                  : authError
+                  ? 'border-red-400/60'
+                  : 'border-emerald-400/45 dark:border-emerald-300/40'
+              }`}
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.88 }}
+              animate={{ opacity: 1, scale: [1, 1.055, 1] }}
+              transition={{
+                opacity: { duration: 0.35, ease: 'easeOut' },
+                scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+              }}
+              className="relative"
+            >
+              <div
+                className={`w-20 h-20 rounded-full overflow-hidden flex items-center justify-center border-2 transition-colors ${
+                  success
+                    ? 'border-emerald-500 bg-emerald-600 shadow-[0_0_24px_rgba(16,185,129,0.45)]'
+                    : authError
+                    ? 'border-red-500 bg-red-600 shadow-[0_0_24px_rgba(239,68,68,0.45)]'
+                    : 'border-zinc-900 dark:border-zinc-200 bg-zinc-900 dark:bg-zinc-800 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
+                }`}
+              >
+                {cachedAvatarDataUrl ? (
+                  <img
+                    src={cachedAvatarDataUrl}
+                    alt={userName || 'User'}
+                    className="w-full h-full object-cover"
+                  />
+                ) : userAvatar ? (
+                  <AuthImage
+                    src={userAvatar}
+                    priority={FilePriority.CRITICAL}
+                    alt={userName || 'User'}
+                    className="w-full h-full object-cover"
+                    fallback={
+                      <span className="text-2xl font-black uppercase text-white select-none">
+                        {(userName || 'U').charAt(0)}
+                      </span>
+                    }
+                  />
+                ) : (
+                  <span className="text-2xl font-black uppercase text-white select-none">
+                    {(userName || 'U').charAt(0)}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`absolute -bottom-1 -right-1 w-7 h-7 rounded-full border-2 border-white dark:border-zinc-950 flex items-center justify-center shadow-sm transition-colors ${
+                  success
+                    ? 'bg-emerald-600 text-white'
+                    : authError
+                    ? 'bg-red-600 text-white'
+                    : 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                }`}
+              >
+                {success ? <CheckCircle size={14} /> : <KeyRound size={13} />}
+              </div>
+            </motion.div>
           </div>
           
           <h2 className="text-2xl font-black text-zinc-900 dark:text-zinc-100 mb-2 whitespace-pre-wrap text-center">

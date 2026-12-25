@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  Search, ChevronLeft, Send, User, MessageCircle, Mic, Paperclip, X, 
+  Search, ChevronLeft, ArrowLeft, Send, User, MessageCircle, Mic, Paperclip, X, 
   Play, Pause, Square, Users, MessageSquarePlus, CheckCheck, UserPlus, 
   CirclePlus, LoaderCircle, Trash2, Edit2, Info, Plus, UserMinus,
   Reply, Forward, Copy, Check, Lock, Calendar, AlertCircle, Repeat,
@@ -1054,12 +1054,7 @@ export default function Chats({
     }
   }, [localStorage.getItem('auth_verified')]);
 
-  const [activeSidebarTab, setActiveSidebarTab] = useState<'chats' | 'calls'>('chats');
   const [callLogs, setCallLogs] = useState<any[]>([]);
-  const [isCallLogsLoading, setIsCallLogsLoading] = useState(false);
-  const [callLogsPage, setCallLogsPage] = useState<number>(1);
-  const [hasMoreCallLogs, setHasMoreCallLogs] = useState<boolean>(true);
-  const [isCallLogsFetchingMore, setIsCallLogsFetchingMore] = useState<boolean>(false);
   const [audioAnalyserData, setAudioAnalyserData] = useState<number[]>(new Array(10).fill(20));
   const [remoteAudioLevels, setRemoteAudioLevels] = useState<{[personId: number]: number[]}>({});
   const [isCallMinimized, setIsCallMinimized] = useState(false);
@@ -1429,9 +1424,6 @@ export default function Chats({
     }
 
     if (page === 1 && !append) {
-      setIsCallLogsLoading(true);
-      setCallLogsPage(1);
-      setHasMoreCallLogs(true);
       try {
         const cached = await getAllData(STORES.LOGS);
         if (Array.isArray(cached) && cached.length > 0) {
@@ -1447,8 +1439,6 @@ export default function Chats({
       } catch (err) {
         console.warn("Failed to load cached call logs", err);
       }
-    } else {
-      setIsCallLogsFetchingMore(true);
     }
 
     try {
@@ -1458,12 +1448,6 @@ export default function Chats({
 
       const data = response?.data ?? response?.Data ?? response ?? [];
       const dataArr = Array.isArray(data) ? data : [];
-      
-      if (dataArr.length < 50) {
-        setHasMoreCallLogs(false);
-      } else {
-        setHasMoreCallLogs(true);
-      }
 
       const normalizedLogs = dataArr.map((log: any) => normalizeCallLogItem(log)).filter(Boolean);
 
@@ -1484,7 +1468,6 @@ export default function Chats({
           }
         });
 
-        setCallLogsPage(page);
         if (!append) {
           checkAndSetOngoingCall(normalizedLogs);
         }
@@ -1493,15 +1476,6 @@ export default function Chats({
       }
     } catch (err) {
       console.error("Failed to fetch call logs", err);
-    } finally {
-      setIsCallLogsLoading(false);
-      setIsCallLogsFetchingMore(false);
-    }
-  };
-
-  const fetchMoreCallLogs = () => {
-    if (hasMoreCallLogs && !isCallLogsLoading && !isCallLogsFetchingMore) {
-      fetchCallLogs(callLogsPage + 1, true);
     }
   };
 
@@ -2713,6 +2687,8 @@ export default function Chats({
   // Modals / Overlays
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showDirectMessage, setShowDirectMessage] = useState(false);
+  const [isSearchingContacts, setIsSearchingContacts] = useState(false);
+  const [contactSearchQuery, setContactSearchQuery] = useState('');
   const [showChatInfo, setShowChatInfo] = useState(false);
 
   // Group creation inputs
@@ -4716,10 +4692,10 @@ export default function Chats({
   // Handle notification to parent wrapper to disable layout frame tabs
   useEffect(() => {
     if (isViewActive) {
-      onChatActive(!!activeChat);
+      onChatActive(!!activeChat || showDirectMessage);
       return () => onChatActive(false);
     }
-  }, [activeChat, onChatActive, isViewActive]);
+  }, [activeChat, showDirectMessage, onChatActive, isViewActive]);
 
   // Update activeChatId in localStorage for notifications
   useEffect(() => {
@@ -6153,45 +6129,16 @@ export default function Chats({
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-3xl font-black text-zinc-800 flex items-center gap-2"><MessageCircle size={28} /> Chats</h3>
               </div>
-              <div className="relative mb-3">
+              <div className="relative mb-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
                 <input 
                   type="text" 
                   autoComplete="off"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={activeSidebarTab === 'chats' ? "Search chats" : "Search call logs"} 
+                  placeholder="Search chats"
                   className="w-full bg-transparent border border-zinc-200 py-2 pl-10 pr-4 text-xs text-zinc-800 outline-none focus:border-black transition-colors rounded-md placeholder-zinc-400 text-black dark:text-white"
                 />
-              </div>
-
-              {/* WhatsApp Segmented Tab Toggle */}
-              <div className="flex bg-zinc-100 dark:bg-zinc-900 p-1 rounded-lg mb-1">
-                <button
-                  onClick={() => setActiveSidebarTab('chats')}
-                  className={`flex-1 py-1.5 rounded-md text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 ${
-                    activeSidebarTab === 'chats'
-                      ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm border border-zinc-200/50 dark:border-zinc-700/50'
-                      : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
-                  }`}
-                >
-                  <MessageCircle size={14} /> Chats
-                </button>
-                <button
-                  onClick={() => {
-                    setActiveSidebarTab('calls');
-                    if (!hasFetchedCallLogsRef.current && !(window as any).__callLogsFetchedOnce) {
-                      fetchCallLogs();
-                    }
-                  }}
-                  className={`flex-1 py-1.5 rounded-md text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 ${
-                    activeSidebarTab === 'calls'
-                      ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm border border-zinc-200/50 dark:border-zinc-700/50'
-                      : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
-                  }`}
-                >
-                  <Phone size={14} /> Call Logs
-                </button>
               </div>
             </div>
 
@@ -6230,16 +6177,6 @@ export default function Chats({
             {/* Chat List Wrapper with Loading state */}
             <div 
               ref={listScrollRef}
-              onScroll={(e) => {
-                if (activeSidebarTab === 'calls') {
-                  const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-                  if (scrollHeight - scrollTop - clientHeight < 120) {
-                    if (hasMoreCallLogs && !isCallLogsLoading && !isCallLogsFetchingMore) {
-                      fetchMoreCallLogs();
-                    }
-                  }
-                }
-              }}
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
@@ -6249,199 +6186,7 @@ export default function Chats({
               onMouseLeave={() => { pullStartRef.current = null; setPullDistance(0); }}
               className="flex-1 overflow-y-auto w-full border-t border-zinc-100 touch-pan-y pb-24"
             >
-              {activeSidebarTab === 'calls' ? (
-                isCallLogsLoading ? (
-                  <div className="flex flex-col items-center justify-center py-20 gap-3 text-zinc-400">
-                    <LoaderCircle className="animate-spin text-emerald-500" size={32} />
-                    <p className="text-xs font-bold uppercase tracking-wider">Loading Call Logs...</p>
-                  </div>
-                ) : callLogs.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-20 px-6 text-center text-zinc-400">
-                    <Phone className="w-12 h-12 text-zinc-300 mb-3 animate-pulse" />
-                    <h4 className="text-sm font-black text-zinc-700 uppercase tracking-wider">No Recent Calls</h4>
-                    <p className="text-xs text-zinc-500 max-w-xs mt-1">Select any chat partner and tap the phone or video icon to start a high-fidelity call.</p>
-                  </div>
-                ) : (
-                  <>
-                    {[...callLogs]
-                      .filter(log => {
-                        if (!searchQuery.trim()) return true;
-                        const foundChat = localChatList.find(c => String(c.id) === String(log.chatId || log.ChatId));
-                        const callerId = log.callerPersonId || log.CallerPersonId;
-                        const isCaller = Number(callerId) === currentUserId;
-                        let partnerId = !isCaller && callerId ? Number(callerId) : null;
-                        if (!partnerId && log.participants?.length > 0) {
-                          const otherP = log.participants.find((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== currentUserId);
-                          if (otherP) partnerId = Number(otherP.personId || otherP.PersonId || otherP.id || otherP.Id);
-                        }
-                        const partnerPerson = partnerId ? availablePersons.find(p => Number(p.id || p.Id) === partnerId) : null;
-                        const displayName = foundChat?.name || log.chatName || log.ChatName || log.groupName || log.GroupName || partnerPerson?.name || partnerPerson?.Name || (partnerId ? `User ${partnerId}` : 'Secure Call');
-                        return displayName.toLowerCase().includes(searchQuery.toLowerCase());
-                      })
-                      .map((log: any, logIdx: number) => {
-                        const isIncoming = log.isIncoming || log.IsIncoming;
-                        const isEnded = log.status === 3 || log.status === 'Ended' || Boolean(log.endedAt || log.EndedAt);
-                        const isMissed = log.isMissed || log.IsMissed || log.status === 4 || log.status === 'Missed' || log.status === 5 || log.status === 'Rejected';
-                        const isVideo = log.type === 2 || log.Type === 2;
-                        const dateStr = log.startedAt || log.StartedAt;
-                        
-                        const foundChat = localChatList.find(c => String(c.id) === String(log.chatId || log.ChatId));
-                        const callerId = log.callerPersonId || log.CallerPersonId;
-                        const isCaller = Number(callerId) === currentUserId;
-                        let partnerId = !isCaller && callerId ? Number(callerId) : null;
-                        if (!partnerId && log.participants?.length > 0) {
-                          const otherP = log.participants.find((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== currentUserId);
-                          if (otherP) partnerId = Number(otherP.personId || otherP.PersonId || otherP.id || otherP.Id);
-                        }
-                        if (!partnerId && foundChat?.participants?.length > 0) {
-                          const otherPart = foundChat.participants.find((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== currentUserId);
-                          if (otherPart) partnerId = Number(otherPart.personId || otherPart.PersonId || otherPart.id || otherPart.Id);
-                        }
-                        const partnerPerson = partnerId ? availablePersons.find(p => Number(p.id || p.Id) === partnerId) : null;
-
-                        const displayName = foundChat?.name || log.chatName || log.ChatName || log.groupName || log.GroupName || partnerPerson?.name || partnerPerson?.Name || (partnerId ? `User ${partnerId}` : 'Secure Call');
-                        const chatImg = foundChat?.imageUrl || foundChat?.ImageUrl || log.imageUrl || log.ImageUrl || log.chatImage || log.ChatImage || partnerPerson?.imageUrl || partnerPerson?.ImageUrl || partnerPerson?.picture;
-                        const formattedDate = formatLogDate(dateStr);
-                        
-                        const isOngoing = !isEnded && !isMissed && (log.status === 1 || log.status === 2 || log.status === 'Ringing' || log.status === 'Connected');
-                        
-                        let statusText = '';
-                        let statusColor = 'text-zinc-500';
-                        if (log.status === 1 || log.status === 'Ringing') {
-                          statusText = 'Ringing';
-                          statusColor = 'text-amber-600 font-bold animate-pulse';
-                        } else if (log.status === 2 || log.status === 'Connected') {
-                          statusText = 'Connected';
-                          statusColor = 'text-emerald-600 font-bold';
-                        } else if (log.status === 3 || log.status === 'Ended') {
-                          statusText = 'Ended';
-                          statusColor = 'text-zinc-500';
-                        } else if (log.status === 4 || log.status === 'Missed') {
-                          statusText = 'Missed';
-                          statusColor = 'text-rose-500 font-bold';
-                        } else if (log.status === 5 || log.status === 'Rejected') {
-                          statusText = 'Rejected';
-                          statusColor = 'text-rose-600 font-semibold';
-                        } else {
-                          statusText = isIncoming ? (isMissed ? 'Missed' : 'Answered') : 'Completed';
-                          statusColor = isMissed ? 'text-rose-500 font-bold' : 'text-zinc-500';
-                        }
-
-                        return (
-                          <div 
-                            key={log.id ? `call-log-${log.id}` : log.Id ? `call-log-${log.Id}` : `call-log-idx-${logIdx}`}
-                            className="flex items-center justify-between p-4 border-b border-zinc-100 hover:bg-zinc-50 transition-colors gap-3"
-                          >
-                            <div className="flex items-center gap-3 flex-1 min-w-0">
-                              <div className="w-10 h-10 rounded-full bg-zinc-100 flex items-center justify-center border border-zinc-200 text-zinc-700 font-extrabold relative overflow-hidden shrink-0">
-                                {chatImg ? (
-                                  <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{displayName ? displayName.charAt(0).toUpperCase() : '?'}</span>} />
-                                ) : (
-                                  displayName ? displayName.charAt(0).toUpperCase() : '?'
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <h4 className="font-bold text-sm text-zinc-800 truncate leading-snug">{displayName}</h4>
-                                <div className="flex items-center gap-1 mt-0.5">
-                                  {isIncoming ? (
-                                    isMissed ? (
-                                      <ArrowDownLeft size={14} className="text-rose-500 shrink-0" />
-                                    ) : (
-                                      <ArrowDownLeft size={14} className="text-emerald-500 shrink-0" />
-                                    )
-                                  ) : (
-                                    <ArrowUpRight size={14} className="text-zinc-400 shrink-0" />
-                                  )}
-                                  <span className={`text-[10px] truncate ${statusColor}`}>
-                                    {isIncoming ? 'Incoming' : 'Outgoing'} • {statusText}
-                                    {` • ${formatCallDuration(log.duration || 0)}`}
-                                    {formattedDate && ` • ${formattedDate}`}
-                                  </span>
-                                </div>
-
-                                {/* Participant lists for Group calls or multi-participant logs */}
-                                {log.participants && log.participants.length > 0 && (
-                                  <div className="flex flex-wrap gap-1.5 mt-2">
-                                    {log.participants.map((p: any, idx: number) => {
-                                      const pId = p.personId || p.PersonId || p.id || p.Id;
-                                      const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(pId));
-                                      const pName = Number(pId) === Number(currentUserId) ? "You" : (personDetails?.name || personDetails?.Name || `User ${pId}`);
-                                      const pStatus = p.status !== undefined ? p.status : p.Status;
-                                      
-                                      let badgeColor = "bg-zinc-50 text-zinc-500 border-zinc-100";
-                                      let statusLabel = "Ringing";
-                                      
-                                      if (pStatus === 1 || pStatus === "Ringing") {
-                                        statusLabel = "Ringing";
-                                        badgeColor = "bg-amber-50/80 text-amber-600 border-amber-100/50";
-                                      } else if (pStatus === 2 || pStatus === "Connected") {
-                                        statusLabel = "Joined";
-                                        badgeColor = "bg-emerald-50/80 text-emerald-600 border-emerald-100/50";
-                                      } else if (pStatus === 3 || pStatus === "Ended") {
-                                        statusLabel = "Ended";
-                                        badgeColor = "bg-zinc-50 text-zinc-500 border-zinc-200/50";
-                                      } else if (pStatus === 4 || pStatus === "Missed") {
-                                        statusLabel = "Missed";
-                                        badgeColor = "bg-orange-50/80 text-orange-600 border-orange-100/50";
-                                      } else if (pStatus === 5 || pStatus === "Rejected") {
-                                        statusLabel = "Declined";
-                                        badgeColor = "bg-rose-50/80 text-rose-600 border-rose-100/50";
-                                      }
-                                      
-                                      return (
-                                        <span 
-                                          key={pId || idx}
-                                          className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded border ${badgeColor} flex items-center gap-1`}
-                                        >
-                                          <span className="max-w-[70px] truncate">{pName}</span>
-                                          <span className="opacity-40">•</span>
-                                          <span>{statusLabel}</span>
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            
-                            {isOngoing && !isEnded && !isMissed ? (
-                              <button
-                                onClick={() => joinCallFromLog(log)}
-                                className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white text-xs font-black uppercase tracking-wider rounded-full transition-all flex items-center gap-1 shadow-sm shrink-0 border border-emerald-600 animate-pulse"
-                                title="Join active call"
-                              >
-                                <PhoneCall size={12} className="animate-bounce" />
-                                <span>Join</span>
-                              </button>
-                            ) : (
-                              <button
-                                onClick={async () => {
-                                  const foundChat = localChatList.find(c => String(c.id) === String(log.chatId || log.ChatId));
-                                  if (foundChat) {
-                                    setActiveChat(foundChat);
-                                    handleTriggerStartCall(isVideo ? 2 : 1, foundChat);
-                                  } else {
-                                    triggerToast("Open the chat to call this user.");
-                                  }
-                                }}
-                                className="p-2 bg-zinc-50 hover:bg-emerald-50 text-zinc-500 hover:text-emerald-600 rounded-full transition-all border border-zinc-200"
-                                title="Call back"
-                              >
-                                {isVideo ? <Video size={16} /> : <Phone size={16} />}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    {isCallLogsFetchingMore && (
-                      <div className="flex items-center justify-center py-4 gap-2 text-zinc-400 border-b border-zinc-100">
-                        <LoaderCircle className="animate-spin text-emerald-500" size={18} />
-                        <span className="text-xs font-semibold">Loading more calls...</span>
-                      </div>
-                    )}
-                  </>
-                )
-              ) : (
+              {(
                 isChatsLoading && !isRefreshing ? (
                   <div className="flex flex-col items-center justify-center py-20 gap-3 text-zinc-400">
                     <LoaderCircle className="animate-spin text-black" size={32} />
@@ -6899,6 +6644,7 @@ export default function Chats({
                       
                       return {
                         ...msg,
+                        itemType: 'message' as const,
                         replyTo: {
                           id: finalReplyId,
                           text: displayText,
@@ -6906,10 +6652,93 @@ export default function Chats({
                         }
                       };
                     }
-                    return msg;
+                    return {
+                      ...msg,
+                      itemType: 'message' as const,
+                    };
                   });
 
-                  const sorted = [...resolved].sort((a, b) => {
+                  // Match call logs belonging to the current chat and convert them into inline timeline items
+                  const activePartnerObj = activeChat && !activeChat.isGroup
+                    ? activeChat.participants?.find((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId))
+                    : null;
+                  const activePartnerId = activePartnerObj
+                    ? Number(activePartnerObj.personId || activePartnerObj.PersonId || activePartnerObj.id || activePartnerObj.Id)
+                    : Number(activeChat?.personId || activeChat?.PartnerId || activeChat?.partnerId || 0);
+
+                  const seenCallIds = new Set<string>();
+                  const chatCallItems = (callLogs || [])
+                    .filter((log: any) => {
+                      if (!log || !activeChat) return false;
+                      const callIdStr = String(log.id || log.Id || log.callId || log.CallId || '');
+                      if (callIdStr && seenCallIds.has(callIdStr)) return false;
+
+                      const logChatId = log.chatId ?? log.ChatId;
+                      let matches = false;
+                      if (logChatId !== undefined && logChatId !== null && String(logChatId) !== '0' && String(logChatId) === String(activeChat.id)) {
+                        matches = true;
+                      } else if (!activeChat.isGroup && !log.isGroup && activePartnerId > 0) {
+                        const callerId = Number(log.callerPersonId || log.CallerPersonId || 0);
+                        const hasPartnerParticipant = Array.isArray(log.participants) && log.participants.some(
+                          (p: any) => Number(p.personId || p.PersonId || p.id || p.Id) === activePartnerId
+                        );
+                        if (callerId === activePartnerId || hasPartnerParticipant) {
+                          matches = true;
+                        }
+                      }
+                      if (matches && callIdStr) {
+                        seenCallIds.add(callIdStr);
+                      }
+                      return matches;
+                    })
+                    .map((log: any, idx: number) => {
+                      const callerId = Number(log.callerPersonId || log.CallerPersonId || 0);
+                      const isMe = callerId > 0 ? callerId === Number(currentUserId) : !(log.isIncoming || log.IsIncoming);
+                      const isIncoming = !isMe;
+                      const isVideo = log.type === 2 || log.Type === 2;
+                      const isEnded = log.status === 3 || log.status === 'Ended' || Boolean(log.endedAt || log.EndedAt);
+                      const isMissed = log.isMissed || log.IsMissed || log.status === 4 || log.status === 'Missed' || log.status === 5 || log.status === 'Rejected';
+                      const isOngoing = !isEnded && !isMissed && (log.status === 0 || log.status === 1 || log.status === 2 || log.status === 'Initiated' || log.status === 'Ringing' || log.status === 'Connected');
+                      const sentAt = log.startedAt || log.StartedAt || log.endedAt || log.EndedAt || new Date().toISOString();
+                      const parsedDate = parseServerDate(sentAt);
+                      const timeStr = !isNaN(parsedDate.getTime())
+                        ? parsedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : '';
+
+                      let callTitle = isVideo ? 'Video call' : 'Voice call';
+                      if (log.status === 4 || log.status === 'Missed') {
+                        callTitle = isMe ? (isVideo ? 'No answer' : 'No answer') : (isVideo ? 'Missed video call' : 'Missed voice call');
+                      } else if (log.status === 5 || log.status === 'Rejected') {
+                        callTitle = isVideo ? 'Declined video call' : 'Declined voice call';
+                      } else if (isOngoing) {
+                        callTitle = log.status === 2 || log.status === 'Connected'
+                          ? (isVideo ? 'Ongoing video call' : 'Ongoing voice call')
+                          : (isVideo ? 'Ringing video call' : 'Ringing voice call');
+                      }
+
+                      const callCaller = availablePersons.find((ap: any) => Number(ap.id || ap.Id) === callerId);
+                      const callerName = isMe ? 'You' : (callCaller?.name || callCaller?.Name || activeChat.name);
+
+                      return {
+                        id: `call-${log.id || log.Id || log.callId || log.CallId || idx}`,
+                        itemType: 'call_log' as const,
+                        log,
+                        isMe,
+                        isIncoming,
+                        isVideo,
+                        isEnded,
+                        isMissed,
+                        isOngoing,
+                        sentAt,
+                        time: timeStr,
+                        callTitle,
+                        senderName: callerName,
+                        senderPersonId: callerId,
+                        text: `${callTitle} ${callerName} ${formatCallDuration(log.duration || 0)}`,
+                      };
+                    });
+
+                  const sorted = [...resolved, ...chatCallItems].sort((a, b) => {
                     const dateA = parseServerDate(a.sentAt || a.SentAt || 0).getTime();
                     const dateB = parseServerDate(b.sentAt || b.SentAt || 0).getTime();
                     if (dateA !== dateB) return dateA - dateB;
@@ -6919,7 +6748,7 @@ export default function Chats({
                   });
 
                   const filtered = messageSearchQuery.trim()
-                    ? sorted.filter(m => m.text?.toLowerCase().includes(messageSearchQuery.toLowerCase()))
+                    ? sorted.filter((m: any) => m.text?.toLowerCase().includes(messageSearchQuery.toLowerCase()))
                     : sorted;
 
                   if (messageSearchQuery.trim() && filtered.length === 0) {
@@ -6939,8 +6768,8 @@ export default function Chats({
                   let firstUnreadId: string | null = null;
                   if (myReadAt && !messageSearchQuery.trim()) {
                     const myReadTime = parseServerDate(myReadAt).getTime();
-                    const firstUnread = sorted.find(m => {
-                      if (m.isMe) return false;
+                    const firstUnread = sorted.find((m: any) => {
+                      if (m.itemType !== 'message' || m.isMe) return false;
                       const sentTime = parseServerDate(m.sentAt || m.SentAt || 0).getTime();
                       return sentTime > myReadTime;
                     });
@@ -6950,12 +6779,143 @@ export default function Chats({
                   }
 
                   let lastDateStr = '';
-                  return filtered.map((msg, msgIdx) => {
-                    const msgDate = parseServerDate(msg.sentAt);
+                  return filtered.map((item: any, msgIdx: number) => {
+                    const msgDate = parseServerDate(item.sentAt);
                     const msgDateStr = msgDate.toDateString();
                     const showDivider = msgDateStr !== lastDateStr;
                     lastDateStr = msgDateStr;
 
+                    if (item.itemType === 'call_log') {
+                      const { log, isMe, isIncoming, isVideo, isEnded, isMissed, isOngoing, callTitle, time } = item;
+                      const durationSecs = Number(log.duration || 0);
+                      const hasDuration = durationSecs > 0;
+                      let subLabel = isIncoming ? 'Incoming' : 'Outgoing';
+                      if (isOngoing) {
+                        subLabel = log.status === 2 || log.status === 'Connected' ? 'Tap to join' : 'Calling...';
+                      } else if (log.status === 5 || log.status === 'Rejected') {
+                        subLabel = 'Declined';
+                      } else if (isMissed) {
+                        subLabel = isMe ? 'Unanswered' : 'Tap to call back';
+                      } else if (hasDuration) {
+                        subLabel = formatCallDuration(durationSecs);
+                      } else {
+                        subLabel = isIncoming ? 'Answered' : 'Ended';
+                      }
+
+                      return (
+                        <React.Fragment key={item.id || `call-msg-idx-${msgIdx}`}>
+                          {showDivider && (
+                            <div className="flex justify-center my-3 select-none animate-fade-in w-full">
+                              <span className="bg-white/95 dark:bg-zinc-800/95 border border-zinc-200 dark:border-zinc-700 px-3 py-1 text-zinc-600 dark:text-zinc-300 text-[10px] font-bold rounded-full shadow-sm uppercase tracking-wider flex items-center gap-1.5">
+                                <Calendar size={11} className="text-zinc-500 dark:text-zinc-400" />
+                                {getPartitionLabel(msgDateStr)}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className={`flex items-center w-full px-1 ${isMe ? 'justify-end' : 'justify-start'}`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isOngoing && !isEnded && !isMissed) {
+                                  joinCallFromLog(log);
+                                } else {
+                                  handleTriggerStartCall(isVideo ? 2 : 1, activeChat);
+                                }
+                              }}
+                              style={isMe ? { backgroundColor: chatThemeColor, borderColor: chatThemeColor } : undefined}
+                              className={`px-3 py-2.5 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[200px] text-left relative border transition-transform active:scale-[0.99] cursor-pointer ${
+                                isMe
+                                  ? 'text-white'
+                                  : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
+                              }`}
+                            >
+                              {!isMe && activeChat.isGroup && (
+                                <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1.5 leading-tight">
+                                  {item.senderName}
+                                </p>
+                              )}
+                              <div className="flex items-center gap-3">
+                                <div
+                                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                                    isMissed
+                                      ? isMe
+                                        ? 'bg-rose-500/30 text-rose-100'
+                                        : 'bg-rose-50 dark:bg-rose-950/60 text-rose-500'
+                                      : isOngoing
+                                      ? isMe
+                                        ? 'bg-white/25 text-white'
+                                        : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                                      : isMe
+                                      ? 'bg-white/15 text-white'
+                                      : 'bg-zinc-100 dark:bg-white/10 text-zinc-700 dark:text-zinc-200'
+                                  }`}
+                                >
+                                  {isOngoing ? (
+                                    <PhoneCall size={18} />
+                                  ) : isVideo ? (
+                                    <Video size={18} />
+                                  ) : (
+                                    <Phone size={18} />
+                                  )}
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <p className={`text-[13.5px] font-semibold leading-snug truncate ${isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>
+                                    {callTitle}
+                                  </p>
+                                  <div className={`flex items-center gap-1 text-[11.5px] mt-0.5 ${isMe ? 'text-white/80' : 'text-[#54656F] dark:text-[#8696A0]'}`}>
+                                    {isIncoming ? (
+                                      <ArrowDownLeft size={12} className={isMissed ? (isMe ? 'text-rose-200' : 'text-rose-500') : (isMe ? 'text-white/90' : 'text-emerald-500')} />
+                                    ) : (
+                                      <ArrowUpRight size={12} className={isMissed ? (isMe ? 'text-rose-200' : 'text-rose-500') : (isMe ? 'text-white/80' : 'text-zinc-400')} />
+                                    )}
+                                    <span className="truncate">{subLabel}</span>
+                                  </div>
+                                </div>
+                                {isOngoing && !isEnded && !isMissed && (
+                                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                                    isMe ? 'bg-white text-zinc-900' : 'bg-emerald-600 text-white'
+                                  }`}>
+                                    Join
+                                  </span>
+                                )}
+                              </div>
+
+                              {activeChat.isGroup && log.participants && log.participants.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-2">
+                                  {log.participants.slice(0, 4).map((p: any, pIdx: number) => {
+                                    const pId = p.personId || p.PersonId || p.id || p.Id;
+                                    const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(pId));
+                                    const pName = Number(pId) === Number(currentUserId) ? 'You' : (personDetails?.name || personDetails?.Name || `User ${pId}`).split(' ')[0];
+                                    return (
+                                      <span
+                                        key={pId || pIdx}
+                                        className={`text-[9.5px] font-semibold px-1.5 py-0.5 rounded ${
+                                          isMe ? 'bg-white/15 text-white/90' : 'bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300'
+                                        }`}
+                                      >
+                                        {pName}
+                                      </span>
+                                    );
+                                  })}
+                                  {log.participants.length > 4 && (
+                                    <span className={`text-[9.5px] font-semibold px-1.5 py-0.5 rounded ${isMe ? 'bg-white/15 text-white/90' : 'bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300'}`}>
+                                      +{log.participants.length - 4}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className={`flex items-center justify-end gap-1 mt-1 select-none ${isMe ? 'text-white/80' : 'text-[#667781] dark:text-[#8696A0]'}`}>
+                                <p className="text-[10px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{time}</p>
+                              </div>
+                            </button>
+                          </div>
+                        </React.Fragment>
+                      );
+                    }
+
+                    const msg = item;
                     const showUnreadBanner = firstUnreadId && String(msg.id) === firstUnreadId;
                     const chatScope = activeChat?.id ? `chat:${activeChat.id}` : undefined;
 
@@ -7023,7 +6983,7 @@ export default function Chats({
                               highlightedMessageId === String(msg.id)
                                 ? 'bg-amber-100 dark:bg-amber-900/50 border-amber-400 text-zinc-900 dark:text-white ring-4 ring-amber-400/60 scale-[1.02] shadow-md'
                                 : (msg.isMe ? 'text-white' : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]')
-                            } ${msg.isMe ? 'rounded-tr-none' : 'rounded-tl-none'}`}
+                            }`}
                           >
                             
                             {!msg.isMe && activeChat.isGroup && (
@@ -7120,26 +7080,6 @@ export default function Chats({
                                 )
                               )}
                             </div>
-                            {/* Curved WhatsApp corner tail */}
-                            <span
-                              aria-hidden="true"
-                              className={`pointer-events-none absolute top-0 ${
-                                msg.isMe
-                                  ? '-right-[7px]'
-                                  : '-left-[7px] text-[#FFFFFF] dark:text-[#202C33]'
-                              } ${highlightedMessageId === String(msg.id) ? 'opacity-0' : ''}`}
-                              style={msg.isMe ? { color: chatThemeColor } : undefined}
-                            >
-                              {msg.isMe ? (
-                                <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
-                                  <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
-                                </svg>
-                              ) : (
-                                <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
-                                  <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
-                                </svg>
-                              )}
-                            </span>
                           </div>
                           {!msg.isMe && (
                             <button
@@ -7171,19 +7111,11 @@ export default function Chats({
               {activeChat && typingUsers[activeChat.id] && typingUsers[activeChat.id].length > 0 && (
                 <div className="flex justify-start mb-4 px-1 animate-fade-in">
                   <div className="relative">
-                    <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3.5 py-2.5 rounded-2xl rounded-tl-none border border-black/[0.06] dark:border-white/[0.06] shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] flex items-center gap-1.5 min-w-[56px] justify-center">
+                    <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3.5 py-2.5 rounded-2xl border border-black/[0.06] dark:border-white/[0.06] shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] flex items-center gap-1.5 min-w-[56px] justify-center">
                       <div className="w-1.5 h-1.5 bg-[#667781] dark:bg-[#8696A0] rounded-full animate-bounce [animation-delay:-0.3s]"></div>
                       <div className="w-1.5 h-1.5 bg-[#667781] dark:bg-[#8696A0] rounded-full animate-bounce [animation-delay:-0.15s]"></div>
                       <div className="w-1.5 h-1.5 bg-[#667781] dark:bg-[#8696A0] rounded-full animate-bounce"></div>
                     </div>
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-0 -left-[7px] text-[#FFFFFF] dark:text-[#202C33]"
-                    >
-                      <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
-                        <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
-                      </svg>
-                    </span>
                   </div>
                 </div>
               )}
@@ -8064,6 +7996,9 @@ export default function Chats({
                      setNewGroupImage(null);
                      setGroupImagePreview(null);
                      setShowCreateGroup(false);
+                     setShowDirectMessage(false);
+                     setIsSearchingContacts(false);
+                     setContactSearchQuery('');
                    } catch (err: any) {
                      setChatGroupError(err?.response?.data?.message || err?.message || 'Failed to create group');
                    } finally {
@@ -8140,100 +8075,220 @@ export default function Chats({
         )}
       </AnimatePresence>
 
-      {/* Direct Message Modal */}
+      {/* WhatsApp-style Select Contact Full-Page Overlay */}
       <AnimatePresence>
-        {showDirectMessage && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
-          >
-            <motion.div 
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-3xl p-6 w-full max-w-sm flex flex-col shadow-2xl relative border-2 border-zinc-200"
+        {showDirectMessage && (() => {
+          const allContacts = [...availablePersons]
+            .filter(p => Number(p.id || p.Id) !== Number(currentUserId))
+            .sort((a, b) => {
+              const nameA = (a.name || a.Name || '').toLowerCase();
+              const nameB = (b.name || b.Name || '').toLowerCase();
+              return nameA.localeCompare(nameB);
+            });
+          const filteredContacts = contactSearchQuery.trim()
+            ? allContacts.filter(p => {
+                const name = (p.name || p.Name || `User #${p.id || p.Id}`).toLowerCase();
+                return name.includes(contactSearchQuery.trim().toLowerCase());
+              })
+            : allContacts;
+
+          const closeSelectContact = () => {
+            setShowDirectMessage(false);
+            setIsSearchingContacts(false);
+            setContactSearchQuery('');
+            setChatDirectError('');
+          };
+
+          return (
+            <motion.div
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 24 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 32 }}
+              className="absolute inset-0 z-[90] flex flex-col bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100"
             >
-              <button onClick={() => setShowDirectMessage(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-800"><X size={20}/></button>
-              <h2 className="text-xl font-black text-zinc-900 mb-4 tracking-tight flex items-center gap-2"><UserPlus size={20}/> Message User</h2>
-              
-              <div className="flex-1 overflow-y-auto max-h-[50vh] flex flex-col gap-2 mb-6 p-1">
-                {availablePersons.filter(p => (p.id || p.Id) !== currentUserId).map(person => {
-                  const pId = person.id || person.Id;
-                  const pName = person.name || person.Name || `User #${pId}`;
-                  const isSelected = newDirectUserId === pId;
-                  return (
-                    <div 
-                      key={pId}
-                      onClick={async () => {
-                        if (isCreatingDirect) return;
-                        setNewDirectUserId(pId);
-                        setChatDirectError('');
-                        setIsCreatingDirect(true);
-                        try {
-                          const res = await createDirectChat(pId);
-                          console.log('CreateDirectChatDto Success:', res);
-                          
-                          // Refetch the chat list and select the newest room
-                          const chats = await fetchChats();
-                          // Find the matching chat from list or use the response dto
-                          const newChat = chats?.find((c: any) => c.id === res.id?.toString() || c.id === res.Id?.toString()) 
-                             || {
-                               id: res.id?.toString() ?? res.Id?.toString(),
-                               name: res.name || res.Name || pName,
-                               lastMessage: '',
-                               time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                               unread: 0,
-                               isGroup: false,
-                               participants: res.participants || res.Participants || []
-                             };
-                          setActiveChat(newChat);
-
-                          setNewDirectUserId(null);
-                          setShowDirectMessage(false);
-                        } catch (err: any) {
-                          setChatDirectError(err?.response?.data?.message || err?.message || 'Failed to create direct chat');
-                        } finally {
-                          setIsCreatingDirect(false);
-                        }
+              {/* Header */}
+              <header className="h-16 px-2 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-between gap-2 shrink-0">
+                {isSearchingContacts ? (
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSearchingContacts(false);
+                        setContactSearchQuery('');
                       }}
-                      className={`flex items-center gap-3 p-3 rounded-2xl border-2 cursor-pointer transition-all active:scale-[0.98] ${
-                        isSelected ? 'border-black bg-black text-white' : 'border-zinc-100 hover:border-zinc-300 bg-white text-zinc-800'
-                      }`}
+                      className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                      aria-label="Close contact search"
                     >
-                      <div className={`w-10 h-10 rounded-full overflow-hidden flex items-center justify-center font-black ${
-                        isSelected ? 'bg-white/20' : 'bg-zinc-100 text-zinc-600'
-                      }`}>
-                        {person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl ? (
-                          <AuthImage 
-                            src={person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl} 
-                            alt={pName} 
-                            className="w-full h-full object-cover" 
-                            priority={FilePriority.LOW}
-                            fallback={<span>{pName.charAt(0).toUpperCase()}</span>}
-                          />
-                        ) : (
-                          pName.charAt(0).toUpperCase()
-                        )}
+                      <ArrowLeft size={21} />
+                    </button>
+                    <input
+                      type="text"
+                      autoFocus
+                      autoComplete="off"
+                      value={contactSearchQuery}
+                      onChange={(e) => setContactSearchQuery(e.target.value)}
+                      placeholder="Search contacts..."
+                      className="flex-1 min-w-0 bg-transparent border-0 text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none py-2"
+                    />
+                    {contactSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setContactSearchQuery('')}
+                        className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shrink-0 cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X size={18} />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={closeSelectContact}
+                        className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                        aria-label="Back to chats"
+                      >
+                        <ArrowLeft size={21} />
+                      </button>
+                      <div className="min-w-0">
+                        <h2 className="text-[17px] font-bold text-zinc-900 dark:text-zinc-100 leading-tight truncate">
+                          Select contact
+                        </h2>
+                        <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 leading-tight">
+                          {allContacts.length} {allContacts.length === 1 ? 'contact' : 'contacts'}
+                        </p>
                       </div>
-                      <span className="font-bold text-sm tracking-tight flex-1">{pName}</span>
-                      {isSelected && isCreatingDirect ? (
-                         <LoaderCircle className="animate-spin text-white" size={18} />
-                      ) : (
-                         isSelected && <span className="ml-auto font-black">✓</span>
-                      )}
                     </div>
-                  );
-                })}
-              </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsSearchingContacts(true)}
+                      className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                      aria-label="Search contacts"
+                    >
+                      <Search size={20} />
+                    </button>
+                  </>
+                )}
+              </header>
 
-              {chatDirectError && (
-                <p className="text-xs font-bold text-red-500 mb-2 truncate">{chatDirectError}</p>
-              )}
+              {/* Overlay Body */}
+              <div className="flex-1 overflow-y-auto bg-white dark:bg-zinc-950 pb-6">
+                {!isSearchingContacts && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setNewGroupParticipants([currentUserId]);
+                      setShowCreateGroup(true);
+                    }}
+                    className="w-full flex items-center gap-3.5 px-4 py-3 min-h-[64px] hover:bg-zinc-50 dark:hover:bg-zinc-900 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors text-left cursor-pointer border-b border-zinc-100 dark:border-zinc-900"
+                  >
+                    <div
+                      style={{ backgroundColor: chatThemeColor }}
+                      className="w-11 h-11 rounded-full text-white flex items-center justify-center shrink-0 shadow-sm"
+                    >
+                      <Users size={20} />
+                    </div>
+                    <span className="text-[15px] font-bold text-zinc-900 dark:text-zinc-100">
+                      New group
+                    </span>
+                  </button>
+                )}
+
+                <div className="px-4 pt-4 pb-2">
+                  <h3 className="text-xs font-bold text-zinc-500 dark:text-zinc-400 tracking-wide">
+                    Contacts
+                  </h3>
+                </div>
+
+                {chatDirectError && (
+                  <div className="mx-4 mb-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-semibold text-red-600 dark:text-red-400">
+                    {chatDirectError}
+                  </div>
+                )}
+
+                {filteredContacts.length === 0 ? (
+                  <div className="py-16 px-6 text-center text-zinc-400 text-sm font-medium">
+                    {contactSearchQuery.trim()
+                      ? `No contacts found matching "${contactSearchQuery}"`
+                      : 'No contacts available.'}
+                  </div>
+                ) : (
+                  <div className="flex flex-col">
+                    {filteredContacts.map(person => {
+                      const pId = person.id || person.Id;
+                      const pName = person.name || person.Name || `User #${pId}`;
+                      const pImg = person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl;
+                      const isSelected = newDirectUserId === pId;
+
+                      return (
+                        <button
+                          key={pId}
+                          type="button"
+                          disabled={isCreatingDirect}
+                          onClick={async () => {
+                            if (isCreatingDirect) return;
+                            triggerHaptic('light');
+                            setNewDirectUserId(pId);
+                            setChatDirectError('');
+                            setIsCreatingDirect(true);
+                            try {
+                              const res = await createDirectChat(pId);
+                              const chats = await fetchChats();
+                              const newChat = chats?.find((c: any) => c.id === res.id?.toString() || c.id === res.Id?.toString())
+                                || {
+                                  id: res.id?.toString() ?? res.Id?.toString(),
+                                  name: res.name || res.Name || pName,
+                                  lastMessage: '',
+                                  time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                                  unread: 0,
+                                  isGroup: false,
+                                  participants: res.participants || res.Participants || []
+                                };
+                              setActiveChat(newChat);
+                              setNewDirectUserId(null);
+                              closeSelectContact();
+                            } catch (err: any) {
+                              setChatDirectError(err?.response?.data?.message || err?.message || 'Failed to create direct chat');
+                            } finally {
+                              setIsCreatingDirect(false);
+                            }
+                          }}
+                          className="w-full flex items-center gap-3.5 px-4 py-2.5 min-h-[60px] hover:bg-zinc-50 dark:hover:bg-zinc-900 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors text-left cursor-pointer disabled:opacity-70"
+                        >
+                          <div className="w-11 h-11 rounded-full overflow-hidden flex items-center justify-center font-bold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 shrink-0">
+                            {pImg ? (
+                              <AuthImage
+                                src={pImg}
+                                alt={pName}
+                                className="w-full h-full object-cover"
+                                priority={FilePriority.LOW}
+                                fallback={<span>{pName.charAt(0).toUpperCase()}</span>}
+                              />
+                            ) : (
+                              pName.charAt(0).toUpperCase()
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-semibold text-[15px] text-zinc-900 dark:text-zinc-100 truncate">
+                              {pName}
+                            </p>
+                          </div>
+                          {isSelected && isCreatingDirect && (
+                            <LoaderCircle className="animate-spin text-zinc-500 shrink-0" size={18} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </motion.div>
-          </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* Delete Chat Confirmation Modal */}
@@ -8319,7 +8374,7 @@ export default function Chats({
                   overlayMsg.isMe 
                     ? 'text-white' 
                     : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
-                } ${overlayMsg.isMe ? 'rounded-tr-[4px]' : 'rounded-tl-[4px]'} scale-100 z-[160] overflow-visible`}
+                } scale-100 z-[160] overflow-visible`}
               >
                 {!overlayMsg.isMe && activeChat?.isGroup && (
                   <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1 leading-tight">{overlayMsg.senderName}</p>
@@ -8356,27 +8411,6 @@ export default function Chats({
                     <CheckCheck size={13} className={`${getMessageTickColor(overlayMsg)} shrink-0`} />
                   )}
                 </div>
-                
-                {/* Curved WhatsApp corner tail */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute top-0 ${
-                    overlayMsg.isMe
-                      ? '-right-[7px]'
-                      : '-left-[7px] text-[#FFFFFF] dark:text-[#202C33]'
-                  }`}
-                  style={overlayMsg.isMe ? { color: chatThemeColor } : undefined}
-                >
-                  {overlayMsg.isMe ? (
-                    <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
-                      <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
-                    </svg>
-                  ) : (
-                    <svg viewBox="0 0 8 13" width="8" height="13" className="fill-current block">
-                      <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
-                    </svg>
-                  )}
-                </span>
               </div>
             )}
 
