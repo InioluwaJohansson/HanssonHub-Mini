@@ -19,6 +19,8 @@ import {
   getServerTime, parseServerDate, extractServerMessageData
 } from '../utils/api';
 import { AuthImage, AuthVideo, useAuthFile } from '../components/AuthMedia';
+import { WhatsAppVideoPlayer } from '../components/WhatsAppVideoPlayer';
+import { FileTypeDisplay } from '../components/FileTypeDisplay';
 import {
   fetchAuthenticatedFile,
   downloadAuthenticatedFile,
@@ -27,6 +29,14 @@ import {
 } from '../utils/fileLoader';
 import { MessageType } from '../types/chat';
 import { saveData, getData, getAllData, STORES, clearStore } from '../utils/db';
+import {
+  enqueueFailedMessage,
+  getQueuedMessages,
+  getQueuedMessagesForChat,
+  queuedMessageToDisplay,
+  removeQueuedMessage,
+  QueuedOutgoingMessage,
+} from '../utils/chatOutbox';
 import { homeSecurityHubConnection, startHomeSecurityHub } from '../utils/signalr';
 import { 
   playNotificationSound, pauseAllAudio, setCurrentlyPlaying,
@@ -1031,21 +1041,73 @@ export default function Chats({
   const [overlayMessage, setOverlayMessage] = useState<any>(null);
   const [previewItems, setPreviewItems] = useState<any[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
+  const [isDownloadingPreview, setIsDownloadingPreview] = useState(false);
 
   const handleOpenMediaPreview = (items: any[], activeIdx: number) => {
     const formatted = items.map(item => {
       const pointer = getAttachmentFilePointer(item);
+      const isImg = Boolean(item.isImg || item.type === MessageType.Image || (item.contentType && item.contentType.toLowerCase().includes('image')));
+      const isVid = Boolean(!isImg && (item.isVid || item.type === MessageType.Video || (item.contentType && item.contentType.toLowerCase().includes('video'))));
       return {
-        type: (item.isImg || item.type === MessageType.Image || (item.contentType && item.contentType.toLowerCase().includes('image'))) ? 'image' : 'video',
+        type: isImg ? 'image' : isVid ? 'video' : 'file',
         mediaUrl: pointer,
-        fileName: item.fileName || item.FileName || '',
-        contentType: item.contentType || item.ContentType || ''
+        fileName: item.fileName || item.FileName || (isImg ? 'image.jpg' : isVid ? 'video.mp4' : 'file'),
+        contentType: item.contentType || item.ContentType || '',
+        fileSize: Number(item.fileSize ?? item.FileSize ?? 0) || 0,
       };
     });
     setPreviewItems(formatted);
     setPreviewIndex(activeIdx);
     setOverlayMessage(formatted[activeIdx]);
   };
+
+  const handleDownloadPreviewItem = async (item: any) => {
+    if (!item?.mediaUrl || isDownloadingPreview) return;
+    setIsDownloadingPreview(true);
+    triggerHaptic('light');
+    try {
+      const fallbackExt = item.type === 'video' ? 'mp4' : item.type === 'image' ? 'jpg' : 'bin';
+      const downloadName = item.fileName || `${item.type || 'media'}_${Date.now()}.${fallbackExt}`;
+      const rawUrl = String(item.mediaUrl).trim();
+      if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) {
+        const a = document.createElement('a');
+        a.href = rawUrl;
+        a.download = downloadName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } else {
+        await downloadAuthenticatedFile(rawUrl, downloadName);
+      }
+      triggerHaptic('success');
+      triggerToast('Saved to device');
+    } catch (err) {
+      console.error('Failed to download preview media:', err);
+      triggerHaptic('error');
+      triggerToast('Download failed');
+    } finally {
+      setIsDownloadingPreview(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!overlayMessage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOverlayMessage(null);
+      } else if (e.key === 'ArrowLeft' && previewItems.length > 1 && previewIndex > 0) {
+        const prevIdx = previewIndex - 1;
+        setPreviewIndex(prevIdx);
+        setOverlayMessage(previewItems[prevIdx]);
+      } else if (e.key === 'ArrowRight' && previewItems.length > 1 && previewIndex < previewItems.length - 1) {
+        const nextIdx = previewIndex + 1;
+        setPreviewIndex(nextIdx);
+        setOverlayMessage(previewItems[nextIdx]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overlayMessage, previewItems, previewIndex]);
   const swipeTriggeredRef = useRef<boolean>(false);
 
   // User context
@@ -4607,6 +4669,7 @@ export default function Chats({
           })
         ).then(updatedList => {
           setLocalChatList(updatedList);
+          preloadChatsHistoryRef.current(updatedList);
         });
         
         return mapped;
@@ -4811,17 +4874,217 @@ export default function Chats({
     }
   };
 
+  const syncedChatIdsRef = useRef<Set<string>>(new Set());
+  const isPreloadingChatsRef = useRef(false);
+
+  const mapRawServerMessage = (msg: any) => {
+    const parsedDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
+    const msgTypeRaw = msg.type !== undefined ? msg.type : msg.Type;
+    const rawReplyId =
+      msg.replyMessageId ??
+      msg.ReplyMessageId ??
+      msg.replyToMessageId ??
+      msg.ReplyToMessageId ??
+      msg.replyTo?.id ??
+      msg.ReplyTo?.Id;
+    const validReplyId =
+      rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0
+        ? Number(rawReplyId)
+        : undefined;
+
+    return {
+      id: String(msg.id ?? msg.Id ?? ''),
+      text: msg.content || '',
+      time: parsedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      sentAt: parsedDate.toISOString(),
+      isMe: msg.senderPersonId === currentUserId,
+      senderName: msg.senderName || 'Anonymous',
+      type:
+        msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
+        msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
+        msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
+        msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
+        'text',
+      mediaUrl: msg.attachments && msg.attachments.length > 0 ? getAttachmentFilePointer(msg.attachments[0]) : undefined,
+      attachments: msg.attachments || [],
+      replyMessageId: validReplyId,
+      replyToMessageId: validReplyId,
+      replyTo: msg.replyTo || msg.ReplyTo
+    };
+  };
+
+  const getMessageSyncSignature = (m: any): string => {
+    const id = String(m?.id ?? '');
+    const text = String(m?.text ?? m?.content ?? '');
+    const sentAt = String(m?.sentAt ?? '');
+    const del = m?.isDeleted ? '1' : '0';
+    const attCount = Array.isArray(m?.attachments) ? m.attachments.length : 0;
+    const replyId = String(m?.replyMessageId ?? m?.replyToMessageId ?? '');
+    return `${id}|${text}|${sentAt}|${del}|${attCount}|${replyId}`;
+  };
+
+  const sortMessagesChronological = (list: any[]) =>
+    [...list].sort((a, b) => parseServerDate(a?.sentAt).getTime() - parseServerDate(b?.sentAt).getTime());
+
+  const messagesTailMatches = (cachedList: any[], serverList: any[], tailCount = 5): boolean => {
+    const cleanCached = sortMessagesChronological(
+      (cachedList || []).filter((m) => m && !m.isQueuedOutbox && !m.pending && m.status !== 'failed')
+    );
+    const cleanServer = sortMessagesChronological(serverList || []);
+    if (cleanServer.length === 0) return cleanCached.length === 0;
+    if (cleanCached.length === 0) return false;
+
+    const serverTail = cleanServer.slice(-tailCount);
+    const cachedTail = cleanCached.slice(-serverTail.length);
+    if (cachedTail.length !== serverTail.length) return false;
+
+    for (let i = 0; i < serverTail.length; i++) {
+      if (getMessageSyncSignature(cachedTail[i]) !== getMessageSyncSignature(serverTail[i])) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const mergeMessagesWithCache = (
+    cachedList: any[],
+    serverList: any[],
+    queuedItems: QueuedOutgoingMessage[]
+  ) => {
+    const byId = new Map<string, any>();
+    for (const m of cachedList || []) {
+      if (m && !m.isQueuedOutbox && m.status !== 'failed' && m.id !== undefined) {
+        byId.set(String(m.id), m);
+      }
+    }
+    for (const m of serverList || []) {
+      if (m && m.id !== undefined) {
+        byId.set(String(m.id), m);
+      }
+    }
+    const mergedServer = sortMessagesChronological(Array.from(byId.values()));
+    const serverIds = new Set(mergedServer.map((m) => String(m.id)));
+    const queuedDisplay = (queuedItems || [])
+      .filter((item) => !serverIds.has(String(item.tempId)))
+      .map(queuedMessageToDisplay);
+    return [...mergedServer, ...queuedDisplay];
+  };
+
+  const syncChatHistoryWithTailCheck = async (
+    roomId: string,
+    cachedList: any[],
+    expectedLastSentAt?: string
+  ): Promise<{ updated: boolean; list: any[] }> => {
+    const parsedId = parseInt(roomId, 10);
+    if (isNaN(parsedId) || !localStorage.getItem('auth_token')) {
+      return { updated: false, list: cachedList };
+    }
+
+    const cleanCached = sortMessagesChronological(
+      (cachedList || []).filter((m) => m && !m.isQueuedOutbox && !m.pending && m.status !== 'failed')
+    );
+    const hasCache = cleanCached.length > 0;
+    const queuedForRoom = await getQueuedMessagesForChat(roomId);
+
+    // If cache exists and already synced in this session with no newer lastMessage timestamp, skip API call
+    if (hasCache && syncedChatIdsRef.current.has(roomId)) {
+      const lastCachedTime = parseServerDate(cleanCached[cleanCached.length - 1]?.sentAt).getTime();
+      const expectedTime = expectedLastSentAt ? parseServerDate(expectedLastSentAt).getTime() : 0;
+      if (!expectedTime || lastCachedTime >= expectedTime) {
+        return { updated: false, list: mergeMessagesWithCache(cleanCached, [], queuedForRoom) };
+      }
+    }
+
+    // Check tail first when cache already exists so up-to-date chats avoid pulling full history
+    if (hasCache) {
+      const tailRaw = await getChatMessages(parsedId, 1, 15);
+      if (Array.isArray(tailRaw)) {
+        const tailMapped = tailRaw.map(mapRawServerMessage);
+        if (messagesTailMatches(cleanCached, tailMapped, 5)) {
+          syncedChatIdsRef.current.add(roomId);
+          return { updated: false, list: mergeMessagesWithCache(cleanCached, [], queuedForRoom) };
+        }
+
+        // Tail differs — pull pages until saved cache overlaps with DB history
+        const cachedIdSet = new Set(cleanCached.map((m) => String(m.id)));
+        let collectedServer: any[] = [];
+        for (let page = 1; page <= 3; page++) {
+          const batchRaw = await getChatMessages(parsedId, page, 100);
+          if (!Array.isArray(batchRaw) || batchRaw.length === 0) break;
+          const batchMapped = batchRaw.map(mapRawServerMessage);
+          collectedServer = [...collectedServer, ...batchMapped];
+          const overlaps = batchMapped.some((m) => cachedIdSet.has(String(m.id)));
+          if (overlaps || batchMapped.length < 100) break;
+        }
+        const merged = mergeMessagesWithCache(cleanCached, collectedServer, queuedForRoom);
+        await saveData(STORES.MESSAGES, { chatId: roomId, list: merged });
+        syncedChatIdsRef.current.add(roomId);
+        return { updated: true, list: merged };
+      }
+    }
+
+    // No cache yet — fetch initial history and save locally
+    const initialRaw = await getChatMessages(parsedId, 1, 100);
+    if (Array.isArray(initialRaw)) {
+      const mapped = initialRaw.map(mapRawServerMessage);
+      const merged = mergeMessagesWithCache([], mapped, queuedForRoom);
+      await saveData(STORES.MESSAGES, { chatId: roomId, list: merged });
+      syncedChatIdsRef.current.add(roomId);
+      return { updated: true, list: merged };
+    }
+
+    return { updated: false, list: queuedForRoom.map(queuedMessageToDisplay) };
+  };
+
+  // Preload chat histories in the background without blocking the active chat
+  const preloadChatsHistoryRef = useRef<(rooms: any[]) => Promise<void>>(async () => {});
+  preloadChatsHistoryRef.current = async (rooms: any[]) => {
+    if (isPreloadingChatsRef.current) return;
+    if (!Array.isArray(rooms) || rooms.length === 0) return;
+    if (!localStorage.getItem('auth_token')) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    isPreloadingChatsRef.current = true;
+    try {
+      for (const room of rooms) {
+        if (!localStorage.getItem('auth_token')) break;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+        const roomId = String(room?.id ?? '');
+        if (!roomId) continue;
+        // Active chat syncs via loadActiveChatMessages
+        if (String(activeChatRef.current?.id || '') === roomId) continue;
+        try {
+          const cachedRecord: any = await getData(STORES.MESSAGES, roomId);
+          const cachedList = Array.isArray(cachedRecord?.list) ? cachedRecord.list : [];
+          await syncChatHistoryWithTailCheck(roomId, cachedList, room.lastMessageSentAt);
+        } catch {
+          // quietly skip failed room preload; will retry on open
+        }
+      }
+    } finally {
+      isPreloadingChatsRef.current = false;
+    }
+  };
+
   // Handle active chat messages hook
   const loadActiveChatMessages = async (roomId: string) => {
     setActiveMediaScope(`chat:${roomId}`);
+    let cachedList: any[] = [];
     let hasCache = false;
     
-    // Attempt to load from cache first
+    // Attempt to load immediately from IndexedDB cache first
     try {
       const cached = await getData(STORES.MESSAGES, roomId);
-      if (cached && (cached as any).list && (cached as any).list.length > 0) {
-        setMessages((cached as any).list);
-        prefetchChatMedia((cached as any).list, roomId);
+      if (cached && Array.isArray((cached as any).list) && (cached as any).list.length > 0) {
+        cachedList = (cached as any).list;
+        const queuedForRoom = await getQueuedMessagesForChat(roomId);
+        const existingIds = new Set(cachedList.map((m: any) => String(m.id)));
+        const initialMerged = [
+          ...cachedList,
+          ...queuedForRoom.filter((item) => !existingIds.has(String(item.tempId))).map(queuedMessageToDisplay),
+        ];
+        setMessages(initialMerged);
+        prefetchChatMedia(cachedList, roomId);
         hasCache = true;
         setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 50);
       }
@@ -4834,64 +5097,29 @@ export default function Chats({
     }
 
     try {
-      const parsedId = parseInt(roomId);
-      console.log(`Loading messages for room: ${roomId}, parsedId: ${parsedId}`);
-      if (!isNaN(parsedId)) {
-        const r = await getChatMessages(parsedId, 1, 100);
-        if (Array.isArray(r)) {
-          const mappedMessages = r.map((msg: any) => {
-            const parsedDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
-            const msgTypeRaw = msg.type !== undefined ? msg.type : msg.Type;
-            const rawReplyId =
-              msg.replyMessageId ??
-              msg.ReplyMessageId ??
-              msg.replyToMessageId ??
-              msg.ReplyToMessageId ??
-              msg.replyTo?.id ??
-              msg.ReplyTo?.Id;
-            const validReplyId =
-              rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0
-                ? Number(rawReplyId)
-                : undefined;
-
-            return {
-              id: msg.id.toString(),
-              text: msg.content || '',
-              time: parsedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              sentAt: parsedDate.toISOString(),
-              isMe: msg.senderPersonId === currentUserId,
-              senderName: msg.senderName || 'Anonymous',
-              type:
-                msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
-                msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
-                msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
-                msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
-                'text',
-              mediaUrl: msg.attachments && msg.attachments.length > 0 ? getAttachmentFilePointer(msg.attachments[0]) : undefined,
-              attachments: msg.attachments || [],
-              replyMessageId: validReplyId,
-              replyToMessageId: validReplyId,
-              replyTo: msg.replyTo || msg.ReplyTo
-            };
-          });
-          setMessages(mappedMessages);
-          prefetchChatMedia(mappedMessages, roomId);
-          
-          // Save to IndexedDB cache
-          await saveData(STORES.MESSAGES, { chatId: roomId, list: mappedMessages });
-
-          setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
-        } else {
-          // Empty or invalid list
-          setMessages([]);
-        }
+      const chatSummary = localChatListRef.current.find((c) => String(c.id) === String(roomId));
+      const result = await syncChatHistoryWithTailCheck(roomId, cachedList, chatSummary?.lastMessageSentAt);
+      if (result.updated || !hasCache) {
+        setMessages(result.list);
+        prefetchChatMedia(result.list, roomId);
+        setTimeout(() => scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight), 100);
       }
     } catch (err) {
-      console.warn("Failed to fetch messages from chat API, initializing with fallbacks", err);
+      console.warn("Failed to sync messages from chat API, keeping cached history:", err);
     } finally {
       setIsMessagesLoading(false);
     }
   };
+
+  // Auto-save active chat messages to IndexedDB whenever messages change
+  useEffect(() => {
+    const roomId = activeChat?.id;
+    if (!roomId || messages.length === 0) return;
+    const timer = window.setTimeout(() => {
+      saveData(STORES.MESSAGES, { chatId: roomId, list: messages }).catch(() => {});
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeChat?.id, messages]);
 
   useEffect(() => {
     setActiveMediaScope(activeChat?.id ? `chat:${activeChat.id}` : null);
@@ -5017,14 +5245,48 @@ export default function Chats({
         }
       } else {
         triggerHaptic('error');
-        // Fallback: Remove temporary message if sending failed
-        setMessages(prev => prev.filter(m => m.id !== tempId));
+        const failedItem: QueuedOutgoingMessage = {
+          tempId,
+          chatId: String(activeChat.id),
+          content: txt,
+          type: MessageType.Text,
+          uiType: 'text',
+          attachments: [],
+          replyToMessageId: validReplyId,
+          replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
+          sentAt: serverNow.toISOString(),
+          time: localMessage.time,
+          createdAt: Date.now(),
+        };
+        await enqueueFailedMessage(failedItem);
+        setMessages(prev => {
+          const next = prev.map(m => m.id === tempId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m);
+          saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
+          return next;
+        });
       }
     } catch (err: any) {
       triggerHaptic('error');
-      console.error("Failed to send message via API:", err);
-      // Remove temporary message if sending failed
-      setMessages(prev => prev.filter(m => m.id !== tempId));
+      console.error("Failed to send message via API, queued for retry when online:", err);
+      const failedItem: QueuedOutgoingMessage = {
+        tempId,
+        chatId: String(activeChat.id),
+        content: txt,
+        type: MessageType.Text,
+        uiType: 'text',
+        attachments: [],
+        replyToMessageId: validReplyId,
+        replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
+        sentAt: serverNow.toISOString(),
+        time: localMessage.time,
+        createdAt: Date.now(),
+      };
+      await enqueueFailedMessage(failedItem);
+      setMessages(prev => {
+        const next = prev.map(m => m.id === tempId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m);
+        saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
+        return next;
+      });
     }
   };
 
@@ -5332,8 +5594,25 @@ export default function Chats({
         }
       } else {
         triggerHaptic('error');
-        // Mark failed or remove
-        setMessages(prev => prev.filter(m => m.id !== tempId));
+        const failedItem: QueuedOutgoingMessage = {
+          tempId,
+          chatId: String(activeChat!.id),
+          content: optimisticMessage.text,
+          type: body.type,
+          uiType: optimisticMessage.type as QueuedOutgoingMessage['uiType'],
+          attachments: attachmentsToSend,
+          replyToMessageId: validReplyId,
+          replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
+          sentAt: serverNow.toISOString(),
+          time: optimisticMessage.time,
+          createdAt: Date.now(),
+        };
+        await enqueueFailedMessage(failedItem);
+        setMessages(prev => {
+          const next = prev.map(m => m.id === tempId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m);
+          saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
+          return next;
+        });
       }
     } catch (err: any) {
       pendingAttachmentTempIdsRef.current.delete(tempId);
@@ -5342,8 +5621,26 @@ export default function Chats({
         return;
       }
       triggerHaptic('error');
-      console.error("API error sending attachment, keeping optimistic with failed state:", err);
-      setMessages(prev => prev.map(m => m.id === tempId ? { ...m, error: true, pending: false } : m));
+      console.error("API error sending attachment, keeping optimistic with failed state and queueing retry:", err);
+      const failedItem: QueuedOutgoingMessage = {
+        tempId,
+        chatId: String(activeChat!.id),
+        content: optimisticMessage.text,
+        type: body.type,
+        uiType: optimisticMessage.type as QueuedOutgoingMessage['uiType'],
+        attachments: attachmentsToSend,
+        replyToMessageId: validReplyId,
+        replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
+        sentAt: serverNow.toISOString(),
+        time: optimisticMessage.time,
+        createdAt: Date.now(),
+      };
+      await enqueueFailedMessage(failedItem);
+      setMessages(prev => {
+        const next = prev.map(m => m.id === tempId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m);
+        saveData(STORES.MESSAGES, { chatId: activeChat!.id, list: next }).catch(() => {});
+        return next;
+      });
     } finally {
       if (attachmentAbortRef.current === abortController) {
         attachmentAbortRef.current = null;
@@ -5476,13 +5773,66 @@ export default function Chats({
         }
       } else {
         triggerHaptic('error');
-        // Mark failed or remove
-        setMessages(prev => prev.filter(m => m.id !== tempId));
+        const failedItem: QueuedOutgoingMessage = {
+          tempId,
+          chatId: String(activeChat.id),
+          content: '',
+          type: MessageType.Audio,
+          uiType: 'audio',
+          attachments: [
+            {
+              fileName: 'audio_voice_note.mp3',
+              filePath: audioBlob || base64Audio || audioPath,
+              contentType: 'audio/mpeg',
+              fileSize: audioBlob ? audioBlob.size : durationSecs * 1024,
+              thumbnailPath: '',
+              type: MessageType.Audio
+            }
+          ],
+          replyToMessageId: validReplyId,
+          replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
+          sentAt: optimisticMessage.sentAt,
+          time: optimisticMessage.time,
+          createdAt: Date.now(),
+        };
+        await enqueueFailedMessage(failedItem);
+        setMessages(prev => {
+          const next = prev.map(m => m.id === tempId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m);
+          saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
+          return next;
+        });
       }
     } catch (err) {
       triggerHaptic('error');
-      console.error("API voice note err, local mock failed state:", err);
-      setMessages(prev => prev.map(m => m.id === tempId ? { ...m, error: true, pending: false } : m));
+      console.error("API voice note err, queueing retry when online:", err);
+      const failedItem: QueuedOutgoingMessage = {
+        tempId,
+        chatId: String(activeChat.id),
+        content: '',
+        type: MessageType.Audio,
+        uiType: 'audio',
+        attachments: [
+          {
+            fileName: 'audio_voice_note.mp3',
+            filePath: audioBlob || base64Audio || audioPath,
+            contentType: 'audio/mpeg',
+            fileSize: audioBlob ? audioBlob.size : durationSecs * 1024,
+            thumbnailPath: '',
+            type: MessageType.Audio
+          }
+        ],
+        replyToMessageId: validReplyId,
+        replyTo: currentReplyTo ? { ...currentReplyTo } : undefined,
+        sentAt: optimisticMessage.sentAt,
+        time: optimisticMessage.time,
+        createdAt: Date.now(),
+      };
+      await enqueueFailedMessage(failedItem);
+      setMessages(prev => {
+        const next = prev.map(m => m.id === tempId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m);
+        saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
+        return next;
+      });
     }
   };
 
@@ -5726,9 +6076,21 @@ export default function Chats({
   const handleDeleteMessageCheck = async (msgIdStr: string) => {
     if (!activeChat) return;
     triggerHaptic('destructive');
+    const localMatch = messages.find(m => String(m.id) === String(msgIdStr));
+    if (localMatch?.isQueuedOutbox || localMatch?.status === 'failed') {
+      await removeQueuedMessage(String(msgIdStr));
+      setMessages(prev => {
+        const next = prev.filter(m => String(m.id) !== String(msgIdStr));
+        saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
+        return next;
+      });
+      return;
+    }
+
     const msgId = parseInt(msgIdStr);
     if (isNaN(msgId)) {
       // Local removal only if it is a random generated mock ID
+      await removeQueuedMessage(String(msgIdStr));
       setMessages(prev => prev.filter(m => m.id !== msgIdStr));
       return;
     }
@@ -5921,73 +6283,255 @@ export default function Chats({
     setOverlayMessageId(null);
   };
 
+  const isFlushingOutboxRef = useRef(false);
+  const inFlightResendIdsRef = useRef<Set<string>>(new Set());
+
+  const resolveMessageTypeEnum = (uiType: string): number => {
+    if (uiType === 'image') return MessageType.Image;
+    if (uiType === 'audio') return MessageType.Audio;
+    if (uiType === 'video') return MessageType.Video;
+    if (uiType === 'file') return MessageType.File;
+    return MessageType.Text;
+  };
+
+  const applyResendSuccess = async (item: QueuedOutgoingMessage, extracted: any) => {
+    await removeQueuedMessage(item.tempId);
+    const resolvedReplyId = extracted.replyMessageId ?? extracted.replyToMessageId ?? item.replyToMessageId;
+    const isCurrentChat = String(activeChatRef.current?.id || '') === String(item.chatId);
+
+    if (isCurrentChat) {
+      setMessages(prev => {
+        const alreadyFromSignalR =
+          extracted.id &&
+          (signalRMsgIdsRef.current.has(extracted.id) ||
+            prev.some(m => String(m.id) === String(extracted.id) && !m.pending && String(m.id) !== String(item.tempId)));
+        const next = alreadyFromSignalR
+          ? prev.filter(m => String(m.id) !== String(item.tempId))
+          : prev.map(m => String(m.id) === String(item.tempId) ? {
+              ...m,
+              id: extracted.id || m.id,
+              text: extracted.content || m.text,
+              time: extracted.time,
+              sentAt: extracted.sentAt,
+              replyMessageId: resolvedReplyId,
+              replyToMessageId: resolvedReplyId,
+              replyTo: extracted.replyTo || item.replyTo || m.replyTo,
+              mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : m.mediaUrl,
+              attachments: extracted.attachments && extracted.attachments.length > 0 ? extracted.attachments : m.attachments,
+              status: 'sent',
+              error: false,
+              pending: false,
+              isQueuedOutbox: false,
+            } : m);
+        saveData(STORES.MESSAGES, { chatId: item.chatId, list: next }).catch(() => {});
+        return next;
+      });
+      if (extracted.attachments && extracted.attachments.length > 0) {
+        prefetchChatMedia([{ attachments: extracted.attachments }], item.chatId);
+      }
+    } else {
+      try {
+        const cached: any = await getData(STORES.MESSAGES, item.chatId);
+        if (Array.isArray(cached?.list)) {
+          const next = cached.list.map((m: any) =>
+            String(m.id) === String(item.tempId)
+              ? {
+                  ...m,
+                  id: extracted.id || m.id,
+                  text: extracted.content || m.text,
+                  time: extracted.time,
+                  sentAt: extracted.sentAt,
+                  replyMessageId: resolvedReplyId,
+                  replyToMessageId: resolvedReplyId,
+                  replyTo: extracted.replyTo || item.replyTo || m.replyTo,
+                  mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : m.mediaUrl,
+                  attachments: extracted.attachments && extracted.attachments.length > 0 ? extracted.attachments : m.attachments,
+                  status: 'sent',
+                  error: false,
+                  pending: false,
+                  isQueuedOutbox: false,
+                }
+              : m
+          );
+          await saveData(STORES.MESSAGES, { chatId: item.chatId, list: next });
+        }
+      } catch {
+        // ignore cache update error
+      }
+    }
+
+    if (!(extracted.id && signalRMsgIdsRef.current.has(extracted.id))) {
+      setLocalChatList(prevList => {
+        let updatedItem: any = null;
+        const nextList = prevList.map(c => {
+          if (String(c.id) === String(item.chatId)) {
+            updatedItem = {
+              ...c,
+              lastMessage: getDescriptiveLastMessage(extracted.raw) || item.content,
+              time: formatLastMessageTime(extracted.sentAt),
+              lastMessageSenderId: currentUserId || 0,
+              lastMessageSentAt: extracted.sentAt
+            };
+            saveData(STORES.CHATS, updatedItem).catch(() => {});
+            return updatedItem;
+          }
+          return c;
+        });
+        if (updatedItem) {
+          return [updatedItem, ...nextList.filter(c => String(c.id) !== String(item.chatId))];
+        }
+        return nextList;
+      });
+    }
+  };
+
   const handleResendMessage = async (msg: any) => {
+    const targetId = String(msg.id);
+    if (inFlightResendIdsRef.current.has(targetId) || !activeChat) return;
+    inFlightResendIdsRef.current.add(targetId);
+
     triggerHaptic('send');
-    setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, status: 'sending' } : m));
+    setMessages(prev => prev.map(m => String(m.id) === targetId ? { ...m, status: 'sending', error: false, pending: true } : m));
     setOverlayMessageId(null);
+
     const rawMsgReplyId = msg.replyMessageId ?? msg.ReplyMessageId ?? msg.replyToMessageId ?? msg.ReplyToMessageId ?? msg.replyTo?.id;
     const validReplyId = rawMsgReplyId && Number(rawMsgReplyId) > 0 ? Number(rawMsgReplyId) : undefined;
+    const uiType = (msg.type === 'image' || msg.type === 'audio' || msg.type === 'video' || msg.type === 'file') ? msg.type : 'text';
+    const queueItem: QueuedOutgoingMessage = {
+      tempId: targetId,
+      chatId: String(activeChat.id),
+      content: msg.text || '',
+      type: resolveMessageTypeEnum(uiType),
+      uiType,
+      attachments: msg.attachments || [],
+      replyToMessageId: validReplyId,
+      replyTo: msg.replyTo,
+      sentAt: msg.sentAt || getServerTime().toISOString(),
+      time: msg.time || '',
+      createdAt: Date.now(),
+    };
+
     try {
       const res = await sendMessage({
-          chatId: Number(activeChat.id),
-          content: msg.text,
-          type: msg.type === 'image' ? MessageType.Image : msg.type === 'audio' ? MessageType.Audio : msg.type === 'video' ? MessageType.Video : MessageType.Text,
-          attachments: msg.attachments || [],
-          replyToMessageId: validReplyId
+        chatId: Number(activeChat.id),
+        content: queueItem.content,
+        type: queueItem.type,
+        attachments: queueItem.attachments,
+        replyToMessageId: validReplyId
       });
       const extracted = extractServerMessageData(res);
       if (extracted) {
         triggerHaptic('success');
-        setMessages(prev => {
-          const alreadyFromSignalR =
-            extracted.id &&
-            (signalRMsgIdsRef.current.has(extracted.id) ||
-              prev.some(m => String(m.id) === String(extracted.id) && !m.pending && m.id !== msg.id));
-          if (alreadyFromSignalR) {
-            return prev.filter(m => m.id !== msg.id);
-          }
-          return prev.map(m => m.id === msg.id ? {
-            ...m,
-            id: extracted.id || m.id,
-            time: extracted.time,
-            sentAt: extracted.sentAt,
-            status: 'sent',
-            pending: false
-          } : m);
-        });
-
-        if (activeChat && !(extracted.id && signalRMsgIdsRef.current.has(extracted.id))) {
-          setLocalChatList(prevList => {
-            let updatedItem: any = null;
-            const nextList = prevList.map(c => {
-              if (c.id === activeChat.id) {
-                updatedItem = {
-                  ...c,
-                  lastMessage: getDescriptiveLastMessage(extracted.raw) || msg.text,
-                  time: formatLastMessageTime(extracted.sentAt),
-                  lastMessageSenderId: currentUserId || 0,
-                  lastMessageSentAt: extracted.sentAt
-                };
-                saveData(STORES.CHATS, updatedItem).catch(() => {});
-                return updatedItem;
-              }
-              return c;
-            });
-            if (updatedItem) {
-              return [updatedItem, ...nextList.filter(c => c.id !== activeChat.id)];
-            }
-            return nextList;
-          });
-        }
+        playNotificationSound('messageSent');
+        await applyResendSuccess(queueItem, extracted);
       } else {
         triggerHaptic('error');
-        setMessages(prev => prev.filter(m => m.id !== msg.id));
+        await enqueueFailedMessage(queueItem);
+        setMessages(prev => prev.map(m => String(m.id) === targetId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m));
       }
     } catch (e) {
       triggerHaptic('error');
-      setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, status: 'failed' } : m));
+      await enqueueFailedMessage(queueItem);
+      setMessages(prev => prev.map(m => String(m.id) === targetId ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m));
+    } finally {
+      inFlightResendIdsRef.current.delete(targetId);
     }
   };
+
+  // Automatically retry queued failed messages whenever an internet connection is detected
+  const flushFailedOutboxRef = useRef<() => Promise<void>>(async () => {});
+  flushFailedOutboxRef.current = async () => {
+    if (isFlushingOutboxRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!localStorage.getItem('auth_token')) return;
+
+    const queue = await getQueuedMessages();
+    if (queue.length === 0) return;
+
+    isFlushingOutboxRef.current = true;
+    try {
+      for (const item of queue) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+        if (!localStorage.getItem('auth_token')) break;
+        if (inFlightResendIdsRef.current.has(item.tempId)) continue;
+
+        inFlightResendIdsRef.current.add(item.tempId);
+        const isCurrentChat = String(activeChatRef.current?.id || '') === String(item.chatId);
+        if (isCurrentChat) {
+          setMessages(prev => prev.map(m => String(m.id) === String(item.tempId) ? { ...m, status: 'sending', error: false, pending: true } : m));
+        }
+
+        try {
+          const res = await sendMessage({
+            chatId: Number(item.chatId),
+            content: item.content,
+            type: item.type,
+            attachments: item.attachments || [],
+            replyToMessageId: item.replyToMessageId,
+          });
+          const extracted = extractServerMessageData(res);
+          if (extracted) {
+            playNotificationSound('messageSent');
+            await applyResendSuccess(item, extracted);
+          } else {
+            if (isCurrentChat) {
+              setMessages(prev => prev.map(m => String(m.id) === String(item.tempId) ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m));
+            }
+          }
+        } catch (err: any) {
+          const httpStatus = err?.response?.status;
+          if (isCurrentChat) {
+            setMessages(prev => prev.map(m => String(m.id) === String(item.tempId) ? { ...m, status: 'failed', error: true, pending: false, isQueuedOutbox: true } : m));
+          }
+          // Stop batch on auth failure or lost connection; keep item queued for next reconnect
+          if (httpStatus === 401 || httpStatus === 403 || !err?.response || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+            break;
+          }
+        } finally {
+          inFlightResendIdsRef.current.delete(item.tempId);
+        }
+      }
+    } finally {
+      isFlushingOutboxRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const scheduleFlush = (delayMs: number) => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (navigator.onLine !== false) {
+          flushFailedOutboxRef.current();
+        }
+      }, delayMs);
+    };
+
+    const handleOnline = () => {
+      scheduleFlush(1200);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        scheduleFlush(1000);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // Flush any unsent messages saved from an earlier offline session on mount
+    if (navigator.onLine !== false) {
+      scheduleFlush(1500);
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
 
   const hasMediaOrDocument = (msg: any): boolean => {
     if (!msg) return false;
@@ -7336,180 +7880,200 @@ export default function Chats({
               </button>
             )}
 
-            {/* Interactive File Attachment Fields Auto-Fill Modal */}
+            {/* Redesigned Full-Viewport Send File Modal */}
             <AnimatePresence>
-              {showAttachmentModal && (
-                <motion.div 
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="fixed inset-0 bg-zinc-950/45 backdrop-blur-md z-50 flex flex-col justify-between shadow-2xl"
-                >
-                  <header className="flex justify-between items-center p-3 h-16 bg-black/25 border-b border-white/10 text-white select-none backdrop-blur-sm">
-                    <div className="w-10" />
-                    <span className="text-sm font-black uppercase tracking-widest text-[#53bdeb]">Secure File Attachment</span>
-                    <button
-                      type="button"
-                      onClick={handleCancelAttachment}
-                      className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
-                      aria-label="Cancel all file operations"
-                      title="Close and cancel all operations"
-                    >
-                      <X size={20} />
-                    </button>
-                  </header>
+              {showAttachmentModal && (() => {
+                const hasMultiple = mediaPreviews.length > 1;
+                const activeItem = hasMultiple
+                  ? mediaPreviews[mediaActiveIndex]
+                  : {
+                      type: attachmentType,
+                      fileName: attachmentFileName,
+                      contentType: attachmentContentType,
+                      fileSize: attachmentFileSize,
+                      pathBase64: attachmentPathBase64,
+                    };
 
-                  <div className="flex-1 overflow-y-auto p-8 flex flex-col items-center justify-center gap-6 select-none bg-transparent text-white animate-fade-in">
-                    {isPreparingAttachments ? (
-                      <div className="flex flex-col items-center gap-4">
-                        <LoaderCircle size={36} className="animate-spin text-[#53bdeb]" />
-                        <span className="text-xs text-white/80 font-bold uppercase tracking-widest">
-                          Preparing selected files...
+                const selectPreviewAt = (idx: number) => {
+                  const p = mediaPreviews[idx];
+                  if (!p) return;
+                  setMediaActiveIndex(idx);
+                  setAttachmentFileName(p.fileName);
+                  setAttachmentContentType(p.contentType);
+                  setAttachmentFileSize(p.fileSize);
+                  setAttachmentPathBase64(p.pathBase64);
+                  setAttachmentType(p.type);
+                };
+
+                return (
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.18 }}
+                    className="fixed inset-0 z-50 bg-zinc-50 dark:bg-[#0B141A] flex flex-col select-none"
+                  >
+                    {/* Minimal Top Bar */}
+                    <header className="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-3 py-2.5 bg-gradient-to-b from-white/85 via-white/45 to-transparent dark:from-black/75 dark:via-black/35 dark:to-transparent pointer-events-none">
+                      <button
+                        type="button"
+                        onClick={handleCancelAttachment}
+                        className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer shadow-sm"
+                        aria-label="Cancel all file operations"
+                        title="Close"
+                      >
+                        <X size={20} />
+                      </button>
+
+                      {hasMultiple && (
+                        <span className="text-xs font-semibold tabular-nums text-zinc-900 dark:text-white bg-white/80 dark:bg-black/50 border border-black/10 dark:border-white/15 px-3 py-1.5 rounded-full backdrop-blur-md shadow-sm">
+                          {mediaActiveIndex + 1} / {mediaPreviews.length}
                         </span>
-                      </div>
-                    ) : mediaPreviews.length > 1 ? (
-                      <div className="flex flex-col items-center gap-4 w-full max-w-lg">
-                        {/* 1. Large Center Preview of active index */}
-                        {(() => {
-                          const activeItem = mediaPreviews[mediaActiveIndex];
-                          if (!activeItem) return null;
-                          return (
-                            <div className="flex flex-col items-center gap-2 animate-scale-up w-full">
-                              {activeItem.type === MessageType.Image ? (
-                                <img src={activeItem.pathBase64 || undefined} alt="active-preview" className="rounded-2xl max-h-56 object-contain shadow-2xl border border-white/15" />
-                              ) : activeItem.type === MessageType.Video ? (
-                                <video src={activeItem.pathBase64 || undefined} controls className="rounded-2xl max-h-56 w-full object-contain shadow-2xl border border-white/15" />
-                              ) : activeItem.type === MessageType.Audio ? (
-                                <div className="w-full max-w-xs">
-                                  <AudioAttachmentPlayer mediaUrl={activeItem.pathBase64} fileName={activeItem.fileName} fileSize={activeItem.fileSize} />
-                                </div>
-                              ) : (
-                                <div className="w-24 h-24 bg-white/10 backdrop-blur-md rounded-3xl flex items-center justify-center border border-white/15 text-[#53bdeb] shadow-xl">
-                                  <FileText size={40} />
-                                </div>
-                              )}
-                              <span className="text-xs text-white/80 font-black tracking-widest uppercase bg-black/40 px-3 py-1.5 rounded-full border border-white/10 truncate max-w-xs">{activeItem.fileName}</span>
-                              {activeItem.fileSize > 0 && (
-                                <span className="text-[10px] text-zinc-300 font-mono font-bold tracking-wider bg-black/35 px-2.5 py-1 rounded-md">{(activeItem.fileSize / 1024).toFixed(1)} KB</span>
-                              )}
-                            </div>
-                          );
-                        })()}
+                      )}
 
-                        {/* 2. Thumbnail carousel */}
-                        <div className="flex gap-2 items-center overflow-x-auto py-2 px-4 w-full justify-center bg-black/25 rounded-2xl border border-white/5 max-w-sm">
+                      {hasMultiple ? (
+                        <button
+                          type="button"
+                          onClick={(e) => deletePreviewItem(e, mediaActiveIndex)}
+                          className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-rose-50 dark:hover:bg-rose-950/70 text-zinc-900 hover:text-rose-600 dark:text-white dark:hover:text-rose-400 border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer shadow-sm"
+                          aria-label="Remove current file"
+                          title="Remove file"
+                        >
+                          <Trash2 size={18} />
+                        </button>
+                      ) : (
+                        <div className="w-11" />
+                      )}
+                    </header>
+
+                    {/* Full-Bleed Aspect-Ratio Media Stage */}
+                    <div className="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+                      {isPreparingAttachments ? (
+                        <div className="flex flex-col items-center gap-3 text-zinc-700 dark:text-zinc-200">
+                          <LoaderCircle size={34} className="animate-spin text-[#00A884]" />
+                          <span className="text-xs font-medium">Preparing files...</span>
+                        </div>
+                      ) : activeItem?.type === MessageType.Image && activeItem.pathBase64 ? (
+                        <img
+                          src={activeItem.pathBase64}
+                          alt="Selected image"
+                          className="w-full h-full object-contain"
+                        />
+                      ) : activeItem?.type === MessageType.Video && activeItem.pathBase64 ? (
+                        <WhatsAppVideoPlayer
+                          src={activeItem.pathBase64}
+                          fileName={activeItem.fileName}
+                          contentType={activeItem.contentType}
+                          className="w-full h-full"
+                        />
+                      ) : activeItem?.type === MessageType.Audio && activeItem.pathBase64 ? (
+                        <div className="flex flex-col items-center gap-5 w-full max-w-sm px-6">
+                          <FileTypeDisplay
+                            fileName={activeItem.fileName || 'Audio'}
+                            contentType={activeItem.contentType}
+                            fileSize={activeItem.fileSize}
+                          />
+                          <div className="w-full">
+                            <AudioAttachmentPlayer
+                              mediaUrl={activeItem.pathBase64}
+                              fileName={activeItem.fileName}
+                              fileSize={activeItem.fileSize}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <FileTypeDisplay
+                          fileName={activeItem?.fileName || 'Document'}
+                          contentType={activeItem?.contentType}
+                          fileSize={activeItem?.fileSize}
+                        />
+                      )}
+
+                      {/* Prev / Next Arrows — dark in light theme, white in dark theme */}
+                      {hasMultiple && mediaActiveIndex > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => selectPreviewAt(mediaActiveIndex - 1)}
+                          aria-label="Previous file"
+                          className="absolute left-3 top-1/2 -translate-y-1/2 z-20 min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/55 hover:bg-white dark:hover:bg-black/75 border border-black/10 dark:border-white/15 text-zinc-900 dark:text-white flex items-center justify-center shadow-md backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+                        >
+                          <ChevronLeft size={26} />
+                        </button>
+                      )}
+                      {hasMultiple && mediaActiveIndex < mediaPreviews.length - 1 && (
+                        <button
+                          type="button"
+                          onClick={() => selectPreviewAt(mediaActiveIndex + 1)}
+                          aria-label="Next file"
+                          className="absolute right-3 top-1/2 -translate-y-1/2 z-20 min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/55 hover:bg-white dark:hover:bg-black/75 border border-black/10 dark:border-white/15 text-zinc-900 dark:text-white flex items-center justify-center shadow-md backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+                        >
+                          <ChevronLeft size={26} className="rotate-180" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Bottom Strip + Caption + Send Bar */}
+                    <div className="shrink-0 bg-white/95 dark:bg-[#111B21]/95 backdrop-blur-md border-t border-black/8 dark:border-white/10 px-3 pt-2.5 pb-safe flex flex-col gap-2.5">
+                      {hasMultiple && (
+                        <div className="flex items-center justify-center gap-2 overflow-x-auto pb-1 no-scrollbar">
                           {mediaPreviews.map((p, idx) => {
                             const isActive = idx === mediaActiveIndex;
                             return (
-                              <button 
+                              <button
                                 key={idx}
                                 type="button"
-                                onClick={() => {
-                                  setMediaActiveIndex(idx);
-                                  // Update fallback state variables for safety
-                                  setAttachmentFileName(p.fileName);
-                                  setAttachmentContentType(p.contentType);
-                                  setAttachmentFileSize(p.fileSize);
-                                  setAttachmentPathBase64(p.pathBase64);
-                                  setAttachmentType(p.type);
-                                }}
-                                className={`w-12 h-12 rounded-xl overflow-hidden border-2 shrink-0 relative transition-all ${
-                                  isActive ? 'border-[#53bdeb] scale-105 shadow-md' : 'border-white/20 hover:border-white/50 opacity-70 hover:opacity-100'
+                                onClick={() => selectPreviewAt(idx)}
+                                className={`relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 transition-all cursor-pointer ${
+                                  isActive
+                                    ? 'border-[#00A884] scale-105 shadow-sm'
+                                    : 'border-transparent opacity-65 hover:opacity-100'
                                 }`}
                               >
                                 {p.type === MessageType.Image ? (
-                                  <img src={p.pathBase64 || undefined} alt="thumb" className="w-full h-full object-cover" />
+                                  <img src={p.pathBase64 || undefined} alt="" className="w-full h-full object-cover" />
                                 ) : p.type === MessageType.Video ? (
-                                  <div className="w-full h-full relative">
-                                    <video src={p.pathBase64 || undefined} className="w-full h-full object-cover" />
+                                  <div className="w-full h-full relative bg-zinc-900">
+                                    <video src={p.pathBase64 || undefined} muted className="w-full h-full object-cover pointer-events-none" />
                                     <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                                      <Play size={14} className="text-white" fill="currentColor" />
+                                      <Play size={13} className="text-white fill-white" />
                                     </div>
                                   </div>
                                 ) : (
-                                  <div className="w-full h-full bg-white/10 flex items-center justify-center text-[#53bdeb]">
+                                  <div className="w-full h-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-600 dark:text-zinc-300">
                                     <FileText size={18} />
                                   </div>
                                 )}
-                                <div 
-                                  onClick={(e) => deletePreviewItem(e, idx)}
-                                  className="absolute top-0.5 right-0.5 w-4 h-4 bg-red-500 hover:bg-red-600 rounded-full flex items-center justify-center text-white cursor-pointer z-10 transition-all hover:scale-110 shadow-md"
-                                  title="Remove file"
-                                >
-                                  <X size={10} className="stroke-[3]" />
-                                </div>
                               </button>
                             );
                           })}
                         </div>
-                        
-                        <div className="text-[10px] text-zinc-300 uppercase tracking-widest font-bold">
-                          Selected {mediaPreviews.length} Files
-                        </div>
-                      </div>
-                    ) : (
-                      attachmentType === MessageType.Image && attachmentPathBase64 ? (
-                        <div className="flex flex-col items-center gap-3 animate-scale-up">
-                          <img src={attachmentPathBase64 || undefined} alt="attachment-preview" className="rounded-2xl max-h-64 object-contain shadow-2xl border border-white/15" />
-                          <span className="text-xs text-white/80 font-black tracking-widest uppercase bg-black/40 px-4 py-2 rounded-full border border-white/10">{attachmentFileName || "Attached Image"}</span>
-                        </div>
-                      ) : attachmentType === MessageType.Video && attachmentPathBase64 ? (
-                        <div className="flex flex-col items-center gap-3 animate-scale-up w-full max-w-sm">
-                          <video src={attachmentPathBase64 || undefined} controls className="rounded-2xl max-h-64 w-full object-contain shadow-2xl border border-white/15" />
-                          <span className="text-xs text-white/80 font-black tracking-widest uppercase bg-black/40 px-4 py-2 rounded-full border border-white/10">{attachmentFileName || "Attached Video"}</span>
-                        </div>
-                      ) : attachmentType === MessageType.Audio && attachmentPathBase64 ? (
-                        <div className="flex flex-col items-center gap-4 animate-scale-up w-full max-w-xs text-zinc-100">
-                          <AudioAttachmentPlayer mediaUrl={attachmentPathBase64} fileName={attachmentFileName} fileSize={attachmentFileSize} />
-                          <span className="text-xs text-white/80 font-black tracking-widest uppercase bg-black/40 px-4 py-2 rounded-full border border-white/10">Audio Preview</span>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-center gap-4 animate-scale-up">
-                          <div className="w-24 h-24 bg-white/10 backdrop-blur-md rounded-3xl flex items-center justify-center border border-white/15 text-[#53bdeb] shadow-xl">
-                            <Paperclip size={40} />
-                          </div>
-                          <span className="text-sm text-white font-heavy bg-black/50 px-4 py-2 rounded-full border border-white/10 tracking-wider">{attachmentFileName || "Attached File"}</span>
-                          {attachmentFileSize > 0 && (
-                            <span className="text-[10px] text-zinc-300 font-mono font-bold tracking-wider bg-black/35 px-2.5 py-1 rounded-md">{(attachmentFileSize / 1024).toFixed(1)} KB</span>
-                          )}
-                        </div>
-                      )
-                    )}
-                  </div>
+                      )}
 
-                  {/* Send interface for attachment */}
-                  <div className="bg-black/30 backdrop-blur-sm p-4 border-t border-white/10 flex items-center gap-3 pb-safe">
-                    <button
-                      type="button"
-                      onClick={handleCancelAttachment}
-                      className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                      aria-label="Cancel file send"
-                      title="Cancel all operations"
-                    >
-                      <X size={20} />
-                    </button>
-                    <input 
-                      type="text" 
-                      autoComplete="off"
-                      placeholder="Add an optional caption message..." 
-                      className="flex-1 bg-black/40 border border-white/10 text-white rounded-full px-5 py-3 outline-none text-xs placeholder-zinc-400 focus:border-[#53bdeb] transition-colors"
-                      value={attachmentCaption}
-                      onChange={e => setAttachmentCaption(e.target.value)}
-                      disabled={isPreparingAttachments}
-                    />
-                    <button 
-                      type="button"
-                      disabled={isPreparingAttachments}
-                      onClick={handleSendAttachment}
-                      style={{ backgroundColor: chatThemeColor }}
-                      className="w-12 h-12 text-white rounded-full flex items-center justify-center shrink-0 shadow-lg transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
-                      title="Commit and Send"
-                    >
-                      <Send size={20} className="ml-0.5 text-white" />
-                    </button>
-                  </div>
-                </motion.div>
-              )}
+                      <div className="flex items-center gap-2.5 pb-2">
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          placeholder="Add a caption..."
+                          className="flex-1 min-h-[44px] bg-zinc-100 dark:bg-[#2A3942] border border-black/5 dark:border-white/5 text-zinc-900 dark:text-white rounded-full px-4 py-2.5 outline-none text-sm placeholder-zinc-500 dark:placeholder-zinc-400 focus:border-[#00A884] transition-colors"
+                          value={attachmentCaption}
+                          onChange={e => setAttachmentCaption(e.target.value)}
+                          disabled={isPreparingAttachments}
+                        />
+                        <button
+                          type="button"
+                          disabled={isPreparingAttachments}
+                          onClick={handleSendAttachment}
+                          className="w-12 h-12 rounded-full bg-[#00A884] hover:bg-[#019676] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-md transition-all cursor-pointer disabled:opacity-50"
+                          aria-label="Send file"
+                          title="Send"
+                        >
+                          <Send size={20} className="ml-0.5 text-white" />
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })()}
             </AnimatePresence>
 
             {/* Input Area */}
@@ -8816,69 +9380,119 @@ export default function Chats({
         )}
       </AnimatePresence>
 
+      {/* Redesigned Full-Viewport Media Preview Modal */}
       {overlayMessage && (
-        <div className="fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center">
-          {/* Header */}
-          <div className="absolute top-0 left-0 right-0 p-4 flex justify-between items-center z-[102] bg-gradient-to-b from-black/60 to-transparent">
-             <div className="text-white text-sm font-semibold drop-shadow-md">
-               {previewItems.length > 1 ? `${previewIndex + 1} of ${previewItems.length}` : ''}
-             </div>
-             <button onClick={() => setOverlayMessage(null)} className="text-white p-2">
-                <X size={32} />
-             </button>
+        <div className="fixed inset-0 z-[100] bg-zinc-50 dark:bg-black flex flex-col select-none">
+          {/* Minimal Floating Top Bar */}
+          <div className="absolute top-0 left-0 right-0 z-[102] flex items-center justify-between px-3 py-2.5 bg-gradient-to-b from-white/85 via-white/45 to-transparent dark:from-black/75 dark:via-black/35 dark:to-transparent pointer-events-none">
+            <button
+              type="button"
+              onClick={() => setOverlayMessage(null)}
+              aria-label="Close preview"
+              className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+            >
+              <X size={22} />
+            </button>
+
+            {previewItems.length > 1 && (
+              <span className="text-xs font-semibold tabular-nums text-zinc-900 dark:text-white bg-white/80 dark:bg-black/50 border border-black/10 dark:border-white/15 px-3 py-1.5 rounded-full backdrop-blur-md shadow-sm">
+                {previewIndex + 1} / {previewItems.length}
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleDownloadPreviewItem(overlayMessage)}
+              disabled={isDownloadingPreview || !overlayMessage.mediaUrl}
+              aria-label="Download media"
+              title="Download"
+              className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isDownloadingPreview ? (
+                <LoaderCircle size={19} className="animate-spin text-[#00A884]" />
+              ) : (
+                <Download size={20} />
+              )}
+            </button>
           </div>
-          
-          {/* Previous Button */}
+
+          {/* Previous Arrow — dark in light theme, white in dark theme */}
           {previewItems.length > 1 && previewIndex > 0 && (
-             <button 
-                onClick={() => {
-                   const prevIdx = previewIndex - 1;
-                   setPreviewIndex(prevIdx);
-                   setOverlayMessage(previewItems[prevIdx]);
-                }}
-                className="absolute left-4 top-1/2 -translate-y-1/2 text-white p-3 z-[101] bg-black/40 hover:bg-black/60 rounded-full"
-             >
-                <ChevronLeft size={32} />
-             </button>
+            <button
+              type="button"
+              onClick={() => {
+                const prevIdx = previewIndex - 1;
+                setPreviewIndex(prevIdx);
+                setOverlayMessage(previewItems[prevIdx]);
+              }}
+              aria-label="Previous item"
+              className="absolute left-3 top-1/2 -translate-y-1/2 z-[102] min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/55 hover:bg-white dark:hover:bg-black/75 border border-black/10 dark:border-white/15 text-zinc-900 dark:text-white flex items-center justify-center shadow-md backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <ChevronLeft size={28} />
+            </button>
           )}
 
-          {/* Next Button */}
+          {/* Next Arrow — dark in light theme, white in dark theme */}
           {previewItems.length > 1 && previewIndex < previewItems.length - 1 && (
-             <button 
-                onClick={() => {
-                   const nextIdx = previewIndex + 1;
-                   setPreviewIndex(nextIdx);
-                   setOverlayMessage(previewItems[nextIdx]);
-                }}
-                className="absolute right-4 top-1/2 -translate-y-1/2 text-white p-3 z-[101] bg-black/40 hover:bg-black/60 rounded-full"
-             >
-                <ChevronLeft size={32} className="rotate-180" />
-             </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextIdx = previewIndex + 1;
+                setPreviewIndex(nextIdx);
+                setOverlayMessage(previewItems[nextIdx]);
+              }}
+              aria-label="Next item"
+              className="absolute right-3 top-1/2 -translate-y-1/2 z-[102] min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/55 hover:bg-white dark:hover:bg-black/75 border border-black/10 dark:border-white/15 text-zinc-900 dark:text-white flex items-center justify-center shadow-md backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <ChevronLeft size={28} className="rotate-180" />
+            </button>
           )}
 
-          {/* Content */}
-          <div className="w-full h-full flex items-center justify-center p-4">
+          {/* Full-Bleed Aspect-Ratio Media Content (No filename for images/videos) */}
+          <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
             {overlayMessage.type === 'image' && overlayMessage.mediaUrl ? (
               <AuthImage
                 src={overlayMessage.mediaUrl}
                 fileName={overlayMessage.fileName}
                 priority={FilePriority.CRITICAL}
                 scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
-                className="max-w-full max-h-full object-contain"
+                alt="Image preview"
+                className="w-full h-full object-contain"
               />
             ) : overlayMessage.type === 'video' && overlayMessage.mediaUrl ? (
-              <AuthVideo
+              <WhatsAppVideoPlayer
                 src={overlayMessage.mediaUrl}
                 fileName={overlayMessage.fileName}
                 contentType={overlayMessage.contentType}
                 priority={FilePriority.CRITICAL}
                 scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
-                controls
                 autoPlay
-                preload="auto"
-                className="max-w-full max-h-full object-contain outline-none"
+                className="w-full h-full"
               />
-            ) : null}
+            ) : (
+              <div className="flex flex-col items-center gap-5">
+                <FileTypeDisplay
+                  fileName={overlayMessage.fileName || 'Document'}
+                  contentType={overlayMessage.contentType}
+                  fileSize={overlayMessage.fileSize}
+                />
+                {overlayMessage.mediaUrl && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadPreviewItem(overlayMessage)}
+                    disabled={isDownloadingPreview}
+                    className="min-h-[44px] px-5 py-2.5 rounded-full bg-[#00A884] hover:bg-[#019676] text-white text-sm font-semibold flex items-center gap-2 shadow-md transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isDownloadingPreview ? (
+                      <LoaderCircle size={16} className="animate-spin" />
+                    ) : (
+                      <Download size={16} />
+                    )}
+                    <span>Download</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
