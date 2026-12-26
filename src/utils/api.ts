@@ -25,10 +25,17 @@ const filterResponseEntities = (payload: any) => {
 };
 
 export const AUTH_CREDENTIALS_UPDATED_EVENT = 'hansson-auth-updated';
+export const AUTH_SESSION_EXPIRED_EVENT = 'hansson-auth-session-expired';
 
 const emitAuthCredentialsUpdated = () => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(AUTH_CREDENTIALS_UPDATED_EVENT));
+  }
+};
+
+const emitAuthSessionExpired = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
   }
 };
 
@@ -663,6 +670,7 @@ export const refreshAndStoreLoginToken = async (
 
   const effectiveToken = tokenOverride?.trim() || getToken()?.trim() || '';
   if (!effectiveToken) {
+    emitAuthSessionExpired();
     return {
       ok: false,
       expired: true,
@@ -672,15 +680,20 @@ export const refreshAndStoreLoginToken = async (
 
   pendingLoginTokenRefresh = (async (): Promise<RefreshLoginTokenResult> => {
     try {
-      const res = await refreshLoginToken(effectiveToken);
+      const res: unknown = await refreshLoginToken(effectiveToken);
+      const isNullOrEmpty =
+        res === null ||
+        res === undefined ||
+        (typeof res === 'string' && res.trim().length === 0);
       const parsed = extractUserLoginResponseData(res);
 
-      if (parsed.status === false || !parsed.token) {
+      if (isNullOrEmpty || parsed.status === false || !parsed.token) {
+        emitAuthSessionExpired();
         return {
           ok: false,
-          expired: parsed.status === false,
-          message: parsed.message || 'Failed to refresh login token.',
-          response: res,
+          expired: true,
+          message: parsed.message || 'Session expired. Please sign in again.',
+          response: res as UserLoginResponse,
         };
       }
 
@@ -705,6 +718,9 @@ export const refreshAndStoreLoginToken = async (
       const httpStatus = err?.response?.status;
       const errData = err?.response?.data;
       const expired = httpStatus === 401 || httpStatus === 403;
+      if (expired) {
+        emitAuthSessionExpired();
+      }
       const message =
         errData?.message ||
         errData?.Message ||

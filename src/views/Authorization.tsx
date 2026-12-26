@@ -111,9 +111,9 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
             {/* Soft ambient glow halo */}
             <motion.div
               aria-hidden="true"
-              animate={{ scale: [0.92, 1.18, 0.92], opacity: [0.32, 0.72, 0.32] }}
+              animate={{ scale: [0.92, 1.16, 0.92], opacity: [0.32, 0.72, 0.32] }}
               transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
-              className={`pointer-events-none absolute -inset-2.5 rounded-full blur-md ${
+              className={`pointer-events-none absolute -inset-3 rounded-full blur-md ${
                 success
                   ? 'bg-emerald-400/50 dark:bg-emerald-500/40'
                   : authError
@@ -124,9 +124,9 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
             {/* Secondary outward ripple ring */}
             <motion.div
               aria-hidden="true"
-              animate={{ scale: [0.98, 1.24, 0.98], opacity: [0.55, 0, 0.55] }}
+              animate={{ scale: [0.98, 1.2, 0.98], opacity: [0.55, 0, 0.55] }}
               transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
-              className={`pointer-events-none absolute -inset-1 rounded-full border-2 ${
+              className={`pointer-events-none absolute -inset-1.5 rounded-full border-2 ${
                 success
                   ? 'border-emerald-400/60'
                   : authError
@@ -136,7 +136,7 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.88 }}
-              animate={{ opacity: 1, scale: [1, 1.055, 1] }}
+              animate={{ opacity: 1, scale: [1, 1.05, 1] }}
               transition={{
                 opacity: { duration: 0.35, ease: 'easeOut' },
                 scale: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
@@ -144,7 +144,7 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
               className="relative"
             >
               <div
-                className={`w-20 h-20 rounded-full overflow-hidden flex items-center justify-center border-2 transition-colors ${
+                className={`w-32 h-32 rounded-full overflow-hidden flex items-center justify-center border-2 transition-colors ${
                   success
                     ? 'border-emerald-500 bg-emerald-600 shadow-[0_0_24px_rgba(16,185,129,0.45)]'
                     : authError
@@ -165,19 +165,19 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
                     alt={userName || 'User'}
                     className="w-full h-full object-cover"
                     fallback={
-                      <span className="text-2xl font-black uppercase text-white select-none">
+                      <span className="text-4xl font-black uppercase text-white select-none">
                         {(userName || 'U').charAt(0)}
                       </span>
                     }
                   />
                 ) : (
-                  <span className="text-2xl font-black uppercase text-white select-none">
+                  <span className="text-4xl font-black uppercase text-white select-none">
                     {(userName || 'U').charAt(0)}
                   </span>
                 )}
               </div>
               <div
-                className={`absolute -bottom-1 -right-1 w-7 h-7 rounded-full border-2 border-white dark:border-zinc-950 flex items-center justify-center shadow-sm transition-colors ${
+                className={`absolute bottom-0 right-0 w-9 h-9 rounded-full border-2 border-white dark:border-zinc-950 flex items-center justify-center shadow-sm transition-colors ${
                   success
                     ? 'bg-emerald-600 text-white'
                     : authError
@@ -185,16 +185,16 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
                     : 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
                 }`}
               >
-                {success ? <CheckCircle size={14} /> : <KeyRound size={13} />}
+                {success ? <CheckCircle size={17} /> : <KeyRound size={16} />}
               </div>
             </motion.div>
           </div>
           
-          <h2 className="text-2xl font-black text-zinc-900 dark:text-zinc-100 mb-2 whitespace-pre-wrap text-center">
+          <h2 className="text-2xl font-black text-zinc-900 dark:text-zinc-100 mb-1.5 whitespace-pre-wrap text-center">
             {`Welcome back,\n${userName}`}
           </h2>
           
-          <p className="text-zinc-500 dark:text-zinc-400 text-sm mb-4 text-center leading-relaxed">
+          <p className="text-zinc-500 dark:text-zinc-400 text-sm mb-3 text-center leading-relaxed">
             Please enter the 6-digit authorization code to access your dashboard.
           </p>
           <div className="h-6 flex items-center justify-center mb-2">

@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { LoaderCircle, RefreshCw, AlertCircle, Play } from 'lucide-react';
+import { LoaderCircle, RefreshCw, AlertCircle, Play, Video } from 'lucide-react';
 import {
   fetchAuthenticatedFile,
   getCachedFileResult,
+  getFileDataEndpointUrl,
   prioritizeAuthenticatedFile,
+  subscribeFileLoaded,
   FilePriority,
 } from '../utils/fileLoader';
 
@@ -100,6 +102,23 @@ export function useAuthFile(pointer?: string | null, options: UseAuthFileOptions
     };
   }, [pointer, fileName, contentType, enabled, retryCount]);
 
+  // Immediately update when the same file finishes loading elsewhere (e.g. video message -> reference preview)
+  useEffect(() => {
+    if (!enabled || !pointer || !pointer.trim()) return;
+    const expectedKey = getFileDataEndpointUrl(pointer);
+    if (!expectedKey) return;
+
+    return subscribeFileLoaded((key, res) => {
+      if (key === expectedKey) {
+        setUrl(res.url);
+        setResolvedType(res.contentType || contentType || '');
+        setLoading(false);
+        setError(null);
+        setProgress(100);
+      }
+    });
+  }, [pointer, contentType, enabled]);
+
   return { url, contentType: resolvedType, loading, progress, error, retry };
 }
 
@@ -160,6 +179,7 @@ interface AuthVideoProps {
   preload?: string;
   onClick?: (e: React.MouseEvent) => void;
   posterOverlay?: boolean;
+  compact?: boolean;
 }
 
 export function AuthVideo({
@@ -176,6 +196,7 @@ export function AuthVideo({
   preload = 'auto',
   onClick,
   posterOverlay = false,
+  compact = false,
 }: AuthVideoProps) {
   const [userRequestedPlay, setUserRequestedPlay] = useState(autoPlay);
   const effectivePriority = userRequestedPlay ? FilePriority.CRITICAL : priority;
@@ -187,6 +208,25 @@ export function AuthVideo({
   });
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hasSeekedPreviewRef = useRef(false);
+
+  useEffect(() => {
+    hasSeekedPreviewRef.current = false;
+  }, [url]);
+
+  const paintPreviewFrame = useCallback(() => {
+    if (!compact && controls) return;
+    const videoEl = videoRef.current;
+    if (!videoEl || hasSeekedPreviewRef.current) return;
+    if (videoEl.currentTime === 0 && Number.isFinite(videoEl.duration) && videoEl.duration > 0.05) {
+      hasSeekedPreviewRef.current = true;
+      try {
+        videoEl.currentTime = Math.min(0.1, videoEl.duration / 2);
+      } catch {
+        // ignore seek restrictions
+      }
+    }
+  }, [compact, controls]);
 
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -217,6 +257,15 @@ export function AuthVideo({
   if (!src) return null;
 
   if (loading && !url) {
+    if (compact) {
+      return (
+        <div
+          className={`flex items-center justify-center bg-zinc-900/60 text-white animate-pulse ${className}`}
+        >
+          <LoaderCircle size={14} className="animate-spin text-white/80" />
+        </div>
+      );
+    }
     return (
       <div
         onClick={(e) => {
@@ -234,6 +283,15 @@ export function AuthVideo({
   }
 
   if (error || !url) {
+    if (compact) {
+      return (
+        <div
+          className={`flex items-center justify-center bg-zinc-900/50 text-white/80 ${className}`}
+        >
+          <Video size={14} />
+        </div>
+      );
+    }
     return (
       <div
         className={`flex flex-col items-center justify-center bg-zinc-900/90 text-white gap-2 min-h-[120px] p-4 ${className}`}
@@ -264,6 +322,8 @@ export function AuthVideo({
         muted={muted}
         playsInline={playsInline}
         preload={preload}
+        onLoadedMetadata={paintPreviewFrame}
+        onLoadedData={paintPreviewFrame}
         onClick={(e) => {
           setUserRequestedPlay(true);
           onClick?.(e);

@@ -18,6 +18,7 @@ import Settings from './views/Settings';
 import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections } from './utils/signalr';
 import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge, ShieldAlert, CheckCircle2, X, MapPinOff, RefreshCw, Laptop, Smartphone } from 'lucide-react';
 import {
+  AUTH_SESSION_EXPIRED_EVENT,
   refreshAndStoreLoginToken,
   saveAppNamesList,
   getStoredAppNamesList,
@@ -267,6 +268,18 @@ export default function App() {
   }, [runLocationCheck]);
 
   useEffect(() => {
+    const redirectExpiredSessionToLogin = () => {
+      setIsQuickLocked(false);
+      quickLockReturnViewRef.current = null;
+      setAuthVerified(false);
+      localStorage.removeItem('auth_verified');
+      localStorage.removeItem('auth_token');
+      saveBiometricStoredToken('');
+      setSkipAutoLoginBiometric(true);
+      setAppState((prev) => (prev === 'login' ? prev : 'login'));
+      setTransitionDir(-1);
+    };
+
     // Attempt to refresh the token on interval
     const initTokenRefresh = async () => {
       const token = localStorage.getItem('auth_token') || (isBiometricEnabled() ? getBiometricStoredToken() : null);
@@ -277,16 +290,22 @@ export default function App() {
             if (isBiometricEnabled()) {
               saveBiometricStoredToken(result.token);
             }
+          } else if (result.expired || result.response === null) {
+            redirectExpiredSessionToLogin();
           }
         } catch (e) {
           console.error("Failed to refresh token", e);
         }
       }
     };
-    
+
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, redirectExpiredSessionToLogin);
     // Set up a daily refresh timer just in case it stays open
     const interval = setInterval(initTokenRefresh, 24 * 60 * 60 * 1000);
-    return () => clearInterval(interval);
+    return () => {
+      window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, redirectExpiredSessionToLogin);
+      clearInterval(interval);
+    };
   }, []);
 
   // Listen to SignalR messages

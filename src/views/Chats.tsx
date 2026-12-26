@@ -822,6 +822,7 @@ export default function Chats({
     mediaKind?: 'image' | 'video' | 'audio' | 'file';
     thumbUrl?: string;
     fileName?: string;
+    videoFileName?: string;
     contentType?: string;
   };
   const [replyTo, setReplyTo] = useState<ReplyPreviewMeta | null>(null);
@@ -880,6 +881,7 @@ export default function Chats({
           senderName,
           mediaKind: 'video',
           thumbUrl: pointer || undefined,
+          videoFileName: attName || undefined,
           text: rawText || 'Video',
           contentType: cType || undefined,
         };
@@ -1005,12 +1007,15 @@ export default function Chats({
               <>
                 <AuthVideo
                   src={meta.thumbUrl!}
+                  fileName={meta.videoFileName}
                   contentType={meta.contentType}
                   priority={FilePriority.CHAT_AUDIO_VIDEO}
                   scope={scope}
+                  controls={false}
+                  compact
                   muted
                   playsInline
-                  preload="metadata"
+                  preload="auto"
                   className="w-full h-full object-cover pointer-events-none"
                 />
                 <div className="absolute inset-0 flex items-center justify-center bg-black/30 pointer-events-none">
@@ -6284,6 +6289,21 @@ export default function Chats({
     }
     return rawOverlayMsg;
   }, [rawOverlayMsg, messages]);
+
+  useEffect(() => {
+    if (!replyTo?.id) return;
+    const refMsg = messages.find((m) => String(m.id) === String(replyTo.id));
+    if (!refMsg) return;
+    const latest = buildReplyPreview(refMsg, replyTo.senderName, String(replyTo.id));
+    if (
+      latest.mediaKind !== replyTo.mediaKind ||
+      latest.thumbUrl !== replyTo.thumbUrl ||
+      latest.videoFileName !== replyTo.videoFileName ||
+      latest.contentType !== replyTo.contentType
+    ) {
+      setReplyTo(latest);
+    }
+  }, [messages, replyTo?.id, replyTo?.mediaKind, replyTo?.thumbUrl, replyTo?.videoFileName, replyTo?.contentType, replyTo?.senderName]);
 
   const exportChatHistory = () => {
     if (!activeChat) return;

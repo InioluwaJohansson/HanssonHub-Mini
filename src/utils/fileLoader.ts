@@ -59,6 +59,16 @@ const MAX_CACHE_ITEMS = 160;
 
 const blobCache = new Map<string, CachedBlobEntry>();
 const pendingTasks = new Map<string, QueueTask>();
+const fileLoadedListeners = new Set<(key: string, result: LoadedFileResult) => void>();
+
+export const subscribeFileLoaded = (
+  listener: (key: string, result: LoadedFileResult) => void
+): (() => void) => {
+  fileLoadedListeners.add(listener);
+  return () => {
+    fileLoadedListeners.delete(listener);
+  };
+};
 let activeNormalCount = 0;
 let activeTotalCount = 0;
 let seqCounter = 0;
@@ -345,6 +355,13 @@ const runTask = async (task: QueueTask) => {
 
     for (const sub of task.subscribers) {
       sub.resolve(result);
+    }
+    for (const listener of fileLoadedListeners) {
+      try {
+        listener(task.key, result);
+      } catch {
+        // ignore listener errors
+      }
     }
   } catch (err) {
     for (const sub of task.subscribers) {
