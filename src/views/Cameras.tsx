@@ -166,7 +166,7 @@ export default function Cameras({ onBack }: CamerasProps) {
 
   return (
     <>
-      <div className="p-5 flex flex-col gap-4">
+      <div className="px-5 pt-2.5 pb-5 flex flex-col gap-4">
         <div className="flex items-center justify-between gap-3 mb-2">
           <div className="flex flex-col">
             <h3 className="text-2xl font-black text-zinc-900 dark:text-white flex items-center gap-2">
@@ -291,7 +291,7 @@ export default function Cameras({ onBack }: CamerasProps) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-zinc-950 flex flex-col md:flex-row font-sans"
+            className="absolute inset-0 z-50 bg-zinc-950 flex flex-col md:flex-row font-sans"
           >
             {/* Header for mobile since it can span the top */}
             <div className="md:hidden p-4 flex justify-between items-center bg-zinc-900 border-b border-zinc-800 z-10">

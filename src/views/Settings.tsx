@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Play, Keyboard } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, ChevronRight, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Keyboard, Plus, Trash2, ImagePlus } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   isBiometricAvailable,
@@ -44,6 +44,17 @@ import {
 } from '../utils/audio';
 import { isStandaloneMode, canInstallPWA, promptPWAInstall, onInstallableChange } from '../utils/pwa';
 import { useKeyboard } from '../context/KeyboardContext';
+import { ChatThemeEditor } from '../components/ChatThemeEditor';
+import { CHAT_THEME_PRESETS, getGlobalChatTheme } from '../utils/chatPreferences';
+import { GboardKeyboard } from '../components/GboardKeyboard';
+import { KeyboardPhotoCropModal } from '../components/KeyboardPhotoCropModal';
+import {
+  KEYBOARD_THEME_PRESETS,
+  buildCustomColorKeyboardTheme,
+  buildPhotoKeyboardTheme,
+  getKeyboardThemeImage,
+  saveKeyboardThemeImage,
+} from '../utils/keyboardPreferences';
 
 function ModalInput({
   label,
@@ -240,49 +251,29 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     }
   };
 
-  const themeColors = [
-    { name: 'Crimson', hex: '#E6194B' },
-    { name: 'Red', hex: '#EF4444' },
-    { name: 'Coral', hex: '#F97316' },
-    { name: 'Orange', hex: '#FF8C00' },
-    { name: 'Amber', hex: '#F59E0B' },
-    { name: 'Gold', hex: '#FFD700' },
-    { name: 'Yellow', hex: '#EAB308' },
-    { name: 'Lime', hex: '#84CC16' },
-    { name: 'Green', hex: '#22C55E' },
-    { name: 'Emerald', hex: '#10B981' },
-    { name: 'Sea Green', hex: '#2E8B57' },
-    { name: 'Teal', hex: '#14B8A6' },
-    { name: 'Cyan', hex: '#06B6D4' },
-    { name: 'Sky', hex: '#0EA5E9' },
-    { name: 'Blue', hex: '#3B82F6' },
-    { name: 'Royal Blue', hex: '#1D4ED8' },
-    { name: 'Indigo', hex: '#6366F1' },
-    { name: 'Violet', hex: '#8B5CF6' },
-    { name: 'Purple', hex: '#A855F7' },
-    { name: 'Fuchsia', hex: '#D946EF' },
-    { name: 'Orchid', hex: '#DA70D6' },
-    { name: 'Plum', hex: '#DDA0DD' },
-    { name: 'Pink', hex: '#EC4899' },
-    { name: 'Rose', hex: '#F43F5E' }
-  ];
+  const [settingsPage, setSettingsPage] = useState<'main' | 'appearance' | 'sounds' | 'account' | 'keyboard'>('main');
+  const [globalTheme, setGlobalTheme] = useState(() => getGlobalChatTheme());
 
-  const [selectedThemeColor, setSelectedThemeColor] = useState(() => {
-    return localStorage.getItem('chat_theme_color') || '#00A884';
-  });
+  useEffect(() => {
+    const syncTheme = () => setGlobalTheme(getGlobalChatTheme());
+    window.addEventListener('chat_theme_updated', syncTheme);
+    window.addEventListener('storage', syncTheme);
+    return () => {
+      window.removeEventListener('chat_theme_updated', syncTheme);
+      window.removeEventListener('storage', syncTheme);
+    };
+  }, []);
 
-  const handleSelectThemeColor = (color: string) => {
-    setSelectedThemeColor(color);
-    localStorage.setItem('chat_theme_color', color);
-    window.dispatchEvent(new Event('storage'));
-  };
+  const activePresetLabel =
+    globalTheme.presetId === 'custom'
+      ? 'Custom'
+      : CHAT_THEME_PRESETS.find((p) => p.id === globalTheme.presetId)?.name || 'Classic';
 
   // Notification states
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('alerts_enabled') !== 'false');
   const [soundsEnabled, setSoundsEnabled] = useState(() => localStorage.getItem('sounds_enabled') !== 'false');
   const [soundPreset, setSoundPreset] = useState<NotificationSoundPreset>(() => getNotificationSoundPreset());
   const [hapticPreset, setHapticPreset] = useState<HapticPatternPreset>(() => getHapticPatternPreset());
-  const [testingHaptic, setTestingHaptic] = useState(false);
   const hapticSupported = isHapticSupported();
 
   const handleSelectSoundPreset = (preset: NotificationSoundPreset) => {
@@ -297,9 +288,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     setHapticPreset(preset);
     setHapticPatternPreset(preset);
     if (preset !== 'off') {
-      setTestingHaptic(true);
       previewHapticPattern(preset);
-      window.setTimeout(() => setTestingHaptic(false), 380);
     }
   };
 
@@ -380,7 +369,76 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   const [isPwaInstalled, setIsPwaInstalled] = useState(() => isStandaloneMode());
   const [canInstall, setCanInstall] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
-  const { enabled: gboardEnabled, setEnabled: setGboardEnabled } = useKeyboard();
+  const {
+    enabled: gboardEnabled,
+    setEnabled: setGboardEnabled,
+    showKeyBorders,
+    setShowKeyBorders,
+    clipboardEnabled,
+    setClipboardEnabled,
+    emojiEnabled,
+    setEmojiEnabled,
+    glideEnabled,
+    setGlideEnabled,
+    keyboardTheme,
+    setKeyboardTheme,
+    customKeyboardThemes,
+    addCustomKeyboardTheme,
+    removeCustomKeyboardTheme,
+  } = useKeyboard();
+
+  const [keyboardPreviewText, setKeyboardPreviewText] = useState('');
+  const [pendingCropImageSrc, setPendingCropImageSrc] = useState<string | null>(null);
+  const [customThemeBgUrls, setCustomThemeBgUrls] = useState<Record<string, string>>({});
+  const kbPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadThumbnails = async () => {
+      const next: Record<string, string> = {};
+      for (const theme of customKeyboardThemes) {
+        if (theme.kind === 'image' && theme.backgroundImageId) {
+          const url = await getKeyboardThemeImage(theme.backgroundImageId);
+          if (url) next[theme.id] = url;
+        }
+      }
+      if (active) setCustomThemeBgUrls(next);
+    };
+    loadThumbnails();
+    return () => {
+      active = false;
+    };
+  }, [customKeyboardThemes]);
+
+  const handleSelectKeyboardPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPendingCropImageSrc(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleConfirmCroppedKeyboardPhoto = async (
+    croppedDataUrl: string,
+    overlayDim: number,
+    keyOpacity: number
+  ) => {
+    const imgId = await saveKeyboardThemeImage(croppedDataUrl);
+    const theme = buildPhotoKeyboardTheme(
+      imgId,
+      overlayDim,
+      keyOpacity,
+      `Photo ${customKeyboardThemes.length + 1}`
+    );
+    addCustomKeyboardTheme(theme);
+    setPendingCropImageSrc(null);
+    triggerHaptic('success');
+  };
 
   useEffect(() => {
     setIsPwaInstalled(isStandaloneMode());
@@ -563,10 +621,640 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     }
   };
 
+  if (settingsPage === 'appearance') {
+    return (
+      <ChatThemeEditor
+        mode="global"
+        onBack={() => setSettingsPage('main')}
+      />
+    );
+  }
+
   return (
-    <div className="flex flex-col h-full bg-slate-50 dark:bg-zinc-950 relative pb-6 overflow-y-auto">
-      <div className="p-5 flex flex-col gap-6 shrink-0 z-10 bg-slate-50 dark:bg-zinc-950">
-        <div className="flex items-center justify-between mb-2">
+    <div className="flex flex-col h-full bg-slate-50 dark:bg-zinc-950 relative pb-4 overflow-y-auto">
+      {settingsPage === 'sounds' && (
+        <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3 shrink-0 z-10 bg-slate-50 dark:bg-zinc-950">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div>
+              <h3 className="text-2xl font-black text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+                <Volume2 size={24} className="text-emerald-600 dark:text-emerald-400" /> Sounds &amp; Haptics
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 font-medium tracking-wide">
+                Customize notification tones and vibration feel
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setSettingsPage('main');
+              }}
+              className="p-2.5 rounded-full hover:bg-slate-200 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 transition-colors cursor-pointer shrink-0"
+              aria-label="Back to Settings"
+              title="Go Back"
+            >
+              <ChevronLeft size={24} />
+            </button>
+          </div>
+
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
+            <div className="flex flex-col gap-2.5">
+              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
+                {soundPreset === 'silent' ? <VolumeX size={14} className="text-slate-400" /> : <Volume2 size={14} className="text-emerald-600 dark:text-emerald-400" />}
+                Notification Sound
+              </span>
+
+              {!soundsEnabled && (
+                <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                  Sound Effects are currently muted in Settings. Enable them to hear alerts automatically.
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                {NOTIFICATION_SOUND_PRESETS.map((option) => {
+                  const active = soundPreset === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => handleSelectSoundPreset(option.id)}
+                      className={`flex items-center justify-between gap-2 px-3 py-2.5 min-h-[48px] rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                        active
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-900 dark:text-emerald-200'
+                          : 'bg-slate-50 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-slate-300 dark:hover:border-zinc-600'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold leading-tight truncate">{option.label}</p>
+                        <p className="text-[10px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 truncate">{option.description}</p>
+                      </div>
+                      {active && <Check size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+            <div className="flex flex-col gap-2.5">
+              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
+                <Vibrate size={14} className={hapticPreset === 'off' ? 'text-slate-400' : 'text-indigo-600 dark:text-indigo-400'} />
+                Vibration Pattern
+              </span>
+
+              <div className="grid grid-cols-2 gap-2">
+                {HAPTIC_PATTERN_PRESETS.map((option) => {
+                  const active = hapticPreset === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => handleSelectHapticPreset(option.id)}
+                      className={`flex items-center justify-between gap-2 px-3 py-2.5 min-h-[48px] rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                        active
+                          ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 text-indigo-900 dark:text-indigo-200'
+                          : 'bg-slate-50 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-slate-300 dark:hover:border-zinc-600'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold leading-tight truncate">{option.label}</p>
+                        <p className="text-[10px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 truncate">{option.description}</p>
+                      </div>
+                      {active && <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!hapticSupported && (
+                <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                  Saved for supported mobile devices that allow vibration feedback.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settingsPage === 'account' && (
+        <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3 shrink-0 z-10 bg-slate-50 dark:bg-zinc-950">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div>
+              <h3 className="text-2xl font-black text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+                <KeyRound size={24} className="text-indigo-600 dark:text-indigo-400" /> Account
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 font-medium tracking-wide">
+                Auth code, password &amp; session security
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setSettingsPage('main');
+              }}
+              className="p-2.5 rounded-full hover:bg-slate-200 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 transition-colors cursor-pointer shrink-0"
+              aria-label="Back to Settings"
+              title="Go Back"
+            >
+              <ChevronLeft size={24} />
+            </button>
+          </div>
+
+          {/* Change Auth Code Card */}
+          <button
+            type="button"
+            onClick={() => { setShowAuthModal(true); setErrorMsg(''); setSuccessMsg(''); }}
+            className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-full bg-indigo-100 dark:bg-indigo-950/60">
+                <KeyRound size={24} className="text-indigo-600 dark:text-indigo-400" />
+              </div>
+              <div className="text-left">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Auth Code</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">Update your 6-digit PIN code</p>
+              </div>
+            </div>
+            <ChevronRight size={20} className="text-slate-400 dark:text-zinc-500" />
+          </button>
+
+          {/* Change Password Card */}
+          <button
+            type="button"
+            onClick={() => { setShowPassModal(true); setErrorMsg(''); setSuccessMsg(''); }}
+            className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-full bg-rose-100 dark:bg-rose-950/60">
+                <Lock size={24} className="text-rose-600 dark:text-rose-400" />
+              </div>
+              <div className="text-left">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Password</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">Update your account password</p>
+              </div>
+            </div>
+            <ChevronRight size={20} className="text-slate-400 dark:text-zinc-500" />
+          </button>
+
+          {/* Session Security & Logout Card */}
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
+                <LogOut size={24} />
+              </div>
+              <div>
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Session Security &amp; Sign Out</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">Manage active sessions across devices</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 pt-1">
+              <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 shrink-0">
+                    <LogOut size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout</p>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out from this device</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isLoggingOut}
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    setShowLogoutConfirm(true);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {isLoggingOut ? <LoaderCircle size={13} className="animate-spin" /> : <LogOut size={13} />}
+                  <span>{isLoggingOut ? 'Logging out...' : 'Logout'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 shrink-0">
+                    <Smartphone size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout From All Devices</p>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out of all active sessions for your account</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('heavy');
+                    setShowLogoutDevicesConfirm(true);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-[0.99] text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  <LogOut size={13} />
+                  <span>Log Out</span>
+                </button>
+              </div>
+
+              {isOwner && (
+                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/40">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400 shrink-0">
+                      <ShieldAlert size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Log Out All Users</p>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300">
+                          Owner
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400">Terminate all active user sessions across system</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('heavy');
+                      setShowLogoutAllUsersConfirm(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <ShieldAlert size={13} />
+                    <span>Log Out All</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settingsPage === 'keyboard' && (
+        <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3 shrink-0 z-10 bg-slate-50 dark:bg-zinc-950">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div>
+              <h3 className="text-2xl font-black text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+                <Keyboard size={24} className="text-blue-600 dark:text-blue-400" /> In-App Keyboard
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 font-medium tracking-wide">
+                Glide typing, key borders, themes &amp; live preview
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setSettingsPage('main');
+              }}
+              className="p-2.5 rounded-full hover:bg-slate-200 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 transition-colors cursor-pointer shrink-0"
+              aria-label="Back to Settings"
+              title="Go Back"
+            >
+              <ChevronLeft size={24} />
+            </button>
+          </div>
+
+          {/* Live Interactive Keyboard Preview */}
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-2.5 transition-colors">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                Keyboard Preview
+              </span>
+              {keyboardPreviewText && (
+                <button
+                  type="button"
+                  onClick={() => setKeyboardPreviewText('')}
+                  className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Clear text
+                </button>
+              )}
+            </div>
+
+            <div className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700 min-h-[38px] text-xs text-slate-800 dark:text-zinc-100 break-words whitespace-pre-wrap flex items-center">
+              {keyboardPreviewText ? (
+                <span>{keyboardPreviewText}</span>
+              ) : (
+                <span className="text-slate-400 dark:text-zinc-500">
+                  Tap keys or glide across letters to test live...
+                </span>
+              )}
+            </div>
+
+            <GboardKeyboard
+              preview
+              previewText={keyboardPreviewText}
+              onPreviewTextChange={setKeyboardPreviewText}
+            />
+          </div>
+
+          {/* Keyboard Features & Toggles */}
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Enable In-App Keyboard</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Google-style keys with numbers, symbols &amp; long-press accents
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={gboardEnabled}
+                onClick={() => {
+                  triggerHaptic('medium');
+                  setGboardEnabled(!gboardEnabled);
+                }}
+                aria-label="Enable in-app keyboard"
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${gboardEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+              >
+                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${gboardEnabled ? 'left-7' : 'left-1'}`} />
+              </button>
+            </div>
+
+            <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Key Borders</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Show a 1px white or dark outline around each key
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showKeyBorders}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowKeyBorders(!showKeyBorders);
+                }}
+                aria-label="Enable key borders"
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${showKeyBorders ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+              >
+                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showKeyBorders ? 'left-7' : 'left-1'}`} />
+              </button>
+            </div>
+
+            <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Glide Typing</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Slide finger across letters to type full words
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={glideEnabled}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setGlideEnabled(!glideEnabled);
+                }}
+                aria-label="Enable glide typing"
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${glideEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+              >
+                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${glideEnabled ? 'left-7' : 'left-1'}`} />
+              </button>
+            </div>
+
+            <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Enable Clipboard</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Keep copied clips accessible inside the keyboard toolbar
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={clipboardEnabled}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setClipboardEnabled(!clipboardEnabled);
+                }}
+                aria-label="Enable clipboard"
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${clipboardEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+              >
+                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${clipboardEnabled ? 'left-7' : 'left-1'}`} />
+              </button>
+            </div>
+
+            <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Enable Emojis</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Show the emoji picker button and categories
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={emojiEnabled}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setEmojiEnabled(!emojiEnabled);
+                }}
+                aria-label="Enable emojis"
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${emojiEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+              >
+                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${emojiEnabled ? 'left-7' : 'left-1'}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Gboard-Style Keyboard Themes & Custom Background Photo */}
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-3 transition-colors">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm flex items-center gap-1.5">
+                  <Palette size={16} className="text-blue-600 dark:text-blue-400" />
+                  Keyboard Themes
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Choose a theme, custom color, or photo background
+                </p>
+              </div>
+              <label
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                title="Add custom color theme"
+              >
+                <Plus size={13} />
+                <span>Color</span>
+                <input
+                  type="color"
+                  defaultValue="#1e40af"
+                  onChange={(e) => {
+                    const custom = buildCustomColorKeyboardTheme(e.target.value, 'Custom Color');
+                    addCustomKeyboardTheme(custom);
+                    triggerHaptic('light');
+                  }}
+                  className="w-4 h-4 rounded border-0 bg-transparent p-0 cursor-pointer"
+                />
+              </label>
+            </div>
+
+            <input
+              ref={kbPhotoInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleSelectKeyboardPhoto}
+            />
+
+            <div className="grid grid-cols-3 gap-2.5">
+              {/* Custom Uploaded / Added Themes */}
+              {customKeyboardThemes.map((theme) => {
+                const selected = keyboardTheme.id === theme.id;
+                const photoUrl = theme.kind === 'image' ? customThemeBgUrls[theme.id] : undefined;
+                const previewStyle: React.CSSProperties = photoUrl
+                  ? {
+                      backgroundImage: `url("${photoUrl}")`,
+                      backgroundSize: 'cover',
+                      backgroundPosition: 'center',
+                    }
+                  : theme.boardBg.includes('gradient')
+                  ? { background: theme.boardBg }
+                  : { backgroundColor: theme.boardBg };
+
+                return (
+                  <div
+                    key={theme.id}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setKeyboardTheme(theme);
+                    }}
+                    className={`relative rounded-xl overflow-hidden border-2 cursor-pointer transition-all active:scale-95 ${
+                      selected
+                        ? 'border-blue-500 ring-2 ring-blue-500/25'
+                        : 'border-slate-200 dark:border-zinc-700'
+                    }`}
+                  >
+                    <div style={previewStyle} className="h-14 p-1.5 flex flex-col justify-end gap-1 relative">
+                      {theme.kind === 'image' && (
+                        <div className="absolute inset-0 bg-black" style={{ opacity: theme.overlayDim ?? 0.3 }} />
+                      )}
+                      <div className="relative z-10 flex gap-0.5">
+                        <span style={{ backgroundColor: theme.keyBg }} className="flex-1 h-2 rounded-sm" />
+                        <span style={{ backgroundColor: theme.keyBg }} className="flex-1 h-2 rounded-sm" />
+                        <span style={{ backgroundColor: theme.accentBg }} className="w-4 h-2 rounded-full" />
+                      </div>
+                      {selected && (
+                        <div className="absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center shadow">
+                          <Check size={10} strokeWidth={3} />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerHaptic('light');
+                          removeCustomKeyboardTheme(theme.id);
+                        }}
+                        className="absolute top-1 right-1 z-20 w-4 h-4 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-rose-600 cursor-pointer"
+                        title="Delete custom theme"
+                      >
+                        <Trash2 size={9} />
+                      </button>
+                    </div>
+                    <div className="px-2 py-1 bg-white dark:bg-zinc-900">
+                      <p className="text-[10px] font-bold text-slate-700 dark:text-zinc-200 truncate">
+                        {theme.name}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Preset Gboard Themes (Default uses current keyboard colors) */}
+              {KEYBOARD_THEME_PRESETS.map((theme) => {
+                const selected = keyboardTheme.id === theme.id;
+                const isDarkMode = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+                const bg = isDarkMode && theme.boardDarkBg ? theme.boardDarkBg : theme.boardBg;
+                const kBg = isDarkMode && theme.keyDarkBg ? theme.keyDarkBg : theme.keyBg;
+                const aBg = isDarkMode && theme.accentDarkBg ? theme.accentDarkBg : theme.accentBg;
+                const bgStyle: React.CSSProperties = bg.includes('gradient')
+                  ? { background: bg }
+                  : { backgroundColor: bg };
+
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setKeyboardTheme(theme);
+                    }}
+                    className={`rounded-xl overflow-hidden border-2 text-left cursor-pointer transition-all active:scale-95 ${
+                      selected
+                        ? 'border-blue-500 ring-2 ring-blue-500/25'
+                        : 'border-slate-200 dark:border-zinc-700 hover:border-slate-300 dark:hover:border-zinc-600'
+                    }`}
+                  >
+                    <div style={bgStyle} className="h-14 p-1.5 flex flex-col justify-end gap-1 relative">
+                      <div className="flex gap-0.5">
+                        <span style={{ backgroundColor: kBg }} className="flex-1 h-2 rounded-sm shadow-2xs" />
+                        <span style={{ backgroundColor: kBg }} className="flex-1 h-2 rounded-sm shadow-2xs" />
+                        <span style={{ backgroundColor: kBg }} className="flex-1 h-2 rounded-sm shadow-2xs" />
+                      </div>
+                      <div className="flex gap-0.5">
+                        <span style={{ backgroundColor: kBg }} className="flex-1 h-2 rounded-sm shadow-2xs" />
+                        <span style={{ backgroundColor: aBg }} className="w-4 h-2 rounded-full shadow-2xs" />
+                      </div>
+                      {selected && (
+                        <div className="absolute top-1 right-1 w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center shadow">
+                          <Check size={10} strokeWidth={3} />
+                        </div>
+                      )}
+                    </div>
+                    <div className="px-2 py-1 bg-white dark:bg-zinc-900">
+                      <p className="text-[10px] font-bold text-slate-700 dark:text-zinc-200 truncate">
+                        {theme.name}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+
+              {/* Add Photo Theme Button (opens photo picker -> interactive crop & resize modal) */}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  kbPhotoInputRef.current?.click();
+                }}
+                className="rounded-xl border-2 border-dashed border-blue-400/70 bg-blue-50/70 dark:bg-blue-950/30 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 flex flex-col items-center justify-center gap-1 min-h-[82px] text-blue-600 dark:text-blue-400 cursor-pointer transition-all active:scale-95"
+              >
+                <div className="w-8 h-8 rounded-full bg-blue-500/15 flex items-center justify-center">
+                  <ImagePlus size={16} />
+                </div>
+                <span className="text-[10px] font-bold">Add Photo</span>
+              </button>
+            </div>
+          </div>
+
+          {pendingCropImageSrc && (
+            <KeyboardPhotoCropModal
+              imageSrc={pendingCropImageSrc}
+              onCancel={() => setPendingCropImageSrc(null)}
+              onConfirm={handleConfirmCroppedKeyboardPhoto}
+            />
+          )}
+        </div>
+      )}
+
+      {settingsPage === 'main' && (
+      <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3 shrink-0 z-10 bg-slate-50 dark:bg-zinc-950">
+        <div className="flex items-center justify-between mb-1">
           <div className="flex flex-col gap-1">
             <h3 className="text-3xl font-black text-slate-800 dark:text-zinc-100 flex items-center gap-2">
               <SettingsIcon size={28} className="text-blue-600 dark:text-blue-400" /> Settings
@@ -579,6 +1267,87 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
             </button>
           )}
         </div>
+
+        {/* Account Navigation Card (Key Icon) */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setSettingsPage('account');
+          }}
+          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-indigo-300 dark:hover:border-indigo-500 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 shrink-0">
+              <KeyRound size={24} />
+            </div>
+            <div className="text-left min-w-0">
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Account</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                Auth code, password &amp; security sign out
+              </p>
+            </div>
+          </div>
+          <ChevronRight size={20} className="text-slate-400 dark:text-zinc-500 shrink-0" />
+        </button>
+
+        {/* Appearance Navigation Card (Paint Palette Icon) */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setSettingsPage('appearance');
+          }}
+          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-[#00A884] dark:hover:border-[#00A884] transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-[#00A884] shrink-0">
+              <Palette size={24} />
+            </div>
+            <div className="text-left min-w-0">
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Appearance</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                {activePresetLabel} · Themes, bubble colors &amp; wallpaper
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center -space-x-1.5">
+              <span
+                className="w-5 h-5 rounded-full border-2 border-white dark:border-zinc-900 shadow-sm"
+                style={{ backgroundColor: globalTheme.receivedBubbleColor || '#FFFFFF' }}
+              />
+              <span
+                className="w-5 h-5 rounded-full border-2 border-white dark:border-zinc-900 shadow-sm"
+                style={{ backgroundColor: globalTheme.sentBubbleColor || '#00A884' }}
+              />
+            </div>
+            <ChevronRight size={20} className="text-slate-400 dark:text-zinc-500" />
+          </div>
+        </button>
+
+        {/* Sounds & Haptics Navigation Card */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setSettingsPage('sounds');
+          }}
+          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-emerald-300 dark:hover:border-emerald-500 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0">
+              <Volume2 size={24} />
+            </div>
+            <div className="text-left min-w-0">
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Sounds &amp; Haptics</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                Customize notification tones and vibration feel
+              </p>
+            </div>
+          </div>
+          <ChevronRight size={20} className="text-slate-400 dark:text-zinc-500 shrink-0" />
+        </button>
         
         {/* Notifications Card */}
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
@@ -610,125 +1379,6 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
             >
               <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${soundsEnabled ? 'left-7' : 'left-1'}`} />
             </button>
-          </div>
-        </div>
-
-        {/* Alert Sounds & Haptics Card */}
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-5 transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
-              <Volume2 size={24} />
-            </div>
-            <div>
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Alert Sounds & Haptics</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Customize notification tones and vibration feel</p>
-            </div>
-          </div>
-
-          {/* Notification Sound Presets */}
-          <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
-                {soundPreset === 'silent' ? <VolumeX size={14} className="text-slate-400" /> : <Volume2 size={14} className="text-emerald-600 dark:text-emerald-400" />}
-                Notification Sound
-              </span>
-              <button
-                type="button"
-                disabled={soundPreset === 'silent'}
-                onClick={() => previewNotificationSound(soundPreset)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-bold transition-colors disabled:opacity-45 cursor-pointer"
-              >
-                <Play size={11} className="fill-current" />
-                <span>Preview</span>
-              </button>
-            </div>
-
-            {!soundsEnabled && (
-              <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                Sound Effects are currently muted above. Enable them to hear alerts automatically.
-              </p>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              {NOTIFICATION_SOUND_PRESETS.map((option) => {
-                const active = soundPreset === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => handleSelectSoundPreset(option.id)}
-                    className={`flex items-center justify-between gap-2 px-3 py-2.5 min-h-[48px] rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
-                      active
-                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-900 dark:text-emerald-200'
-                        : 'bg-slate-50 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-slate-300 dark:hover:border-zinc-600'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold leading-tight truncate">{option.label}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 truncate">{option.description}</p>
-                    </div>
-                    {active && <Check size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
-
-          {/* Haptic Vibration Patterns */}
-          <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5">
-                <Vibrate size={14} className={hapticPreset === 'off' ? 'text-slate-400' : 'text-indigo-600 dark:text-indigo-400'} />
-                Vibration Pattern
-              </span>
-              <button
-                type="button"
-                disabled={hapticPreset === 'off'}
-                onClick={() => {
-                  setTestingHaptic(true);
-                  previewHapticPattern(hapticPreset);
-                  window.setTimeout(() => setTestingHaptic(false), 380);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-bold transition-transform disabled:opacity-45 cursor-pointer ${
-                  testingHaptic ? 'scale-95 ring-2 ring-indigo-400' : ''
-                }`}
-              >
-                <Vibrate size={12} />
-                <span>Test</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {HAPTIC_PATTERN_PRESETS.map((option) => {
-                const active = hapticPreset === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => handleSelectHapticPreset(option.id)}
-                    className={`flex items-center justify-between gap-2 px-3 py-2.5 min-h-[48px] rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
-                      active
-                        ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 text-indigo-900 dark:text-indigo-200'
-                        : 'bg-slate-50 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-slate-300 dark:hover:border-zinc-600'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold leading-tight truncate">{option.label}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 truncate">{option.description}</p>
-                    </div>
-                    {active && <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-
-            {!hapticSupported && (
-              <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                Saved for supported mobile devices that allow vibration feedback.
-              </p>
-            )}
           </div>
         </div>
 
@@ -800,31 +1450,28 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           </div>
         </div>
 
-        {/* In-App Gboard Keyboard Card */}
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between transition-colors">
-          <div className="flex items-center gap-3">
-            <div className={`p-2 rounded-full transition-colors ${gboardEnabled ? 'bg-blue-100 dark:bg-blue-950/60' : 'bg-slate-100 dark:bg-zinc-800'}`}>
-              <Keyboard size={24} className={gboardEnabled ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-zinc-500'} />
+        {/* In-App Keyboard Navigation Card */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setSettingsPage('keyboard');
+          }}
+          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className={`p-2 rounded-full transition-colors shrink-0 ${gboardEnabled ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400' : 'bg-slate-100 dark:bg-zinc-800 text-slate-400 dark:text-zinc-500'}`}>
+              <Keyboard size={24} />
             </div>
-            <div>
+            <div className="text-left min-w-0">
               <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">In-App Keyboard</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Google-style keys, numbers, symbols &amp; clipboard</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                {gboardEnabled ? 'On' : 'Off'} · Key borders, clipboard &amp; emojis
+              </p>
             </div>
           </div>
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('medium');
-                setGboardEnabled(!gboardEnabled);
-              }}
-              aria-label="Toggle in-app keyboard"
-              className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${gboardEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
-            >
-              <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${gboardEnabled ? 'left-7' : 'left-1'}`} />
-            </button>
-          </div>
-        </div>
+          <ChevronRight size={20} className="text-slate-400 dark:text-zinc-500 shrink-0" />
+        </button>
 
         {/* PWA App Installation Card */}
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-3 transition-colors">
@@ -866,91 +1513,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           )}
         </div>
 
-        {/* Change Auth Code Card */}
-        <button 
-          onClick={() => { setShowAuthModal(true); setErrorMsg(''); setSuccessMsg(''); }}
-          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors"
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-indigo-100 dark:bg-indigo-950/60">
-              <KeyRound size={24} className="text-indigo-600 dark:text-indigo-400" />
-            </div>
-            <div className="text-left">
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Auth Code</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Update your 6-digit PIN code</p>
-            </div>
-          </div>
-        </button>
 
-        {/* Change Password Card */}
-        <button 
-          onClick={() => { setShowPassModal(true); setErrorMsg(''); setSuccessMsg(''); }}
-          className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between hover:border-blue-300 dark:hover:border-blue-500 transition-colors"
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-rose-100 dark:bg-rose-950/60">
-              <Lock size={24} className="text-rose-600 dark:text-rose-400" />
-            </div>
-            <div className="text-left">
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Change Password</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Update your account password</p>
-            </div>
-          </div>
-        </button>
-
-        {/* Chat Theme Card */}
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
-              <Palette size={24} />
-            </div>
-            <div>
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Chat Bubble Theme</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Select a color theme for your chat accents and send buttons</p>
-            </div>
-          </div>
-          
-          {/* Bubble Preview */}
-          <div className="bg-slate-150 dark:bg-zinc-900 p-4 rounded-xl flex flex-col gap-2 border border-slate-200/50">
-            <div className="flex justify-start">
-              <div className="bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 p-2.5 rounded-lg rounded-tl-none max-w-[80%] text-xs font-medium shadow-sm border border-zinc-200/50 dark:border-zinc-700/50">
-                Hey! Which color theme do you prefer?
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <div 
-                style={{ backgroundColor: selectedThemeColor }}
-                className="text-white p-2.5 rounded-lg rounded-tr-none max-w-[80%] text-xs font-semibold shadow-sm transition-all duration-300"
-              >
-                I really love this custom accent color! 😍
-              </div>
-            </div>
-          </div>
-
-          {/* Color Grid */}
-          <div className="grid grid-cols-6 sm:grid-cols-8 gap-2.5 mt-1">
-            {themeColors.map((color) => {
-              const isSelected = selectedThemeColor.toLowerCase() === color.hex.toLowerCase();
-              return (
-                <button
-                  key={color.name}
-                  onClick={() => handleSelectThemeColor(color.hex)}
-                  style={{ backgroundColor: color.hex }}
-                  className={`w-9 h-9 rounded-full relative transition-all duration-200 hover:scale-110 active:scale-95 focus:outline-none cursor-pointer border-2 ${
-                    isSelected ? 'border-slate-800 dark:border-white ring-2 ring-indigo-500/50 scale-105 shadow-md' : 'border-transparent shadow-sm'
-                  }`}
-                  title={color.name}
-                >
-                  {isSelected && (
-                    <div className="absolute inset-0 flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)] font-bold text-sm">
-                      ✓
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* Generate Token Card for Owners */}
         {isOwner && (
@@ -1109,101 +1672,8 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
           </div>
         )}
 
-        {/* Session Security & Logout Card */}
-        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex flex-col gap-4 transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
-              <LogOut size={24} />
-            </div>
-            <div>
-              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Session Security & Sign Out</p>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">Manage active sessions across devices</p>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-3 pt-1">
-            {/* Standard Logout (current device) */}
-            <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 shrink-0">
-                  <LogOut size={18} />
-                </div>
-                <div className="min-w-0">
-                  <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout</p>
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out from this device</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={isLoggingOut}
-                onClick={() => {
-                  triggerHaptic('medium');
-                  setShowLogoutConfirm(true);
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
-              >
-                {isLoggingOut ? <LoaderCircle size={13} className="animate-spin" /> : <LogOut size={13} />}
-                <span>{isLoggingOut ? 'Logging out...' : 'Logout'}</span>
-              </button>
-            </div>
-
-            {/* Logout from all devices */}
-            <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-100 dark:border-zinc-700/50">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 shrink-0">
-                  <Smartphone size={18} />
-                </div>
-                <div className="min-w-0">
-                  <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Logout From All Devices</p>
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">Sign out of all active sessions for your account</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('heavy');
-                  setShowLogoutDevicesConfirm(true);
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-[0.99] text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <LogOut size={13} />
-                <span>Log Out</span>
-              </button>
-            </div>
-
-            {/* Logout all users (Owner only) */}
-            {isOwner && (
-              <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/40">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400 shrink-0">
-                    <ShieldAlert size={18} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <p className="font-bold text-slate-900 dark:text-zinc-100 text-xs">Log Out All Users</p>
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300">
-                        Owner
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">Terminate all active user sessions across system</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('heavy');
-                    setShowLogoutAllUsersConfirm(true);
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                >
-                  <ShieldAlert size={13} />
-                  <span>Log Out All</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
       </div>
+      )}
 
       <AnimatePresence>
         {/* Password Modal */}

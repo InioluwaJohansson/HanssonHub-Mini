@@ -256,7 +256,7 @@ export default function Actions({ onBack }: ActionsProps) {
     });
 
   return (
-    <div className="p-5 flex flex-col gap-3 h-full overflow-y-auto relative pb-24">
+    <div className="px-5 pt-2.5 flex flex-col gap-3 h-full overflow-y-auto relative pb-24">
       {/* View Header */}
       <div className="flex items-center justify-between gap-3 mb-1">
         <div className="flex flex-col">

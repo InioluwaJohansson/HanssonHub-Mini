@@ -1,14 +1,41 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import {
+  DEFAULT_KEYBOARD_THEME,
+  KeyboardThemeConfig,
+  getCustomKeyboardThemes,
+  getKeyboardThemeImage,
+  getStoredKeyboardTheme,
+  saveCustomKeyboardThemes,
+  storeKeyboardTheme,
+} from '../utils/keyboardPreferences';
 
 const KEYBOARD_ENABLED_KEY = 'in_app_keyboard_enabled';
+const KEYBOARD_BORDERS_KEY = 'in_app_keyboard_borders';
+const KEYBOARD_CLIPBOARD_KEY = 'in_app_keyboard_clipboard';
+const KEYBOARD_EMOJI_KEY = 'in_app_keyboard_emojis';
+const KEYBOARD_GLIDE_KEY = 'in_app_keyboard_glide';
 const CLIPBOARD_HISTORY_KEY = 'gboard_clipboard_history';
-const MAX_CLIPBOARD_ITEMS = 15;
+const MAX_CLIPBOARD_ITEMS = 25;
 
 export type KeyboardActionType = 'enter' | 'send' | 'search';
 
 interface KeyboardContextValue {
   enabled: boolean;
   setEnabled: (val: boolean) => void;
+  showKeyBorders: boolean;
+  setShowKeyBorders: (val: boolean) => void;
+  clipboardEnabled: boolean;
+  setClipboardEnabled: (val: boolean) => void;
+  emojiEnabled: boolean;
+  setEmojiEnabled: (val: boolean) => void;
+  glideEnabled: boolean;
+  setGlideEnabled: (val: boolean) => void;
+  keyboardTheme: KeyboardThemeConfig;
+  setKeyboardTheme: (theme: KeyboardThemeConfig) => void;
+  customKeyboardThemes: KeyboardThemeConfig[];
+  addCustomKeyboardTheme: (theme: KeyboardThemeConfig) => void;
+  removeCustomKeyboardTheme: (id: string) => void;
+  keyboardBgImageUrl: string | null;
   isOpen: boolean;
   actionType: KeyboardActionType;
   clipboardHistory: string[];
@@ -16,6 +43,8 @@ interface KeyboardContextValue {
   removeClipboardItem: (index: number) => void;
   clearClipboard: () => void;
   insertText: (text: string) => void;
+  replaceRecentText: (oldLength: number, newText: string) => void;
+  getCharBeforeCursor: () => string;
   backspace: () => void;
   moveCursor: (delta: number) => void;
   pressEnter: () => void;
@@ -67,14 +96,28 @@ const setNativeValue = (el: HTMLInputElement | HTMLTextAreaElement, value: strin
   el.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
+const readBoolSetting = (key: string, defaultVal: boolean): boolean => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return defaultVal;
+    return raw === 'true';
+  } catch {
+    return defaultVal;
+  }
+};
+
 export function KeyboardProvider({ children }: { children: React.ReactNode }) {
-  const [enabled, setEnabledState] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(KEYBOARD_ENABLED_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [enabled, setEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_ENABLED_KEY, false));
+  const [showKeyBorders, setShowKeyBordersState] = useState<boolean>(() => readBoolSetting(KEYBOARD_BORDERS_KEY, true));
+  const [clipboardEnabled, setClipboardEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_CLIPBOARD_KEY, true));
+  const [emojiEnabled, setEmojiEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_EMOJI_KEY, true));
+  const [glideEnabled, setGlideEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_GLIDE_KEY, true));
+
+  const [keyboardTheme, setKeyboardThemeState] = useState<KeyboardThemeConfig>(() => getStoredKeyboardTheme());
+  const [customKeyboardThemes, setCustomKeyboardThemes] = useState<KeyboardThemeConfig[]>(() =>
+    getCustomKeyboardThemes()
+  );
+  const [keyboardBgImageUrl, setKeyboardBgImageUrl] = useState<string | null>(null);
 
   const [isOpen, setIsOpen] = useState(false);
   const [actionType, setActionType] = useState<KeyboardActionType>('enter');
@@ -91,6 +134,52 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
 
   const activeElRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const originalInputModeRef = useRef<WeakMap<HTMLElement, string | null>>(new WeakMap());
+  const keyboardInteractUntilRef = useRef<number>(0);
+
+  // Load IndexedDB image whenever active keyboardTheme is an image theme
+  useEffect(() => {
+    let alive = true;
+    if (keyboardTheme.kind === 'image' && keyboardTheme.backgroundImageId) {
+      getKeyboardThemeImage(keyboardTheme.backgroundImageId).then((url) => {
+        if (alive) setKeyboardBgImageUrl(url);
+      });
+    } else {
+      setKeyboardBgImageUrl(null);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [keyboardTheme.kind, keyboardTheme.backgroundImageId]);
+
+  const setKeyboardTheme = useCallback((theme: KeyboardThemeConfig) => {
+    setKeyboardThemeState(theme);
+    storeKeyboardTheme(theme);
+  }, []);
+
+  const addCustomKeyboardTheme = useCallback((theme: KeyboardThemeConfig) => {
+    setCustomKeyboardThemes((prev) => {
+      const next = [theme, ...prev.filter((t) => t.id !== theme.id)].slice(0, 18);
+      saveCustomKeyboardThemes(next);
+      return next;
+    });
+    setKeyboardThemeState(theme);
+    storeKeyboardTheme(theme);
+  }, []);
+
+  const removeCustomKeyboardTheme = useCallback((id: string) => {
+    setCustomKeyboardThemes((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      saveCustomKeyboardThemes(next);
+      return next;
+    });
+    setKeyboardThemeState((curr) => {
+      if (curr.id === id) {
+        storeKeyboardTheme(DEFAULT_KEYBOARD_THEME);
+        return DEFAULT_KEYBOARD_THEME;
+      }
+      return curr;
+    });
+  }, []);
 
   const restoreInputMode = useCallback((el: HTMLElement | null) => {
     if (!el) return;
@@ -159,6 +248,34 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
     }
   }, [restoreInputMode]);
 
+  const setShowKeyBorders = useCallback((val: boolean) => {
+    setShowKeyBordersState(val);
+    try {
+      localStorage.setItem(KEYBOARD_BORDERS_KEY, String(val));
+    } catch {}
+  }, []);
+
+  const setClipboardEnabled = useCallback((val: boolean) => {
+    setClipboardEnabledState(val);
+    try {
+      localStorage.setItem(KEYBOARD_CLIPBOARD_KEY, String(val));
+    } catch {}
+  }, []);
+
+  const setEmojiEnabled = useCallback((val: boolean) => {
+    setEmojiEnabledState(val);
+    try {
+      localStorage.setItem(KEYBOARD_EMOJI_KEY, String(val));
+    } catch {}
+  }, []);
+
+  const setGlideEnabled = useCallback((val: boolean) => {
+    setGlideEnabledState(val);
+    try {
+      localStorage.setItem(KEYBOARD_GLIDE_KEY, String(val));
+    } catch {}
+  }, []);
+
   const closeKeyboard = useCallback(() => {
     const el = activeElRef.current;
     setIsOpen(false);
@@ -169,9 +286,30 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
     }
   }, [restoreInputMode]);
 
+  const ensureActiveInputFocus = useCallback((el: HTMLInputElement | HTMLTextAreaElement) => {
+    if (document.activeElement !== el) {
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        try {
+          el.focus();
+        } catch {}
+      }
+    }
+  }, []);
+
+  const getCharBeforeCursor = useCallback(() => {
+    const el = activeElRef.current;
+    if (!el) return '';
+    const start = el.selectionStart ?? el.value.length;
+    if (start <= 0) return '';
+    return el.value.slice(start - 1, start);
+  }, []);
+
   const insertText = useCallback((text: string) => {
     const el = activeElRef.current;
     if (!el) return;
+    ensureActiveInputFocus(el);
     const start = el.selectionStart ?? el.value.length;
     const end = el.selectionEnd ?? el.value.length;
     const nextValue = el.value.slice(0, start) + text + el.value.slice(end);
@@ -180,11 +318,26 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
     try {
       el.setSelectionRange(nextPos, nextPos);
     } catch {}
-  }, []);
+  }, [ensureActiveInputFocus]);
+
+  const replaceRecentText = useCallback((oldLength: number, newText: string) => {
+    const el = activeElRef.current;
+    if (!el) return;
+    ensureActiveInputFocus(el);
+    const pos = el.selectionStart ?? el.value.length;
+    const replaceStart = Math.max(0, pos - oldLength);
+    const nextValue = el.value.slice(0, replaceStart) + newText + el.value.slice(pos);
+    setNativeValue(el, nextValue);
+    const nextPos = replaceStart + newText.length;
+    try {
+      el.setSelectionRange(nextPos, nextPos);
+    } catch {}
+  }, [ensureActiveInputFocus]);
 
   const backspace = useCallback(() => {
     const el = activeElRef.current;
     if (!el) return;
+    ensureActiveInputFocus(el);
     const start = el.selectionStart ?? el.value.length;
     const end = el.selectionEnd ?? el.value.length;
 
@@ -209,7 +362,7 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
     try {
       el.setSelectionRange(newBefore.length, newBefore.length);
     } catch {}
-  }, []);
+  }, [ensureActiveInputFocus]);
 
   const moveCursor = useCallback((delta: number) => {
     const el = activeElRef.current;
@@ -224,6 +377,7 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
   const pressEnter = useCallback(() => {
     const el = activeElRef.current;
     if (!el) return;
+    ensureActiveInputFocus(el);
 
     if (el instanceof HTMLTextAreaElement && actionType === 'enter') {
       insertText('\n');
@@ -245,7 +399,7 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
     } else if (actionType === 'search') {
       closeKeyboard();
     }
-  }, [actionType, closeKeyboard, insertText]);
+  }, [actionType, closeKeyboard, ensureActiveInputFocus, insertText]);
 
   // Capture copy/cut globally so Gboard clipboard history stays useful
   useEffect(() => {
@@ -268,6 +422,13 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
   // Wire global focusin/focusout when enabled
   useEffect(() => {
     if (!enabled) return;
+
+    const markKeyboardInteraction = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('[data-gboard-keyboard="true"]')) {
+        keyboardInteractUntilRef.current = Date.now() + 600;
+      }
+    };
 
     const handleFocusIn = (e: FocusEvent) => {
       if (!isEligibleTextElement(e.target)) {
@@ -298,19 +459,32 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
       if (nextTarget && nextTarget.closest('[data-gboard-keyboard="true"]')) {
         return;
       }
+      if (Date.now() < keyboardInteractUntilRef.current) {
+        return;
+      }
       window.setTimeout(() => {
+        if (Date.now() < keyboardInteractUntilRef.current) {
+          return;
+        }
         const active = document.activeElement;
+        if (active instanceof HTMLElement && active.closest('[data-gboard-keyboard="true"]')) {
+          return;
+        }
         if (!isEligibleTextElement(active)) {
           restoreInputMode(activeElRef.current);
           activeElRef.current = null;
           setIsOpen(false);
         }
-      }, 40);
+      }, 50);
     };
 
+    document.addEventListener('pointerdown', markKeyboardInteraction, true);
+    document.addEventListener('touchstart', markKeyboardInteraction, true);
     document.addEventListener('focusin', handleFocusIn);
     document.addEventListener('focusout', handleFocusOut);
     return () => {
+      document.removeEventListener('pointerdown', markKeyboardInteraction, true);
+      document.removeEventListener('touchstart', markKeyboardInteraction, true);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
       restoreInputMode(activeElRef.current);
@@ -322,6 +496,20 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
       value={{
         enabled,
         setEnabled,
+        showKeyBorders,
+        setShowKeyBorders,
+        clipboardEnabled,
+        setClipboardEnabled,
+        emojiEnabled,
+        setEmojiEnabled,
+        glideEnabled,
+        setGlideEnabled,
+        keyboardTheme,
+        setKeyboardTheme,
+        customKeyboardThemes,
+        addCustomKeyboardTheme,
+        removeCustomKeyboardTheme,
+        keyboardBgImageUrl,
         isOpen: enabled && isOpen,
         actionType,
         clipboardHistory,
@@ -329,6 +517,8 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
         removeClipboardItem,
         clearClipboard,
         insertText,
+        replaceRecentText,
+        getCharBeforeCursor,
         backspace,
         moveCursor,
         pressEnter,

@@ -145,7 +145,7 @@ export default function Facilities({ onNavigate }: FacilitiesProps) {
   ];
 
   return (
-    <div className="p-5 flex flex-col gap-4">
+    <div className="px-5 pt-2.5 pb-5 flex flex-col gap-4">
       {/* Header */}
       <div className="flex flex-col gap-1 mb-1">
         <h3 className="text-3xl font-black text-zinc-900 dark:text-white flex items-center gap-2.5">

@@ -95,7 +95,7 @@ export default function Doors({ onBack }: DoorsProps) {
   }
 
   return (
-    <div className="p-5 flex flex-col gap-3">
+    <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3 mb-2">
         <div className="flex flex-col">
           <h3 className="text-2xl font-black text-zinc-900 dark:text-white flex items-center gap-2">
