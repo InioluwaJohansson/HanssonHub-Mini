@@ -822,7 +822,6 @@ export default function Chats({
   }, [localChatList]);
   const [activeChat, setActiveChat] = useState<ChatRoom | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
-  const [showChatFabMenu, setShowChatFabMenu] = useState(false);
   const signalRMsgIdsRef = useRef<Set<string>>(new Set());
   const [messageText, setMessageText] = useState('');
   type ReplyPreviewMeta = {
@@ -3031,6 +3030,7 @@ export default function Chats({
   const activeFileReadersRef = useRef<FileReader[]>([]);
   const attachmentAbortRef = useRef<AbortController | null>(null);
   const pendingAttachmentTempIdsRef = useRef<Set<string>>(new Set());
+  const sendingAttachmentLockRef = useRef(false);
   const attachmentOpIdRef = useRef(0);
 
   // Participant Management input
@@ -3316,25 +3316,31 @@ export default function Chats({
           );
         } else if (att.isVid && pointer) {
           renderedElements.push(
-            <div key="media-0" className="relative overflow-hidden rounded-lg border border-black/10 bg-black/5 max-w-full group/vid">
-              <AuthVideo
+            <div
+              key="media-0"
+              onClick={(e) => e.stopPropagation()}
+              className="relative overflow-hidden rounded-lg border border-black/10 bg-black max-w-full group/vid"
+            >
+              <WhatsAppVideoPlayer
                 src={pointer}
                 fileName={name}
                 contentType={cType}
                 priority={FilePriority.CHAT_AUDIO_VIDEO}
                 scope={chatScope}
-                controls
-                preload="auto"
-                className="rounded-lg max-h-56 w-full object-contain"
+                compact
+                className="rounded-lg"
               />
               <button
                 type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleOpenMediaPreview(mediaItems, 0);
                 }}
-                className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/55 hover:bg-black/80 text-white opacity-80 sm:opacity-0 sm:group-hover/vid:opacity-100 transition-opacity cursor-pointer shadow-sm"
-                title="Open fullscreen"
+                className="absolute top-2 right-2 z-30 p-1.5 rounded-lg bg-black/55 hover:bg-black/80 text-white opacity-85 sm:opacity-0 sm:group-hover/vid:opacity-100 transition-opacity cursor-pointer shadow-sm"
+                title="Open preview"
+                aria-label="Open video preview"
               >
                 <Maximize2 size={13} />
               </button>
@@ -3538,7 +3544,7 @@ export default function Chats({
           : msg;
       if (!unpacked) return;
 
-      const msgId = (unpacked.id || unpacked.Id || '').toString();
+      const msgId = (unpacked.id ?? unpacked.Id ?? unpacked.messageId ?? unpacked.MessageId ?? '').toString();
       if (msgId) {
         signalRMsgIdsRef.current.add(msgId);
       }
@@ -3558,12 +3564,28 @@ export default function Chats({
       if (currentActive && chatIdStr === currentActive.id) {
         const isMe = Number(unpacked.senderPersonId || unpacked.SenderPersonId) === Number(currentUid);
         const msgTypeRaw = unpacked.type !== undefined ? unpacked.type : unpacked.Type;
-        const resolvedType =
-          msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
-          msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
-          msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
-          msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
+        const msgTypeStr = typeof msgTypeRaw === 'string' ? msgTypeRaw.trim().toLowerCase() : '';
+        const signalRAttachments = unpacked.attachments || unpacked.Attachments || [];
+        let resolvedType =
+          msgTypeRaw === MessageType.Image || msgTypeStr === 'image' || msgTypeStr === '1' ? 'image' :
+          msgTypeRaw === MessageType.Video || msgTypeStr === 'video' || msgTypeStr === '2' ? 'video' :
+          msgTypeRaw === MessageType.Audio || msgTypeStr === 'audio' || msgTypeStr === '3' ? 'audio' :
+          msgTypeRaw === MessageType.File || msgTypeStr === 'file' || msgTypeStr === '4' ? 'file' :
           'text';
+        if (resolvedType === 'text' && signalRAttachments.length > 0) {
+          const firstAtt = signalRAttachments[0];
+          const firstType = (firstAtt?.contentType || firstAtt?.ContentType || '').toLowerCase();
+          const firstName = (firstAtt?.fileName || firstAtt?.FileName || '').toLowerCase();
+          if (firstType.includes('image') || /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/.test(firstName)) {
+            resolvedType = 'image';
+          } else if (firstType.includes('video') || /\.(mp4|m4v|webm|mov|avi|mkv)$/.test(firstName)) {
+            resolvedType = 'video';
+          } else if (firstType.includes('audio') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/.test(firstName)) {
+            resolvedType = 'audio';
+          } else {
+            resolvedType = 'file';
+          }
+        }
         const rawReplyId =
           unpacked.replyMessageId ??
           unpacked.ReplyMessageId ??
@@ -3572,7 +3594,6 @@ export default function Chats({
           unpacked.replyTo?.id ??
           unpacked.ReplyTo?.Id;
         const validReplyId = rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0 ? Number(rawReplyId) : undefined;
-        const signalRAttachments = unpacked.attachments || unpacked.Attachments || [];
 
         const mappedBase: any = {
           id: msgId || String(Date.now()),
@@ -3604,11 +3625,22 @@ export default function Chats({
                   })())
                 : mappedBase.replyTo;
 
+            const preservedAttachments =
+              signalRAttachments.length > 0
+                ? signalRAttachments
+                : (existing?.attachments && existing.attachments.length > 0 ? existing.attachments : []);
+            const preservedType =
+              mappedBase.type === 'text' && existing && existing.type && existing.type !== 'text' && preservedAttachments.length > 0
+                ? existing.type
+                : mappedBase.type;
+
             return {
               ...mappedBase,
+              type: preservedType,
+              attachments: preservedAttachments,
               replyTo: fallbackReplyObj,
-              duration: mappedBase.type === 'audio' ? (unpacked.duration ?? existing?.duration) : undefined,
-              mediaUrl: mappedBase.mediaUrl ?? (mappedBase.type === 'audio' ? existing?.mediaUrl : undefined),
+              duration: preservedType === 'audio' ? (unpacked.duration ?? existing?.duration) : undefined,
+              mediaUrl: mappedBase.mediaUrl ?? existing?.mediaUrl,
             };
           };
 
@@ -3619,18 +3651,41 @@ export default function Chats({
           }
 
           if (isMe) {
-            const pendingIdx = prev.findIndex(
-              m =>
-                m.pending &&
-                m.isMe &&
-                m.type === mappedBase.type &&
-                (mappedBase.type !== 'text' || (m.text || '').trim() === (mappedBase.text || '').trim())
-            );
+            const mappedText = (mappedBase.text || '').trim();
+            const pendingIdx = prev.findIndex(m => {
+              if (!m.pending || !m.isMe) return false;
+              if (m.type === mappedBase.type) {
+                return mappedBase.type !== 'text' || (m.text || '').trim() === mappedText;
+              }
+              if (
+                mappedText &&
+                (m.text || '').trim() === mappedText &&
+                (m.type !== 'text' || (Array.isArray(m.attachments) && m.attachments.length > 0))
+              ) {
+                return true;
+              }
+              return false;
+            });
             if (pendingIdx !== -1) {
               const matchedPending = prev[pendingIdx];
               const next = prev.map((m, idx) => (idx === pendingIdx ? buildFinalMapped(matchedPending) : m));
               saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
               return next;
+            }
+
+            // Suppress duplicate text-only SignalR echo matching an attachment caption just sent by this user
+            if (mappedBase.type === 'text' && signalRAttachments.length === 0 && mappedText) {
+              const signalRTs = parseServerDate(mappedBase.sentAt).getTime();
+              const hasMatchingRecentAttachment = prev.some(m => {
+                if (!m.isMe) return false;
+                const isAttachmentMsg = m.type !== 'text' || (Array.isArray(m.attachments) && m.attachments.length > 0);
+                if (!isAttachmentMsg) return false;
+                if ((m.text || '').trim() !== mappedText) return false;
+                return Math.abs(signalRTs - parseServerDate(m.sentAt).getTime()) < 15000;
+              });
+              if (hasMatchingRecentAttachment) {
+                return prev;
+              }
             }
           }
 
@@ -4880,6 +4935,28 @@ export default function Chats({
   const mapRawServerMessage = (msg: any) => {
     const parsedDate = parseServerDate(msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt);
     const msgTypeRaw = msg.type !== undefined ? msg.type : msg.Type;
+    const msgTypeStr = typeof msgTypeRaw === 'string' ? msgTypeRaw.trim().toLowerCase() : '';
+    const msgAtts = msg.attachments || msg.Attachments || [];
+    let resolvedType =
+      msgTypeRaw === MessageType.Image || msgTypeStr === 'image' || msgTypeStr === '1' ? 'image' :
+      msgTypeRaw === MessageType.Video || msgTypeStr === 'video' || msgTypeStr === '2' ? 'video' :
+      msgTypeRaw === MessageType.Audio || msgTypeStr === 'audio' || msgTypeStr === '3' ? 'audio' :
+      msgTypeRaw === MessageType.File || msgTypeStr === 'file' || msgTypeStr === '4' ? 'file' :
+      'text';
+    if (resolvedType === 'text' && msgAtts.length > 0) {
+      const firstAtt = msgAtts[0];
+      const firstType = (firstAtt?.contentType || firstAtt?.ContentType || '').toLowerCase();
+      const firstName = (firstAtt?.fileName || firstAtt?.FileName || '').toLowerCase();
+      if (firstType.includes('image') || /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/.test(firstName)) {
+        resolvedType = 'image';
+      } else if (firstType.includes('video') || /\.(mp4|m4v|webm|mov|avi|mkv)$/.test(firstName)) {
+        resolvedType = 'video';
+      } else if (firstType.includes('audio') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/.test(firstName)) {
+        resolvedType = 'audio';
+      } else {
+        resolvedType = 'file';
+      }
+    }
     const rawReplyId =
       msg.replyMessageId ??
       msg.ReplyMessageId ??
@@ -4893,20 +4970,15 @@ export default function Chats({
         : undefined;
 
     return {
-      id: String(msg.id ?? msg.Id ?? ''),
-      text: msg.content || '',
+      id: String(msg.id ?? msg.Id ?? msg.messageId ?? msg.MessageId ?? ''),
+      text: msg.content || msg.Content || '',
       time: parsedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       sentAt: parsedDate.toISOString(),
       isMe: msg.senderPersonId === currentUserId,
       senderName: msg.senderName || 'Anonymous',
-      type:
-        msgTypeRaw === MessageType.Image || msgTypeRaw === 'Image' ? 'image' :
-        msgTypeRaw === MessageType.Audio || msgTypeRaw === 'Audio' ? 'audio' :
-        msgTypeRaw === MessageType.Video || msgTypeRaw === 'Video' ? 'video' :
-        msgTypeRaw === MessageType.File || msgTypeRaw === 'File' ? 'file' :
-        'text',
-      mediaUrl: msg.attachments && msg.attachments.length > 0 ? getAttachmentFilePointer(msg.attachments[0]) : undefined,
-      attachments: msg.attachments || [],
+      type: resolvedType,
+      mediaUrl: msgAtts.length > 0 ? getAttachmentFilePointer(msgAtts[0]) : undefined,
+      attachments: msgAtts,
       replyMessageId: validReplyId,
       replyToMessageId: validReplyId,
       replyTo: msg.replyTo || msg.ReplyTo
@@ -5423,6 +5495,7 @@ export default function Chats({
     if (mediaInputRef.current) mediaInputRef.current.value = '';
 
     // 4. Reset modal & attachment state
+    sendingAttachmentLockRef.current = false;
     setIsPreparingAttachments(false);
     setIsSendingAttachment(false);
     setIsSendingMessage(false);
@@ -5439,7 +5512,8 @@ export default function Chats({
 
   // Submit and send custom filled attachment
   const handleSendAttachment = async () => {
-    if (!activeChat || isPreparingAttachments) return;
+    if (!activeChat || isPreparingAttachments || sendingAttachmentLockRef.current) return;
+    sendingAttachmentLockRef.current = true;
 
     // Construct attachments array from mediaPreviews
     const attachmentsToSend = mediaPreviews.map(p => ({
@@ -5464,6 +5538,7 @@ export default function Chats({
     }
 
     if (attachmentsToSend.length === 0) {
+      sendingAttachmentLockRef.current = false;
       handleCancelAttachment();
       return;
     }
@@ -5642,6 +5717,7 @@ export default function Chats({
         return next;
       });
     } finally {
+      sendingAttachmentLockRef.current = false;
       if (attachmentAbortRef.current === abortController) {
         attachmentAbortRef.current = null;
       }
@@ -7083,75 +7159,20 @@ export default function Chats({
             )}
             </div>
 
-            {/* WhatsApp-style Floating Action Overlay for Message User & New Group */}
-            {showChatFabMenu && (
-              <div
-                onClick={() => setShowChatFabMenu(false)}
-                className="absolute inset-0 z-30 bg-black/20 backdrop-blur-[1px]"
-              />
-            )}
-            <div className="absolute bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
-              <AnimatePresence>
-                {showChatFabMenu && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 12, scale: 0.92 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 12, scale: 0.92 }}
-                    transition={{ type: 'spring', damping: 24, stiffness: 320 }}
-                    className="flex flex-col items-end gap-2 mb-1"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setShowChatFabMenu(false);
-                        setShowDirectMessage(true);
-                      }}
-                      className="flex items-center gap-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 pl-4 pr-3 py-2.5 rounded-2xl shadow-lg hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
-                    >
-                      <span className="text-xs font-bold whitespace-nowrap">Message User</span>
-                      <span
-                        style={{ backgroundColor: chatThemeColor }}
-                        className="w-9 h-9 rounded-xl text-white flex items-center justify-center shadow-sm shrink-0"
-                      >
-                        <UserPlus size={18} />
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setShowChatFabMenu(false);
-                        setNewGroupParticipants([currentUserId]);
-                        setShowCreateGroup(true);
-                      }}
-                      className="flex items-center gap-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 pl-4 pr-3 py-2.5 rounded-2xl shadow-lg hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
-                    >
-                      <span className="text-xs font-bold whitespace-nowrap">New Group</span>
-                      <span
-                        style={{ backgroundColor: chatThemeColor }}
-                        className="w-9 h-9 rounded-xl text-white flex items-center justify-center shadow-sm shrink-0"
-                      >
-                        <Users size={18} />
-                      </span>
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
+            {/* Floating Action Button: directly opens Select Contact / Message User */}
+            <div className="absolute bottom-5 right-5 z-40">
               <button
                 type="button"
                 onClick={() => {
                   triggerHaptic('medium');
-                  setShowChatFabMenu(prev => !prev);
+                  setShowDirectMessage(true);
                 }}
                 style={{ backgroundColor: chatThemeColor }}
                 className="w-14 h-14 rounded-2xl text-white shadow-[0_10px_28px_rgba(0,0,0,0.28)] flex items-center justify-center hover:brightness-105 active:scale-95 transition-all cursor-pointer"
-                title={showChatFabMenu ? "Close Menu" : "New Chat or Group"}
-                aria-label="New Chat or Group"
+                title="Message User"
+                aria-label="Message User"
               >
-                {showChatFabMenu ? <X size={24} /> : <MessageSquarePlus size={24} />}
+                <MessageSquarePlus size={24} />
               </button>
             </div>
           </motion.div>
@@ -7799,14 +7820,32 @@ export default function Chats({
                                   </div>
                                 ) : msg.type === 'video' && msg.mediaUrl ? (
                                   <div className="flex flex-col gap-1.5 max-w-sm">
-                                    <AuthVideo
-                                      src={msg.mediaUrl}
-                                      priority={FilePriority.CHAT_AUDIO_VIDEO}
-                                      scope={chatScope}
-                                      controls
-                                      preload="auto"
-                                      className="rounded-xl max-h-60 w-full object-contain"
-                                    />
+                                    <div
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="relative overflow-hidden rounded-xl border border-black/10 bg-black max-w-full group/vid"
+                                    >
+                                      <WhatsAppVideoPlayer
+                                        src={msg.mediaUrl}
+                                        priority={FilePriority.CHAT_AUDIO_VIDEO}
+                                        scope={chatScope}
+                                        compact
+                                        className="rounded-xl"
+                                      />
+                                      <button
+                                        type="button"
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onPointerUp={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleOpenMediaPreview([{ isVid: true, filePath: msg.mediaUrl }], 0);
+                                        }}
+                                        className="absolute top-2 right-2 z-30 p-1.5 rounded-lg bg-black/55 hover:bg-black/80 text-white opacity-85 sm:opacity-0 sm:group-hover/vid:opacity-100 transition-opacity cursor-pointer shadow-sm"
+                                        title="Open preview"
+                                        aria-label="Open video preview"
+                                      >
+                                        <Maximize2 size={13} />
+                                      </button>
+                                    </div>
                                     {msg.text && <p className={`text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap ${msg.isMe ? 'text-white' : 'text-[#111B21] dark:text-[#E9EDEF]'}`}>{msg.text}</p>}
                                   </div>
                                 ) : msg.type === 'audio' ? (
@@ -7914,24 +7953,14 @@ export default function Chats({
                     className="fixed inset-0 z-50 bg-zinc-50 dark:bg-[#0B141A] flex flex-col select-none"
                   >
                     {/* Minimal Top Bar */}
-                    <header className="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-3 py-2.5 bg-gradient-to-b from-white/85 via-white/45 to-transparent dark:from-black/75 dark:via-black/35 dark:to-transparent pointer-events-none">
-                      <button
-                        type="button"
-                        onClick={handleCancelAttachment}
-                        className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer shadow-sm"
-                        aria-label="Cancel all file operations"
-                        title="Close"
-                      >
-                        <X size={20} />
-                      </button>
+                    {hasMultiple && (
+                      <header className="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-3 py-2.5 bg-gradient-to-b from-white/85 via-white/45 to-transparent dark:from-black/75 dark:via-black/35 dark:to-transparent pointer-events-none">
+                        <div className="w-11" />
 
-                      {hasMultiple && (
                         <span className="text-xs font-semibold tabular-nums text-zinc-900 dark:text-white bg-white/80 dark:bg-black/50 border border-black/10 dark:border-white/15 px-3 py-1.5 rounded-full backdrop-blur-md shadow-sm">
                           {mediaActiveIndex + 1} / {mediaPreviews.length}
                         </span>
-                      )}
 
-                      {hasMultiple ? (
                         <button
                           type="button"
                           onClick={(e) => deletePreviewItem(e, mediaActiveIndex)}
@@ -7941,10 +7970,8 @@ export default function Chats({
                         >
                           <Trash2 size={18} />
                         </button>
-                      ) : (
-                        <div className="w-11" />
-                      )}
-                    </header>
+                      </header>
+                    )}
 
                     {/* Full-Bleed Aspect-Ratio Media Stage */}
                     <div className="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
@@ -8050,6 +8077,15 @@ export default function Chats({
                       )}
 
                       <div className="flex items-center gap-2.5 pb-2">
+                        <button
+                          type="button"
+                          onClick={handleCancelAttachment}
+                          className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-zinc-100 dark:bg-[#2A3942] hover:bg-rose-50 dark:hover:bg-rose-950/60 text-zinc-900 hover:text-rose-600 dark:text-white dark:hover:text-rose-400 border border-black/5 dark:border-white/10 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          aria-label="Cancel all file operations"
+                          title="Cancel all files"
+                        >
+                          <X size={20} />
+                        </button>
                         <input
                           type="text"
                           autoComplete="off"
@@ -8057,6 +8093,13 @@ export default function Chats({
                           className="flex-1 min-h-[44px] bg-zinc-100 dark:bg-[#2A3942] border border-black/5 dark:border-white/5 text-zinc-900 dark:text-white rounded-full px-4 py-2.5 outline-none text-sm placeholder-zinc-500 dark:placeholder-zinc-400 focus:border-[#00A884] transition-colors"
                           value={attachmentCaption}
                           onChange={e => setAttachmentCaption(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleSendAttachment();
+                            }
+                          }}
                           disabled={isPreparingAttachments}
                         />
                         <button

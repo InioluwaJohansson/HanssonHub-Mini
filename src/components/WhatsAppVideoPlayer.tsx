@@ -10,6 +10,7 @@ interface WhatsAppVideoPlayerProps {
   scope?: string;
   priority?: number;
   autoPlay?: boolean;
+  compact?: boolean;
   className?: string;
   onResolvedUrl?: (url: string) => void;
 }
@@ -35,6 +36,7 @@ export function WhatsAppVideoPlayer({
   scope,
   priority = FilePriority.CRITICAL,
   autoPlay = false,
+  compact = false,
   className = '',
   onResolvedUrl,
 }: WhatsAppVideoPlayerProps) {
@@ -244,11 +246,21 @@ export function WhatsAppVideoPlayer({
 
   return (
     <div
-      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none touch-none ${className}`}
-      onPointerDown={handleSurfacePointerDown}
-      onPointerUp={handleSurfacePointerUp}
+      className={`relative w-full ${compact ? 'min-h-[140px] max-h-60 bg-black/95' : 'h-full'} flex items-center justify-center overflow-hidden select-none touch-none ${className}`}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        handleSurfacePointerDown(e);
+      }}
+      onPointerUp={(e) => {
+        e.stopPropagation();
+        handleSurfacePointerUp();
+      }}
       onPointerLeave={handleSurfacePointerCancel}
       onPointerCancel={handleSurfacePointerCancel}
+      onClick={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
     >
       <video
@@ -279,7 +291,7 @@ export function WhatsAppVideoPlayer({
           setIsSpeed2x(false);
           setShowControls(true);
         }}
-        className="w-full h-full object-contain pointer-events-none"
+        className={`w-full ${compact ? 'max-h-60 h-auto' : 'h-full'} object-contain pointer-events-none`}
       />
 
       {/* 2x Speed Indicator while holding */}
@@ -301,14 +313,14 @@ export function WhatsAppVideoPlayer({
             togglePlay();
           }}
           aria-label={isPlaying ? 'Pause video' : 'Play video'}
-          className={`absolute z-10 w-16 h-16 rounded-full bg-black/55 hover:bg-black/70 active:scale-95 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center shadow-2xl transition-all duration-150 cursor-pointer ${
+          className={`absolute z-10 ${compact ? 'w-12 h-12' : 'w-16 h-16'} rounded-full bg-black/55 hover:bg-black/70 active:scale-95 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center shadow-2xl transition-all duration-150 cursor-pointer ${
             isPlaying ? 'opacity-90' : 'opacity-100'
           }`}
         >
           {isPlaying ? (
-            <Pause size={28} className="fill-white" />
+            <Pause size={compact ? 22 : 28} className="fill-white" />
           ) : (
-            <Play size={28} className="fill-white ml-1" />
+            <Play size={compact ? 22 : 28} className="fill-white ml-0.5" />
           )}
         </button>
       )}
@@ -318,25 +330,29 @@ export function WhatsAppVideoPlayer({
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
-        className={`absolute bottom-0 left-0 right-0 z-20 px-4 pt-6 pb-3 bg-gradient-to-t from-black/75 via-black/40 to-transparent transition-opacity duration-200 ${
+        className={`absolute bottom-0 left-0 right-0 z-20 ${compact ? 'px-2.5 pt-5 pb-2' : 'px-4 pt-6 pb-3'} bg-gradient-to-t from-black/75 via-black/40 to-transparent transition-opacity duration-200 ${
           showControls || !isPlaying ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <div className="flex items-center gap-3 w-full max-w-2xl mx-auto">
+        <div className={`flex items-center ${compact ? 'gap-2' : 'gap-3'} w-full max-w-2xl mx-auto`}>
           <button
             type="button"
             onClick={togglePlay}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+            className={`${compact ? 'min-w-[32px] min-h-[32px]' : 'min-w-[40px] min-h-[40px]'} rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors`}
           >
-            {isPlaying ? <Pause size={18} className="fill-white" /> : <Play size={18} className="fill-white ml-0.5" />}
+            {isPlaying ? (
+              <Pause size={compact ? 15 : 18} className="fill-white" />
+            ) : (
+              <Play size={compact ? 15 : 18} className="fill-white ml-0.5" />
+            )}
           </button>
 
-          <span className="text-[11px] font-medium text-white/95 tabular-nums shrink-0 min-w-[34px]">
+          <span className={`${compact ? 'text-[10px] min-w-[28px]' : 'text-[11px] min-w-[34px]'} font-medium text-white/95 tabular-nums shrink-0`}>
             {formatVideoTime(currentTime)}
           </span>
 
-          <div className="relative flex-1 flex items-center h-8">
+          <div className={`relative flex-1 flex items-center ${compact ? 'h-6' : 'h-8'}`}>
             <div className="w-full h-1 rounded-full bg-white/30 overflow-hidden">
               <div
                 className="h-full bg-[#00A884] transition-[width] duration-75"
@@ -357,39 +373,9 @@ export function WhatsAppVideoPlayer({
             />
           </div>
 
-          <span className="text-[11px] font-medium text-white/80 tabular-nums shrink-0 min-w-[34px] text-right">
+          <span className={`${compact ? 'text-[10px] min-w-[28px]' : 'text-[11px] min-w-[34px]'} font-medium text-white/80 tabular-nums shrink-0 text-right`}>
             {formatVideoTime(duration)}
           </span>
-
-          {/* Dedicated Hold-for-2x Speed Button */}
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              setPlayback2x(true);
-            }}
-            onPointerUp={(e) => {
-              e.stopPropagation();
-              setPlayback2x(false);
-            }}
-            onPointerLeave={() => {
-              if (isSpeed2x) setPlayback2x(false);
-            }}
-            onPointerCancel={() => {
-              if (isSpeed2x) setPlayback2x(false);
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-            aria-label="Hold to play at 2x speed"
-            title="Hold for 2× speed"
-            className={`min-h-[40px] px-3 rounded-full text-xs font-semibold tabular-nums flex items-center gap-1 shrink-0 transition-all select-none cursor-pointer ${
-              isSpeed2x
-                ? 'bg-[#00A884] text-white scale-95 shadow-lg'
-                : 'bg-white/15 hover:bg-white/25 text-white'
-            }`}
-          >
-            <FastForward size={13} className="fill-current" />
-            <span>2×</span>
-          </button>
         </div>
       </div>
     </div>

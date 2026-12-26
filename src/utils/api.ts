@@ -199,7 +199,16 @@ export const parseServerDate = (dateInput?: string | Date | number): Date => {
 export const extractServerMessageData = (res: any) => {
   if (!res) return null;
   const target = res.data || res.result || res.message || res.Data || res.Result || res.Message || res;
-  const id = (target.id || target.Id || res.id || res.Id)?.toString();
+  const id = (
+    target.id ??
+    target.Id ??
+    target.messageId ??
+    target.MessageId ??
+    res.id ??
+    res.Id ??
+    res.messageId ??
+    res.MessageId
+  )?.toString();
   const content = target.content ?? target.Content ?? res.content ?? res.Content;
   
   const rawSentAt = target.sentAt || target.SentAt || target.createdAt || target.CreatedAt || 
@@ -553,13 +562,41 @@ export const getAllCameras = async () => {
   return filterResponseEntities(response.data);
 };
 
-export const changePassword = async (data: any) => {
-  const response = await api.put('/User/ChangePassword', data);
+export interface UpdateUserPasswordDto {
+  password: string;
+  newPassword: string;
+  tokenCode: string;
+  authorizationCode: string;
+}
+
+export interface UpdateUserAuthorizationCodeDto {
+  password: string;
+  tokenCode: string;
+  newAuthorizationCode: string;
+}
+
+export const changePassword = async (data: UpdateUserPasswordDto) => {
+  const payload: UpdateUserPasswordDto = {
+    password: data.password,
+    newPassword: data.newPassword,
+    tokenCode: data.tokenCode,
+    authorizationCode: data.authorizationCode,
+  };
+  const response = await api.put('/User/ChangePassword', payload, {
+    headers: { 'Content-Type': 'application/json' },
+  });
   return response.data;
 };
 
-export const changeAuthCode = async (data: any) => {
-  const response = await api.put('/User/ChangeAuthorizationCode', data);
+export const changeAuthCode = async (data: UpdateUserAuthorizationCodeDto) => {
+  const payload: UpdateUserAuthorizationCodeDto = {
+    password: data.password,
+    tokenCode: data.tokenCode,
+    newAuthorizationCode: data.newAuthorizationCode,
+  };
+  const response = await api.put('/User/ChangeAuthorizationCode', payload, {
+    headers: { 'Content-Type': 'application/json' },
+  });
   return response.data;
 };
 

@@ -360,6 +360,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   const [pendingAction, setPendingAction] = useState<'password' | 'authCode' | 'logoutDevices' | 'logoutAllUsers' | null>(null);
 
   // Password Form
+  const [pPassword, setPPassword] = useState('');
   const [pToken, setPToken] = useState('');
   const [pAuthCode, setPAuthCode] = useState('');
   const [pNewPass, setPNewPass] = useState('');
@@ -434,8 +435,8 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     e.preventDefault();
     setPAttempted(true);
     setErrorMsg('');
-    if (!pToken || !pAuthCode || !pNewPass || !pConfPass) {
-        return;
+    if (!pPassword || !pToken || !pAuthCode || !pNewPass || !pConfPass) {
+      return;
     }
     if (pNewPass !== pConfPass) {
       setErrorMsg('Passwords do not match');
@@ -468,37 +469,43 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
 
     const userDetails = getUserDetails();
     const userId = userDetails?.id || userDetails?.Id || 0;
-    const userName = userDetails?.userName || userDetails?.UserName || 'string';
 
     try {
       if (pendingAction === 'password') {
         const res = await changePassword({
-          id: userId,
-          userName: userName,
-          password: "",
+          password: pPassword,
           newPassword: pNewPass,
           tokenCode: pToken,
-          authorizationCode: pAuthCode
+          authorizationCode: pAuthCode,
         });
-        if (res && res.status === true) {
-            setSuccessMsg(res.message || 'Password updated successfully');
-            setTimeout(() => setShowPassModal(false), 2000);
+        if (res && (res.status === true || res.Status === true)) {
+          setSuccessMsg(res.message || res.Message || 'Password updated successfully');
+          setPPassword('');
+          setPToken('');
+          setPAuthCode('');
+          setPNewPass('');
+          setPConfPass('');
+          setPAttempted(false);
+          setTimeout(() => setShowPassModal(false), 2000);
         } else {
-            setErrorMsg(res?.message || 'Action failed. Please try again.');
+          setErrorMsg(res?.message || res?.Message || 'Action failed. Please try again.');
         }
       } else if (pendingAction === 'authCode') {
         const res = await changeAuthCode({
-          id: userId,
-          userName: userName,
           password: aPass,
           tokenCode: aToken,
-          newAuthorizationCode: aNewAuth
+          newAuthorizationCode: aNewAuth,
         });
-        if (res && res.status === true) {
-            setSuccessMsg(res.message || 'Authorization code updated successfully');
-            setTimeout(() => setShowAuthModal(false), 2000);
+        if (res && (res.status === true || res.Status === true)) {
+          setSuccessMsg(res.message || res.Message || 'Authorization code updated successfully');
+          setAPass('');
+          setAToken('');
+          setANewAuth('');
+          setAConfAuth('');
+          setAAttempted(false);
+          setTimeout(() => setShowAuthModal(false), 2000);
         } else {
-            setErrorMsg(res?.message || 'Action failed. Please try again.');
+          setErrorMsg(res?.message || res?.Message || 'Action failed. Please try again.');
         }
       } else if (pendingAction === 'logoutDevices') {
         const token = getToken() || localStorage.getItem('auth_token') || '';
@@ -1178,7 +1185,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-6 w-full max-w-sm flex flex-col shadow-2xl relative"
+              className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-6 w-full max-w-sm max-h-[90dvh] overflow-y-auto flex flex-col shadow-2xl relative"
             >
               <button onClick={() => setShowPassModal(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300">
                 <X size={20} />
@@ -1196,11 +1203,19 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
               ) : (
                 <form autoComplete="off" onSubmit={handlePasswordSubmit} noValidate className="flex flex-col gap-4">
                   <ModalInput
-                    label="Token"
+                    label="Current Password"
+                    type="password"
+                    value={pPassword}
+                    onChange={e => setPPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    error={pAttempted && !pPassword}
+                  />
+                  <ModalInput
+                    label="Token Code"
                     type="text"
                     value={pToken}
                     onChange={e => setPToken(e.target.value)}
-                    placeholder="Session Token"
+                    placeholder="Enter token code"
                     error={pAttempted && !pToken}
                   />
                   <ModalInput
@@ -1267,11 +1282,11 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
               ) : (
                 <form autoComplete="off" onSubmit={handleAuthSubmit} noValidate className="flex flex-col gap-4">
                   <ModalInput
-                    label="Token"
+                    label="Token Code"
                     type="text"
                     value={aToken}
                     onChange={e => setAToken(e.target.value)}
-                    placeholder="Session Token"
+                    placeholder="Enter token code"
                     error={aAttempted && !aToken}
                   />
                   <ModalInput
