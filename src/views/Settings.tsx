@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Play } from 'lucide-react';
+import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Play, Keyboard } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   isBiometricAvailable,
@@ -43,6 +43,7 @@ import {
   previewNotificationSound,
 } from '../utils/audio';
 import { isStandaloneMode, canInstallPWA, promptPWAInstall, onInstallableChange } from '../utils/pwa';
+import { useKeyboard } from '../context/KeyboardContext';
 
 function ModalInput({
   label,
@@ -379,6 +380,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   const [isPwaInstalled, setIsPwaInstalled] = useState(() => isStandaloneMode());
   const [canInstall, setCanInstall] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
+  const { enabled: gboardEnabled, setEnabled: setGboardEnabled } = useKeyboard();
 
   useEffect(() => {
     setIsPwaInstalled(isStandaloneMode());
@@ -794,6 +796,32 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
               className={`w-12 h-6 rounded-full transition-colors relative ${bioEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
             >
               <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${bioEnabled ? 'left-7' : 'left-1'}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* In-App Gboard Keyboard Card */}
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center justify-between transition-colors">
+          <div className="flex items-center gap-3">
+            <div className={`p-2 rounded-full transition-colors ${gboardEnabled ? 'bg-blue-100 dark:bg-blue-950/60' : 'bg-slate-100 dark:bg-zinc-800'}`}>
+              <Keyboard size={24} className={gboardEnabled ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-zinc-500'} />
+            </div>
+            <div>
+              <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">In-App Keyboard</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">Google-style keys, numbers, symbols &amp; clipboard</p>
+            </div>
+          </div>
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('medium');
+                setGboardEnabled(!gboardEnabled);
+              }}
+              aria-label="Toggle in-app keyboard"
+              className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${gboardEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+            >
+              <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${gboardEnabled ? 'left-7' : 'left-1'}`} />
             </button>
           </div>
         </div>

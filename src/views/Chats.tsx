@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  Search, ChevronLeft, ArrowLeft, Send, User, MessageCircle, Mic, Paperclip, X, 
+  Search, ChevronLeft, ArrowLeft, ArrowRight, Send, User, MessageCircle, Mic, Paperclip, X, 
   Play, Pause, Square, Users, MessageSquarePlus, CheckCheck, UserPlus, 
   CirclePlus, LoaderCircle, Trash2, Edit2, Info, Plus, UserMinus,
   Reply, Forward, Copy, Check, Lock, Calendar, AlertCircle, Repeat,
@@ -21,6 +21,7 @@ import {
 import { AuthImage, AuthVideo, useAuthFile } from '../components/AuthMedia';
 import { WhatsAppVideoPlayer } from '../components/WhatsAppVideoPlayer';
 import { FileTypeDisplay } from '../components/FileTypeDisplay';
+import { useKeyboard } from '../context/KeyboardContext';
 import {
   fetchAuthenticatedFile,
   downloadAuthenticatedFile,
@@ -2968,7 +2969,13 @@ export default function Chats({
   const [newGroupDescription, setNewGroupDescription] = useState('');
   const [newGroupParticipants, setNewGroupParticipants] = useState<number[]>([]);
   const [newGroupImage, setNewGroupImage] = useState<File | null>(null);
+  const [newGroupStep, setNewGroupStep] = useState<'members' | 'details'>('members');
+  const [isSearchingGroupMembers, setIsSearchingGroupMembers] = useState(false);
+  const [groupMemberSearchQuery, setGroupMemberSearchQuery] = useState('');
   const [newDirectUserId, setNewDirectUserId] = useState<number | null>(null);
+  const [chatFilter, setChatFilter] = useState<'all' | 'unread' | 'groups'>('all');
+  const [isSearchChatsOpen, setIsSearchChatsOpen] = useState(false);
+  const { isOpen: isGboardOpen } = useKeyboard();
 
   // App names list for selection
   const [availablePersons, setAvailablePersons] = useState<any[]>([]);
@@ -6959,21 +6966,97 @@ export default function Chats({
             exit={{ opacity: 0, x: -10 }}
             className="flex flex-col h-full w-full relative pb-0"
           >
-            <div className="p-5 pb-2">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-3xl font-black text-zinc-800 flex items-center gap-2"><MessageCircle size={28} /> Chats</h3>
-              </div>
-              <div className="relative mb-1">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
-                <input 
-                  type="text" 
-                  autoComplete="off"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search chats"
-                  className="w-full bg-transparent border border-zinc-200 py-2 pl-10 pr-4 text-xs text-zinc-800 outline-none focus:border-black transition-colors rounded-md placeholder-zinc-400 text-black dark:text-white"
-                />
-              </div>
+            <div className="px-4 pt-4 pb-2.5 bg-white dark:bg-zinc-950 border-b border-zinc-100 dark:border-zinc-900 shrink-0">
+              {isSearchChatsOpen ? (
+                <div className="flex items-center gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSearchChatsOpen(false);
+                      setSearchQuery('');
+                    }}
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                    aria-label="Close search"
+                  >
+                    <ArrowLeft size={20} />
+                  </button>
+                  <div className="relative flex-1">
+                    <input
+                      type="search"
+                      autoFocus
+                      autoComplete="off"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search chats..."
+                      className="w-full bg-zinc-100 dark:bg-zinc-800 py-2 pl-4 pr-9 text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:ring-2 focus:ring-[#00A884]/40 transition-all rounded-full placeholder-zinc-500 dark:placeholder-zinc-400"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X size={16} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-3xl font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                    <MessageCircle size={26} /> Chats
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setIsSearchChatsOpen(true);
+                    }}
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
+                    title="Search chats"
+                    aria-label="Search chats"
+                  >
+                    <Search size={21} />
+                  </button>
+                </div>
+              )}
+
+              {/* WhatsApp-style filter tags beneath Chats header */}
+              {(() => {
+                const unreadChatsCount = localChatList.filter(
+                  (c) => c.unread > 0 && c.lastMessageSenderId !== currentUserId
+                ).length;
+                const tabs: { id: 'all' | 'unread' | 'groups'; label: string }[] = [
+                  { id: 'all', label: 'All' },
+                  { id: 'unread', label: unreadChatsCount > 0 ? `Unread ${unreadChatsCount}` : 'Unread' },
+                  { id: 'groups', label: 'Groups' },
+                ];
+                return (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                    {tabs.map((tab) => {
+                      const active = chatFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setChatFilter(tab.id);
+                          }}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-[#D9FDD3] text-[#005C4B] dark:bg-[#0A332C] dark:text-[#25D366]'
+                              : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Snapchat-style Pull to Refresh Indicator with 50:50 Sliding Bar */}
@@ -7020,25 +7103,49 @@ export default function Chats({
               onMouseLeave={() => { pullStartRef.current = null; setPullDistance(0); }}
               className="flex-1 overflow-y-auto w-full border-t border-zinc-100 touch-pan-y pb-24"
             >
-              {(
-                isChatsLoading && !isRefreshing ? (
-                  <div className="flex flex-col items-center justify-center py-20 gap-3 text-zinc-400">
-                    <LoaderCircle className="animate-spin text-black" size={32} />
-                    <p className="text-xs font-bold uppercase tracking-wider">Syncing Secure Chats...</p>
-                  </div>
-                ) : localChatList.length === 0 ? (
-                <div className="text-center py-20 px-6 text-zinc-500 text-sm font-medium leading-relaxed max-w-sm mx-auto">
-                  No chats initiated yet. Create a group chat or message another user to start a chat
-                </div>
-              ) : localChatList.filter(chat => chat.name.toLowerCase().includes(searchQuery.toLowerCase())).length === 0 ? (
-                <div className="text-center py-20 text-zinc-400 text-sm font-medium">
-                  No matching chat rooms found.
-                </div>
-              ) : (
-                [...localChatList]
-                  .filter(chat => chat.name.toLowerCase().includes(searchQuery.toLowerCase()))
-                  .sort((a, b) => parseServerDate(b.lastMessageSentAt || 0).getTime() - parseServerDate(a.lastMessageSentAt || 0).getTime())
-                  .map((chat, idx) => (
+              {(() => {
+                if (isChatsLoading && !isRefreshing) {
+                  return (
+                    <div className="flex flex-col items-center justify-center py-20 gap-3 text-zinc-400">
+                      <LoaderCircle className="animate-spin text-black dark:text-white" size={32} />
+                      <p className="text-xs font-bold uppercase tracking-wider">Syncing Secure Chats...</p>
+                    </div>
+                  );
+                }
+                if (localChatList.length === 0) {
+                  return (
+                    <div className="text-center py-20 px-6 text-zinc-500 text-sm font-medium leading-relaxed max-w-sm mx-auto">
+                      No chats initiated yet. Create a group chat or message another user to start a chat
+                    </div>
+                  );
+                }
+                const filteredChats = [...localChatList]
+                  .filter((chat) => {
+                    if (chatFilter === 'unread') {
+                      if (!(chat.unread > 0 && chat.lastMessageSenderId !== currentUserId)) return false;
+                    } else if (chatFilter === 'groups') {
+                      if (!chat.isGroup) return false;
+                    }
+                    if (!searchQuery.trim()) return true;
+                    return (chat.name || '').toLowerCase().includes(searchQuery.toLowerCase());
+                  })
+                  .sort((a, b) => parseServerDate(b.lastMessageSentAt || 0).getTime() - parseServerDate(a.lastMessageSentAt || 0).getTime());
+
+                if (filteredChats.length === 0) {
+                  return (
+                    <div className="text-center py-20 px-6 text-zinc-400 text-sm font-medium">
+                      {searchQuery.trim()
+                        ? 'No matching chat rooms found.'
+                        : chatFilter === 'unread'
+                        ? 'No unread chats.'
+                        : chatFilter === 'groups'
+                        ? 'No group chats yet.'
+                        : 'No matching chat rooms found.'}
+                    </div>
+                  );
+                }
+
+                return filteredChats.map((chat, idx) => (
                   <motion.div 
                     layout
                     key={chat.id ? `chat-item-${chat.id}` : `chat-item-idx-${idx}`} 
@@ -7154,9 +7261,8 @@ export default function Chats({
                       </div>
                     </div>
                   </motion.div>
-                ))
-              )
-            )}
+                ));
+              })()}
             </div>
 
             {/* Floating Action Button: directly opens Select Contact / Message User */}
@@ -7950,7 +8056,7 @@ export default function Chats({
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.18 }}
-                    className="fixed inset-0 z-50 bg-zinc-50 dark:bg-[#0B141A] flex flex-col select-none"
+                    className={`fixed inset-0 z-50 bg-zinc-50 dark:bg-[#0B141A] flex flex-col select-none transition-[padding] duration-200 ${isGboardOpen ? 'pb-[300px]' : ''}`}
                   >
                     {/* Minimal Top Bar */}
                     {hasMultiple && (
@@ -8665,170 +8771,418 @@ export default function Chats({
         )}
       </AnimatePresence>
 
-      {/* Create Group Modal */}
+      {/* WhatsApp-style Two-Step New Group Overlay */}
       <AnimatePresence>
-        {showCreateGroup && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
-          >
-            <motion.div 
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-3xl p-6 w-full max-w-sm flex flex-col shadow-2xl relative border-2 border-zinc-200"
-            >
-              <button onClick={() => setShowCreateGroup(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-800"><X size={20}/></button>
-              <h2 className="text-xl font-black text-zinc-900 mb-4 tracking-tight flex items-center gap-2"><Users size={20}/> New Group</h2>
-              
-              <div className="flex flex-col gap-3 mb-6 overflow-y-auto max-h-[60vh] pr-1">
-                <div className="flex flex-col items-center gap-2 mb-4">
-                  <div 
-                    onClick={() => {
-                      const el = document.getElementById('group_img_upload');
-                      if (el) el.click();
-                    }}
-                    className="w-24 h-24 bg-zinc-100 border-2 border-dashed border-zinc-300 rounded-full flex items-center justify-center cursor-pointer hover:bg-zinc-200 transition-colors relative overflow-hidden"
-                  >
-                     {groupImagePreview ? (
-                       <img src={groupImagePreview || undefined} alt="Group Preview" className="w-full h-full object-cover" />
-                     ) : (
-                       <div className="flex flex-col items-center justify-center text-zinc-400">
-                         <CirclePlus size={24} />
-                         <span className="text-[10px] font-bold mt-1 uppercase tracking-wider text-center px-2">Group Image</span>
-                       </div>
-                     )}
-                  </div>
-                  <input 
-                    id="group_img_upload" 
-                    type="file" 
-                    accept="image/*" 
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files && e.target.files.length > 0) {
-                        const file = e.target.files[0];
-                        const reader = new FileReader();
-                        reader.readAsDataURL(file);
-                        reader.onload = () => {
-                          setCropImageSrc(reader.result as string);
-                          setCropperTarget('create');
-                          setShowCropper(true);
-                        };
-                      }
-                    }} 
-                  />
-                  {groupImagePreview && (
-                      <button onClick={(e) => { e.stopPropagation(); setGroupImagePreview(null); setNewGroupImage(null); }} className="text-[10px] text-red-500 font-bold uppercase tracking-wider">Remove Image</button>
-                  )}
-                </div>
+        {showCreateGroup && (() => {
+          const otherContacts = availablePersons.filter(
+            (p) => Number(p.id || p.Id) !== Number(currentUserId)
+          );
+          const selectedMemberIds = newGroupParticipants.filter(
+            (id) => Number(id) !== Number(currentUserId)
+          );
+          const selectedMembers = otherContacts.filter((p) =>
+            selectedMemberIds.includes(Number(p.id || p.Id)) ||
+            selectedMemberIds.includes(p.id || p.Id)
+          );
+          const visibleContacts = otherContacts.filter((p) => {
+            if (!groupMemberSearchQuery.trim()) return true;
+            const name = (p.name || p.Name || '').toLowerCase();
+            return name.includes(groupMemberSearchQuery.toLowerCase());
+          });
 
-                <input type="text" autoComplete="off" placeholder="Group Name (Required)" value={newGroupName} onChange={e => setNewGroupName(e.target.value)} className="w-full py-2 bg-transparent border-b-2 border-zinc-200 focus:border-black rounded-none text-sm focus:outline-none transition-colors text-black font-semibold" />
-                <input type="text" autoComplete="off" placeholder="Description (Optional)" value={newGroupDescription} onChange={e => setNewGroupDescription(e.target.value)} className="w-full py-2 bg-transparent border-b-2 border-zinc-200 focus:border-black rounded-none text-sm focus:outline-none transition-colors text-black font-semibold" />
-                <div className="flex flex-col gap-2 w-full pt-1">
-                  <label className="text-xs text-zinc-400 font-extrabold uppercase tracking-widest">Select Group Members</label>
-                  <div className="grid grid-cols-1 gap-2 p-2 bg-zinc-50 border border-zinc-200 rounded-2xl">
-                    {availablePersons.map(person => {
-                      const personId = person.id || person.Id;
-                      const isSelected = newGroupParticipants.includes(personId);
-                      const pName = person.name || person.Name || "Unknown Person";
-                      const pImg = person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl;
-                      
-                      return (
-                        <div 
-                          key={personId}
-                          onClick={() => {
-                            if (personId === currentUserId) return;
-                            if (isSelected) {
-                              setNewGroupParticipants(prev => prev.filter(pId => pId !== personId));
-                            } else {
-                              setNewGroupParticipants(prev => [...prev, personId]);
-                            }
-                          }}
-                          className={`flex items-center justify-between p-2 rounded-xl border cursor-pointer select-none transition-all ${
-                            isSelected 
-                              ? 'bg-indigo-50/70 border-indigo-500 shadow-sm text-indigo-950 font-semibold' 
-                              : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-7 h-7 rounded-full border border-zinc-200 overflow-hidden relative shrink-0 flex items-center justify-center bg-zinc-100 text-[9px] font-bold text-zinc-500 uppercase">
-                              {pImg ? (
-                                <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.split(' ').map((n: string) => n[0]).join('').slice(0, 2)}</span>} />
-                              ) : (
-                                pName.split(' ').map((n: string) => n[0]).join('').slice(0, 2)
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs truncate font-bold leading-none">{pName}</p>
-                            </div>
-                          </div>
-                          <div className={`w-4 h-4 rounded-full flex items-center justify-center border transition-all shrink-0 ${
-                            isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-zinc-300 bg-white'
-                          }`}>
-                            {isSelected && <span className="text-[9px] font-black">✓</span>}
-                          </div>
-                        </div>
-                      );
-                    })}
+          const toggleMember = (personId: number) => {
+            if (Number(personId) === Number(currentUserId)) return;
+            triggerHaptic('light');
+            setNewGroupParticipants((prev) =>
+              prev.includes(personId)
+                ? prev.filter((pId) => pId !== personId)
+                : [...prev, personId]
+            );
+          };
+
+          const handleCreateGroupSubmit = async () => {
+            if (!newGroupName.trim()) {
+              setChatGroupError('Please provide a group subject');
+              return;
+            }
+            if (selectedMemberIds.length === 0) {
+              setChatGroupError('Select at least 1 member');
+              setNewGroupStep('members');
+              return;
+            }
+            setChatGroupError('');
+            setIsCreatingGroup(true);
+            try {
+              const res = await createGroupChat(
+                newGroupName.trim(),
+                newGroupDescription.trim(),
+                newGroupParticipants,
+                newGroupImage
+              );
+              console.log('CreateGroupChatDto Success:', res);
+              await fetchChats();
+              setNewGroupName('');
+              setNewGroupDescription('');
+              setNewGroupParticipants([]);
+              setNewGroupImage(null);
+              setGroupImagePreview(null);
+              setNewGroupStep('members');
+              setIsSearchingGroupMembers(false);
+              setGroupMemberSearchQuery('');
+              setShowCreateGroup(false);
+              setShowDirectMessage(false);
+              setIsSearchingContacts(false);
+              setContactSearchQuery('');
+            } catch (err: any) {
+              setChatGroupError(err?.response?.data?.message || err?.message || 'Failed to create group');
+            } finally {
+              setIsCreatingGroup(false);
+            }
+          };
+
+          return (
+            <motion.div
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 24 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className={`fixed inset-0 z-[100] bg-white dark:bg-zinc-950 flex flex-col max-w-[430px] mx-auto ${isGboardOpen ? 'pb-[300px]' : ''}`}
+            >
+              {/* Header */}
+              <header className="h-[60px] px-2 flex items-center gap-2 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    if (newGroupStep === 'details') {
+                      setNewGroupStep('members');
+                      setChatGroupError('');
+                    } else {
+                      setShowCreateGroup(false);
+                      setIsSearchingGroupMembers(false);
+                      setGroupMemberSearchQuery('');
+                      setChatGroupError('');
+                    }
+                  }}
+                  className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={22} />
+                </button>
+
+                {newGroupStep === 'members' && isSearchingGroupMembers ? (
+                  <div className="flex-1 relative flex items-center">
+                    <input
+                      type="search"
+                      autoFocus
+                      autoComplete="off"
+                      value={groupMemberSearchQuery}
+                      onChange={(e) => setGroupMemberSearchQuery(e.target.value)}
+                      placeholder="Search contacts..."
+                      className="w-full bg-zinc-100 dark:bg-zinc-800 rounded-full py-2 pl-4 pr-9 text-sm text-zinc-900 dark:text-zinc-100 outline-none placeholder-zinc-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSearchingGroupMembers(false);
+                        setGroupMemberSearchQuery('');
+                      }}
+                      className="absolute right-2.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                      aria-label="Close search"
+                    >
+                      <X size={16} />
+                    </button>
                   </div>
-                </div>
-              </div>
-              
-              {chatGroupError && (
-                <p className="text-xs font-bold text-red-500 mb-2 truncate">{chatGroupError}</p>
-              )}
-              
-              <button 
-                disabled={isCreatingGroup}
-                onClick={async () => {
-                   if (!newGroupName.trim()) {
-                     setChatGroupError('Group name is required');
-                     return;
-                   }
-                   setChatGroupError('');
-                   setIsCreatingGroup(true);
-                   try {
-                     const res = await createGroupChat(
-                       newGroupName,
-                       newGroupDescription,
-                       newGroupParticipants,
-                       newGroupImage
-                     );
-                     
-                     console.log('CreateGroupChatDto Success:', res);
-                     // Refetch chats to keep view completely accurate to database state
-                     await fetchChats();
-                     
-                     setNewGroupName('');
-                     setNewGroupDescription('');
-                     setNewGroupParticipants([]);
-                     setNewGroupImage(null);
-                     setGroupImagePreview(null);
-                     setShowCreateGroup(false);
-                     setShowDirectMessage(false);
-                     setIsSearchingContacts(false);
-                     setContactSearchQuery('');
-                   } catch (err: any) {
-                     setChatGroupError(err?.response?.data?.message || err?.message || 'Failed to create group');
-                   } finally {
-                     setIsCreatingGroup(false);
-                   }
-                }} 
-                className="w-full py-3 bg-black text-white font-bold rounded-xl active:scale-95 transition-transform flex items-center justify-center gap-2 disabled:opacity-75"
-              >
-                {isCreatingGroup ? (
-                  <LoaderCircle className="animate-spin" size={18} />
                 ) : (
                   <>
-                    <CirclePlus size={18}/> Create
+                    <div className="flex-1 min-w-0">
+                      <h2 className="text-[17px] font-bold text-zinc-900 dark:text-zinc-100 leading-tight truncate">
+                        New group
+                      </h2>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-tight mt-0.5 tabular-nums">
+                        {newGroupStep === 'members'
+                          ? selectedMemberIds.length > 0
+                            ? `${selectedMemberIds.length} of ${otherContacts.length} selected`
+                            : 'Add members'
+                          : 'Add subject'}
+                      </p>
+                    </div>
+                    {newGroupStep === 'members' && (
+                      <button
+                        type="button"
+                        onClick={() => setIsSearchingGroupMembers(true)}
+                        className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                        aria-label="Search members"
+                      >
+                        <Search size={20} />
+                      </button>
+                    )}
                   </>
                 )}
-              </button>
+              </header>
+
+              {/* Step 1: Select Members */}
+              {newGroupStep === 'members' ? (
+                <div className="flex-1 flex flex-col min-h-0 relative">
+                  {/* Horizontal Selected Member Chips */}
+                  <AnimatePresence initial={false}>
+                    {selectedMembers.length > 0 && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        className="overflow-hidden border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 shrink-0"
+                      >
+                        <div className="flex items-start gap-3 px-4 py-3 overflow-x-auto no-scrollbar">
+                          {selectedMembers.map((person) => {
+                            const personId = person.id || person.Id;
+                            const pName = person.name || person.Name || 'Unknown';
+                            const firstName = pName.split(' ')[0];
+                            const pImg = person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl;
+                            return (
+                              <button
+                                key={personId}
+                                type="button"
+                                onClick={() => toggleMember(personId)}
+                                className="flex flex-col items-center gap-1 w-14 shrink-0 cursor-pointer group"
+                              >
+                                <div className="relative w-12 h-12">
+                                  <div className="w-12 h-12 rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center text-xs font-bold text-zinc-600 dark:text-zinc-300 border border-black/10 dark:border-white/10">
+                                    {pImg ? (
+                                      <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                                    ) : (
+                                      pName.charAt(0).toUpperCase()
+                                    )}
+                                  </div>
+                                  <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-zinc-600 text-white border-2 border-white dark:border-zinc-950 flex items-center justify-center group-hover:bg-rose-500 transition-colors">
+                                    <X size={10} strokeWidth={3} />
+                                  </span>
+                                </div>
+                                <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300 truncate w-full text-center">
+                                  {firstName}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Contacts List */}
+                  <div className="flex-1 overflow-y-auto pb-24">
+                    <div className="px-4 pt-3 pb-1.5">
+                      <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                        Contacts
+                      </span>
+                    </div>
+
+                    {visibleContacts.length === 0 ? (
+                      <div className="py-16 px-6 text-center text-sm text-zinc-400 font-medium">
+                        {groupMemberSearchQuery.trim()
+                          ? `No contacts matching "${groupMemberSearchQuery}"`
+                          : 'No contacts available.'}
+                      </div>
+                    ) : (
+                      visibleContacts.map((person) => {
+                        const personId = person.id || person.Id;
+                        const isSelected = newGroupParticipants.includes(personId);
+                        const pName = person.name || person.Name || 'Unknown Person';
+                        const pImg = person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl;
+
+                        return (
+                          <button
+                            key={personId}
+                            type="button"
+                            onClick={() => toggleMember(personId)}
+                            className="w-full flex items-center gap-3.5 px-4 py-3 min-h-[64px] hover:bg-zinc-50 dark:hover:bg-zinc-900 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors text-left cursor-pointer"
+                          >
+                            <div className="relative w-11 h-11 shrink-0">
+                              <div className="w-11 h-11 rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center text-sm font-bold text-zinc-600 dark:text-zinc-300 border border-black/5 dark:border-white/10">
+                                {pImg ? (
+                                  <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                                ) : (
+                                  pName.charAt(0).toUpperCase()
+                                )}
+                              </div>
+                              {isSelected && (
+                                <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#00A884] text-white border-2 border-white dark:border-zinc-950 flex items-center justify-center shadow-sm">
+                                  <Check size={11} strokeWidth={3} />
+                                </span>
+                              )}
+                            </div>
+                            <span className="flex-1 min-w-0 text-[15px] font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              {pName}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Floating Next Arrow Button */}
+                  <AnimatePresence>
+                    {selectedMemberIds.length > 0 && (
+                      <motion.button
+                        type="button"
+                        initial={{ scale: 0.6, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        exit={{ scale: 0.6, opacity: 0 }}
+                        onClick={() => {
+                          triggerHaptic('medium');
+                          setIsSearchingGroupMembers(false);
+                          setGroupMemberSearchQuery('');
+                          setChatGroupError('');
+                          setNewGroupStep('details');
+                        }}
+                        style={{ backgroundColor: '#00A884' }}
+                        className="absolute bottom-6 right-5 w-14 h-14 rounded-2xl text-white shadow-[0_8px_24px_rgba(0,168,132,0.4)] flex items-center justify-center hover:brightness-105 active:scale-95 transition-all cursor-pointer"
+                        aria-label="Next"
+                      >
+                        <ArrowRight size={24} />
+                      </motion.button>
+                    )}
+                  </AnimatePresence>
+                </div>
+              ) : (
+                /* Step 2: Group Subject, Icon & Members Summary */
+                <div className="flex-1 flex flex-col min-h-0 relative">
+                  <div className="flex-1 overflow-y-auto pb-24">
+                    {/* Avatar + Subject Row */}
+                    <div className="px-5 py-6 flex items-center gap-4 border-b border-zinc-100 dark:border-zinc-900">
+                      <div className="flex flex-col items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const el = document.getElementById('group_img_upload');
+                            if (el) el.click();
+                          }}
+                          className="w-16 h-16 rounded-full bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center overflow-hidden relative cursor-pointer hover:opacity-90 transition-opacity border border-black/10 dark:border-white/10"
+                          aria-label="Choose group icon"
+                        >
+                          {groupImagePreview ? (
+                            <img src={groupImagePreview || undefined} alt="Group Preview" className="w-full h-full object-cover" />
+                          ) : (
+                            <Camera size={24} className="text-zinc-500 dark:text-zinc-400" />
+                          )}
+                        </button>
+                        {groupImagePreview && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGroupImagePreview(null);
+                              setNewGroupImage(null);
+                            }}
+                            className="text-[10px] text-rose-500 font-bold cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                        <input
+                          id="group_img_upload"
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files && e.target.files.length > 0) {
+                              const file = e.target.files[0];
+                              const reader = new FileReader();
+                              reader.readAsDataURL(file);
+                              reader.onload = () => {
+                                setCropImageSrc(reader.result as string);
+                                setCropperTarget('create');
+                                setShowCropper(true);
+                              };
+                            }
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex-1 flex flex-col gap-3 min-w-0">
+                        <input
+                          type="text"
+                          autoFocus
+                          autoComplete="off"
+                          placeholder="Group name"
+                          value={newGroupName}
+                          onChange={(e) => {
+                            setNewGroupName(e.target.value);
+                            if (chatGroupError) setChatGroupError('');
+                          }}
+                          className="w-full py-2 bg-transparent border-b-2 border-[#00A884] text-[15px] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 font-semibold focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          placeholder="Group description (optional)"
+                          value={newGroupDescription}
+                          onChange={(e) => setNewGroupDescription(e.target.value)}
+                          className="w-full py-1.5 bg-transparent border-b border-zinc-200 dark:border-zinc-700 focus:border-[#00A884] text-xs text-zinc-700 dark:text-zinc-300 placeholder-zinc-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {chatGroupError && (
+                      <p className="px-5 pt-3 text-xs font-semibold text-rose-500">{chatGroupError}</p>
+                    )}
+
+                    {/* Members Preview Grid */}
+                    <div className="px-5 pt-5">
+                      <p className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-3 tabular-nums">
+                        Members: {selectedMembers.length}
+                      </p>
+                      <div className="grid grid-cols-4 gap-3">
+                        {selectedMembers.map((person) => {
+                          const personId = person.id || person.Id;
+                          const pName = person.name || person.Name || 'Unknown';
+                          const firstName = pName.split(' ')[0];
+                          const pImg = person.imageUrl || person.ImageUrl || person.profileImageUrl || person.ProfileImageUrl;
+                          return (
+                            <button
+                              key={personId}
+                              type="button"
+                              onClick={() => toggleMember(personId)}
+                              className="flex flex-col items-center gap-1 cursor-pointer group"
+                              title={`Remove ${pName}`}
+                            >
+                              <div className="relative w-12 h-12">
+                                <div className="w-12 h-12 rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center text-xs font-bold text-zinc-600 dark:text-zinc-300 border border-black/10 dark:border-white/10">
+                                  {pImg ? (
+                                    <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                                  ) : (
+                                    pName.charAt(0).toUpperCase()
+                                  )}
+                                </div>
+                                <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-zinc-600 text-white border border-white dark:border-zinc-950 flex items-center justify-center group-hover:bg-rose-500 transition-colors">
+                                  <X size={9} strokeWidth={3} />
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300 truncate w-full text-center">
+                                {firstName}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Floating Create Checkmark Button */}
+                  <button
+                    type="button"
+                    disabled={isCreatingGroup}
+                    onClick={handleCreateGroupSubmit}
+                    style={{ backgroundColor: '#00A884' }}
+                    className="absolute bottom-6 right-5 w-14 h-14 rounded-2xl text-white shadow-[0_8px_24px_rgba(0,168,132,0.4)] flex items-center justify-center hover:brightness-105 active:scale-95 transition-all disabled:opacity-60 cursor-pointer"
+                    aria-label="Create group"
+                  >
+                    {isCreatingGroup ? <LoaderCircle size={22} className="animate-spin" /> : <Check size={26} strokeWidth={2.5} />}
+                  </button>
+                </div>
+              )}
             </motion.div>
-          </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* Image Cropper Modal */}
@@ -8993,6 +9347,10 @@ export default function Chats({
                     onClick={() => {
                       triggerHaptic('light');
                       setNewGroupParticipants([currentUserId]);
+                      setNewGroupStep('members');
+                      setIsSearchingGroupMembers(false);
+                      setGroupMemberSearchQuery('');
+                      setChatGroupError('');
                       setShowCreateGroup(true);
                     }}
                     className="w-full flex items-center gap-3.5 px-4 py-3 min-h-[64px] hover:bg-zinc-50 dark:hover:bg-zinc-900 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors text-left cursor-pointer border-b border-zinc-100 dark:border-zinc-900"

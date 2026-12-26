@@ -55,12 +55,15 @@ import { AuthImage } from './components/AuthMedia';
 import Logs from './views/Logs';
 import { useLogs } from './context/LogsContext';
 import { useData } from './context/DataContext';
+import { useKeyboard } from './context/KeyboardContext';
+import { GboardKeyboard } from './components/GboardKeyboard';
 
 type AppState = 'splash' | 'welcome' | 'login' | 'auth' | 'app';
 
 export default function App() {
   const { clearLogs, fetchLogs } = useLogs();
   const { refreshData } = useData();
+  const { isOpen: isGboardOpen } = useKeyboard();
   const [appState, setAppState] = useState<AppState>('splash');
   const [skipAutoLoginBiometric, setSkipAutoLoginBiometric] = useState(false);
   const [isQuickLocked, setIsQuickLocked] = useState(false);
@@ -1244,7 +1247,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-950 flex items-center justify-center font-sans tracking-normal overflow-hidden select-none">
-      <div className="w-full max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94vh] bg-white dark:bg-zinc-900 sm:rounded-[3rem] sm:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] overflow-hidden relative sm:border-[8px] sm:border-zinc-800 flex flex-col transition-all duration-300">
+      <div className={`w-full max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94vh] bg-white dark:bg-zinc-900 sm:rounded-[3rem] sm:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] overflow-hidden relative sm:border-[8px] sm:border-zinc-800 flex flex-col transition-all duration-300 ${isGboardOpen ? 'pb-[300px]' : ''}`}>
         
         {appState === 'splash' && (
           <Splash onComplete={() => {
@@ -1737,6 +1740,7 @@ export default function App() {
           </div>
         )}
 
+        <GboardKeyboard />
       </div>
     </div>
   );
