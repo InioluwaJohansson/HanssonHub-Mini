@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Eye, EyeOff, User, Lock, LogIn, LoaderCircle, Fingerprint } from 'lucide-react';
 import ShieldHLogo from './ShieldHLogo';
-import { loginUser, saveToken, saveUserDetails, getAppNamesIdList, saveAppNamesList } from '../utils/api';
+import { loginUser, saveToken, saveLastTokenRefreshTime, saveUserDetails, getAppNamesIdList, saveAppNamesList } from '../utils/api';
 import {
   isBiometricAvailable,
   isBiometricDisabled,
@@ -120,10 +120,14 @@ export default function Login({
       try {
         const response = await loginUser(username, password);
         const status = response?.status ?? response?.Status;
-        const token = response?.token ?? response?.Token;
-        if (status && token) {
+        const token = response?.token ?? response?.Token ?? response?.data?.token ?? response?.Data?.Token;
+        const hasDataProp = Boolean(response && typeof response === 'object' && ('data' in response || 'Data' in response));
+        const rawDataProp = response?.data ?? response?.Data;
+        const dataIsNullWithoutToken = hasDataProp && (rawDataProp === null || rawDataProp === undefined) && !token;
+        if (status && token && !dataIsNullWithoutToken) {
           triggerHaptic('success');
           saveToken(token);
+          saveLastTokenRefreshTime();
           const rawDetails = response?.data ?? response?.Data ?? response?.result ?? response?.Result;
           const userDetails =
             rawDetails && typeof rawDetails === 'object'

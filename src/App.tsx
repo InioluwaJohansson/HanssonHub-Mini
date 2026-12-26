@@ -19,6 +19,8 @@ import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections 
 import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge, ShieldAlert, CheckCircle2, X, MapPinOff, RefreshCw, Laptop, Smartphone } from 'lucide-react';
 import {
   AUTH_SESSION_EXPIRED_EVENT,
+  clearLastTokenRefreshTime,
+  isTokenRefreshDue,
   refreshAndStoreLoginToken,
   saveAppNamesList,
   getStoredAppNamesList,
@@ -79,6 +81,7 @@ export default function App() {
   const handleLogoutRef = useRef<(skipApiLogout?: boolean) => Promise<void> | void>(() => {});
   const isLoggingOutRef = useRef(false);
   const deviceSessionUpdatedHandledRef = useRef(false);
+  const fallbackRefreshAttemptedRef = useRef(false);
 
   const [locationBlocked, setLocationBlocked] = useState<{
     blocked: boolean;
@@ -271,17 +274,20 @@ export default function App() {
     const redirectExpiredSessionToLogin = () => {
       setIsQuickLocked(false);
       quickLockReturnViewRef.current = null;
+      fallbackRefreshAttemptedRef.current = false;
       setAuthVerified(false);
       localStorage.removeItem('auth_verified');
       localStorage.removeItem('auth_token');
+      clearLastTokenRefreshTime();
       saveBiometricStoredToken('');
       setSkipAutoLoginBiometric(true);
       setAppState((prev) => (prev === 'login' ? prev : 'login'));
       setTransitionDir(-1);
     };
 
-    // Attempt to refresh the token on interval
-    const initTokenRefresh = async () => {
+    // Attempt to refresh the token every 2 weeks (persisted across reloads)
+    const checkScheduledTokenRefresh = async () => {
+      if (!isTokenRefreshDue()) return;
       const token = localStorage.getItem('auth_token') || (isBiometricEnabled() ? getBiometricStoredToken() : null);
       if (token) {
         try {
@@ -299,11 +305,19 @@ export default function App() {
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkScheduledTokenRefresh();
+      }
+    };
+
     window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, redirectExpiredSessionToLogin);
-    // Set up a daily refresh timer just in case it stays open
-    const interval = setInterval(initTokenRefresh, 24 * 60 * 60 * 1000);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    // Poll hourly so a long-lived session triggers refresh right after 2 weeks elapse
+    const interval = setInterval(checkScheduledTokenRefresh, 60 * 60 * 1000);
     return () => {
       window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, redirectExpiredSessionToLogin);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(interval);
     };
   }, []);
@@ -918,17 +932,51 @@ export default function App() {
     setCurrentView(newView);
   };
 
-  const fetchAllPostLoginData = useCallback(async () => {
+  const fetchAllPostLoginData = useCallback(async (isRetryAfterRefresh = false) => {
     const token = localStorage.getItem('auth_token');
     if (!token) return;
 
     console.log("[AutoFetch] Automatically fetching doors, cameras, actions, chats, and logs after login...");
-    
+
+    let dataResult: Awaited<ReturnType<typeof refreshData>> = undefined;
     // Fetch doors, cameras, actions
     try {
-      await refreshData();
+      dataResult = await refreshData();
     } catch (err) {
       console.warn("[AutoFetch] Failed to fetch doors/cameras/actions:", err);
+    }
+
+    // If navigating to the dashboard did not return the necessary data to populate the app,
+    // run RefreshLoginToken once and retry with the new JWT.
+    if (
+      !isRetryAfterRefresh &&
+      !fallbackRefreshAttemptedRef.current &&
+      dataResult &&
+      (dataResult.unauthorized || dataResult.needsTokenRefresh || !dataResult.hasRequiredData)
+    ) {
+      fallbackRefreshAttemptedRef.current = true;
+      const refreshResult = await refreshAndStoreLoginToken(token);
+      if (refreshResult.ok && refreshResult.token) {
+        if (isBiometricEnabled()) {
+          saveBiometricStoredToken(refreshResult.token);
+        }
+        try {
+          const appNamesData = await getAppNamesIdList();
+          if (appNamesData) {
+            saveAppNamesList(appNamesData);
+          }
+        } catch (e) {
+          console.warn('[AutoFetch] Failed to refresh app names after token refresh:', e);
+        }
+        rebuildHubConnections().catch(err => console.warn('[AutoFetch] Failed to rebuild hubs after token refresh:', err));
+        await fetchAllPostLoginData(true);
+        return;
+      }
+      if (!refreshResult.ok && (refreshResult.expired || refreshResult.response === null)) {
+        return; // AUTH_SESSION_EXPIRED_EVENT already redirected to login
+      }
+    } else if (dataResult?.hasRequiredData) {
+      fallbackRefreshAttemptedRef.current = false;
     }
 
     // Fetch logs
@@ -983,31 +1031,39 @@ export default function App() {
       return;
     }
 
-    // Refresh the stored JWT via POST /Home_Security/User/RefreshLoginToken
-    // and apply the returned UserLoginResponse before entering the app.
-    const refreshResult = await refreshAndStoreLoginToken(activeToken);
-    if (!refreshResult.ok && refreshResult.expired) {
-      setIsQuickLocked(false);
-      quickLockReturnViewRef.current = null;
-      setAuthVerified(false);
-      localStorage.removeItem('auth_verified');
-      localStorage.removeItem('auth_token');
-      saveBiometricStoredToken('');
-      setSkipAutoLoginBiometric(true);
-      setAppStateWithTransition('login', -1);
-      return;
-    }
+    let latestToken = activeToken;
 
-    const latestToken =
-      refreshResult.ok && refreshResult.token
-        ? refreshResult.token
-        : activeToken;
+    // Refresh the stored JWT only when the 2-week schedule is due;
+    // otherwise enter the dashboard with the saved JWT and let fetchAllPostLoginData
+    // trigger a fallback refresh if required dashboard data is missing or rejected.
+    if (isTokenRefreshDue()) {
+      const refreshResult = await refreshAndStoreLoginToken(activeToken);
+      if (!refreshResult.ok && (refreshResult.expired || refreshResult.response === null)) {
+        setIsQuickLocked(false);
+        quickLockReturnViewRef.current = null;
+        fallbackRefreshAttemptedRef.current = false;
+        setAuthVerified(false);
+        localStorage.removeItem('auth_verified');
+        localStorage.removeItem('auth_token');
+        clearLastTokenRefreshTime();
+        saveBiometricStoredToken('');
+        setSkipAutoLoginBiometric(true);
+        setAppStateWithTransition('login', -1);
+        return;
+      }
 
-    if (!refreshResult.ok) {
-      // Transient network error — keep using the stored JWT so offline/flaky tunnels don't lock the user out.
+      if (refreshResult.ok && refreshResult.token) {
+        latestToken = refreshResult.token;
+      } else {
+        // Transient network error — keep using the stored JWT so offline/flaky tunnels don't lock the user out.
+        saveToken(activeToken);
+        console.warn('Failed to refresh login token for returning user:', refreshResult.message);
+      }
+    } else {
       saveToken(activeToken);
-      console.warn('Failed to refresh login token for returning user:', refreshResult.message);
     }
+
+    fallbackRefreshAttemptedRef.current = false;
 
     const shouldSyncBio = !wasQuickLocked || isBiometricEnabled();
     if (shouldSyncBio && latestToken) {
@@ -1076,7 +1132,9 @@ export default function App() {
     localStorage.removeItem('auth_verified');
     localStorage.removeItem('app_state');
     localStorage.removeItem('auth_token');
+    clearLastTokenRefreshTime();
     localStorage.removeItem('user_details');
+    fallbackRefreshAttemptedRef.current = false;
     setIsQuickLocked(false);
     quickLockReturnViewRef.current = null;
     clearBiometricData();
@@ -1099,6 +1157,7 @@ export default function App() {
       setAuthVerified(false);
       setVerifyDevicePrompts([]);
       deviceSessionUpdatedHandledRef.current = false;
+      fallbackRefreshAttemptedRef.current = false;
       clearLogs();
       stopAllSounds();
       clearFileCache();
@@ -1110,6 +1169,7 @@ export default function App() {
       localStorage.removeItem('auth_verified');
       localStorage.removeItem('app_state');
       localStorage.removeItem('auth_token');
+      clearLastTokenRefreshTime();
       localStorage.removeItem('user_details');
       localStorage.removeItem('app_names_list');
       setIsQuickLocked(false);

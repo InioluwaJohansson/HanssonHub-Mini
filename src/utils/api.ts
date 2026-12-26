@@ -50,6 +50,29 @@ export const saveBaseUrl = (url: string) => {
   emitAuthCredentialsUpdated();
 };
 
+export const TOKEN_REFRESH_INTERVAL_MS = 14 * 24 * 60 * 60 * 1000; // 2 weeks
+const LAST_TOKEN_REFRESH_KEY = 'last_token_refresh_at';
+
+export const getLastTokenRefreshTime = (): number => {
+  const raw = localStorage.getItem(LAST_TOKEN_REFRESH_KEY);
+  const parsed = raw ? Number(raw) : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+export const saveLastTokenRefreshTime = (timestamp: number = Date.now()) => {
+  localStorage.setItem(LAST_TOKEN_REFRESH_KEY, String(timestamp));
+};
+
+export const clearLastTokenRefreshTime = () => {
+  localStorage.removeItem(LAST_TOKEN_REFRESH_KEY);
+};
+
+export const isTokenRefreshDue = (intervalMs: number = TOKEN_REFRESH_INTERVAL_MS): boolean => {
+  const last = getLastTokenRefreshTime();
+  if (!last) return true;
+  return Date.now() - last >= intervalMs;
+};
+
 export const saveToken = (token: string) => {
   localStorage.setItem('auth_token', token);
   emitAuthCredentialsUpdated();
@@ -590,15 +613,29 @@ export const extractUserLoginResponseData = (res: any) => {
   const rawToken =
     res.token ??
     res.Token ??
+    res.jwtToken ??
+    res.JwtToken ??
+    res.accessToken ??
+    res.AccessToken ??
     res.data?.token ??
     res.Data?.Token ??
     res.data?.Token ??
     res.Data?.token ??
+    res.data?.jwtToken ??
+    res.Data?.JwtToken ??
+    res.data?.accessToken ??
+    res.Data?.AccessToken ??
     res.result?.token ??
     res.Result?.Token ??
     res.result?.Token ??
-    res.Result?.token;
+    res.Result?.token ??
+    res.result?.jwtToken ??
+    res.Result?.JwtToken;
   const token = typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : undefined;
+
+  const hasDataProperty = 'data' in res || 'Data' in res;
+  const rawDataProp = res.data ?? res.Data;
+  const dataIsNull = hasDataProperty && (rawDataProp === null || rawDataProp === undefined);
 
   const rawContainer = res.data ?? res.Data ?? res.result ?? res.Result;
   let userDetails: Record<string, any> | undefined;
@@ -643,7 +680,7 @@ export const extractUserLoginResponseData = (res: any) => {
     userDetails.ProfileImageUrl = userImg;
   }
 
-  return { status, token, userDetails, message };
+  return { status, token, userDetails, message, dataIsNull };
 };
 
 export const refreshLoginToken = async (tokenOverride?: string): Promise<UserLoginResponse> => {
@@ -686,8 +723,10 @@ export const refreshAndStoreLoginToken = async (
         res === undefined ||
         (typeof res === 'string' && res.trim().length === 0);
       const parsed = extractUserLoginResponseData(res);
+      const dataIsNullWithoutToken = Boolean((parsed as any).dataIsNull) && !parsed.token;
 
-      if (isNullOrEmpty || parsed.status === false || !parsed.token) {
+      if (isNullOrEmpty || dataIsNullWithoutToken || parsed.status === false || !parsed.token) {
+        clearLastTokenRefreshTime();
         emitAuthSessionExpired();
         return {
           ok: false,
@@ -698,6 +737,7 @@ export const refreshAndStoreLoginToken = async (
       }
 
       saveToken(parsed.token);
+      saveLastTokenRefreshTime();
 
       let mergedUserDetails: any;
       if (parsed.userDetails && typeof parsed.userDetails === 'object') {
@@ -712,13 +752,14 @@ export const refreshAndStoreLoginToken = async (
         token: parsed.token,
         userDetails: mergedUserDetails,
         message: parsed.message,
-        response: res,
+        response: res as UserLoginResponse,
       };
     } catch (err: any) {
       const httpStatus = err?.response?.status;
       const errData = err?.response?.data;
       const expired = httpStatus === 401 || httpStatus === 403;
       if (expired) {
+        clearLastTokenRefreshTime();
         emitAuthSessionExpired();
       }
       const message =

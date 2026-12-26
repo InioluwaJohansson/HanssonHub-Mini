@@ -20,6 +20,12 @@ import {
   filterViewableEntities,
 } from '../utils/accessControl';
 
+export interface RefreshDataResult {
+  hasRequiredData: boolean;
+  needsTokenRefresh: boolean;
+  unauthorized: boolean;
+}
+
 export interface DoorData {
   id: string;
   doorId?: string;
@@ -250,7 +256,7 @@ interface DataContextType {
   externals: ExternalData[];
   utilities: UtilityData[];
   loading: boolean;
-  refreshData: () => Promise<void>;
+  refreshData: () => Promise<RefreshDataResult | void>;
   setDoors: React.Dispatch<React.SetStateAction<DoorData[]>>;
   setCameras: React.Dispatch<React.SetStateAction<CameraData[]>>;
   setActions: React.Dispatch<React.SetStateAction<ActionData[]>>;
@@ -333,7 +339,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (window as any).__cachedUtilities = utilities;
   }, [utilities]);
 
-  const refreshData = useCallback(async () => {
+  const refreshData = useCallback(async (): Promise<RefreshDataResult | void> => {
     if (isFetchingRef.current) return;
     if (!localStorage.getItem('auth_token')) {
       setLoading(false);
@@ -341,23 +347,85 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     isFetchingRef.current = true;
     
+    let unauthorized = false;
+    let needsTokenRefresh = false;
+
+    const isHttpAuthError = (err: any) => {
+      const status = err?.response?.status;
+      return status === 401 || status === 403;
+    };
+
+    const inspectResponse = (res: any) => {
+      if (res === null || res === undefined) return { valid: false, items: [] as any[] };
+      if (typeof res === 'object' && !Array.isArray(res)) {
+        const statusFlag = res.status ?? res.Status ?? res.success ?? res.Success;
+        if (statusFlag === false) return { valid: false, items: [] as any[] };
+      }
+      const list = res?.data ?? res?.Data ?? res?.result ?? res?.Result ?? res;
+      if (!Array.isArray(list)) return { valid: false, items: [] as any[] };
+      return { valid: true, items: list };
+    };
+
     try {
-      const [doorsRes, camerasRes, actionsRes, externalsRes, utilitiesRes] = await Promise.all([
-        getAllDoorsByDoorType(3),
-        getAllCameras(),
-        getAllActions(),
-        getAllExternals().catch(e => {
-          console.warn('Failed to load externals:', e);
-          return { data: [] };
-        }),
-        getAllUtilities().catch(e => {
-          console.warn('Failed to load utilities:', e);
-          return { data: [] };
-        })
-      ]);
+      const [doorsSettled, camerasSettled, actionsSettled, externalsSettled, utilitiesSettled] =
+        await Promise.allSettled([
+          getAllDoorsByDoorType(3),
+          getAllCameras(),
+          getAllActions(),
+          getAllExternals(),
+          getAllUtilities(),
+        ]);
+
+      let doorsRes: any = null;
+      if (doorsSettled.status === 'fulfilled') {
+        doorsRes = doorsSettled.value;
+      } else {
+        if (isHttpAuthError(doorsSettled.reason)) unauthorized = true;
+        needsTokenRefresh = true;
+      }
+
+      let camerasRes: any = null;
+      if (camerasSettled.status === 'fulfilled') {
+        camerasRes = camerasSettled.value;
+      } else {
+        if (isHttpAuthError(camerasSettled.reason)) unauthorized = true;
+        needsTokenRefresh = true;
+      }
+
+      let actionsRes: any = null;
+      if (actionsSettled.status === 'fulfilled') {
+        actionsRes = actionsSettled.value;
+      } else {
+        if (isHttpAuthError(actionsSettled.reason)) unauthorized = true;
+        needsTokenRefresh = true;
+      }
+
+      let externalsRes: any = { data: [] };
+      if (externalsSettled.status === 'fulfilled') {
+        externalsRes = externalsSettled.value;
+      } else {
+        if (isHttpAuthError(externalsSettled.reason)) unauthorized = true;
+        console.warn('Failed to load externals:', externalsSettled.reason);
+      }
+
+      let utilitiesRes: any = { data: [] };
+      if (utilitiesSettled.status === 'fulfilled') {
+        utilitiesRes = utilitiesSettled.value;
+      } else {
+        if (isHttpAuthError(utilitiesSettled.reason)) unauthorized = true;
+        console.warn('Failed to load utilities:', utilitiesSettled.reason);
+      }
+
+      const doorsCheck = inspectResponse(doorsRes);
+      const camerasCheck = inspectResponse(camerasRes);
+      const actionsCheck = inspectResponse(actionsRes);
+
+      if (!doorsCheck.valid || !camerasCheck.valid || !actionsCheck.valid) {
+        needsTokenRefresh = true;
+      }
 
       // Parse doors
-      const doorsData = (doorsRes?.data ?? doorsRes?.Data ?? doorsRes ?? []).filter(
+      const doorsData = doorsCheck.items.filter(
         (d: any) => isMatchingDoor(d) && canViewEntity(d)
       );
       const mappedDoors: DoorData[] = doorsData.map((d: any, index: number) => ({
@@ -381,10 +449,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sectionName: d.sectionName ?? d.SectionName ?? d.section?.sectionName ?? d.Section?.SectionName ?? null,
         personId: d.personId ?? d.PersonId ?? null,
       }));
-      setDoors(mappedDoors);
+      if (doorsCheck.valid) {
+        setDoors(mappedDoors);
+      }
 
       // Parse cameras
-      const camerasData = filterViewableEntities(camerasRes?.data ?? camerasRes?.Data ?? camerasRes ?? []);
+      const camerasData = filterViewableEntities(camerasCheck.items);
       const mappedCameras: CameraData[] = camerasData.map((c: any, index: number) => {
         const camId = String(c.id ?? c.Id ?? index);
         const rawStream = c.liveStreamUrl ?? c.LiveStreamUrl ?? c.hlsUrl ?? c.HlsUrl ?? c.streamUrl ?? c.StreamUrl ?? c.videoUrl ?? c.VideoUrl ?? c.imgUrl ?? c.ImgUrl;
@@ -409,12 +479,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           personId: c.personId ?? c.PersonId ?? null,
         };
       });
-      setCameras(mappedCameras);
-      Promise.all(mappedCameras.map((cam: CameraData) => saveData(STORES.CAMERAS, cam))).catch(e => console.warn('Cam cache save failed:', e));
+      if (camerasCheck.valid) {
+        setCameras(mappedCameras);
+        Promise.all(mappedCameras.map((cam: CameraData) => saveData(STORES.CAMERAS, cam))).catch(e => console.warn('Cam cache save failed:', e));
+      }
 
       // Parse actions
-      const actionsData = actionsRes?.data ?? actionsRes?.Data ?? actionsRes?.result ?? actionsRes?.Result ?? actionsRes ?? [];
-      setActions(Array.isArray(actionsData) ? actionsData : []);
+      if (actionsCheck.valid) {
+        setActions(actionsCheck.items);
+      }
 
       // Parse externals
       const rawExts = externalsRes?.data ?? externalsRes?.Data ?? externalsRes?.result ?? externalsRes?.Result ?? (Array.isArray(externalsRes) ? externalsRes : []);
@@ -455,12 +528,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .filter(u => !u.isDeleted);
         setUtilities(mappedUtils);
       }
+
+      const hasRequiredData =
+        doorsCheck.valid &&
+        camerasCheck.valid &&
+        actionsCheck.valid &&
+        (doorsCheck.items.length > 0 || camerasCheck.items.length > 0 || actionsCheck.items.length > 0);
+
+      return {
+        hasRequiredData,
+        needsTokenRefresh: unauthorized || needsTokenRefresh || !hasRequiredData,
+        unauthorized,
+      };
     } catch (err: any) {
-      if (err?.response?.status === 401) {
+      const isAuth = isHttpAuthError(err);
+      if (isAuth) {
         console.warn('DataProvider authorization pending or token invalid (401)');
       } else {
         console.warn('Failed to load data in DataProvider:', err);
       }
+      return {
+        hasRequiredData: false,
+        needsTokenRefresh: true,
+        unauthorized: isAuth,
+      };
     } finally {
       setLoading(false);
       isFetchingRef.current = false;
