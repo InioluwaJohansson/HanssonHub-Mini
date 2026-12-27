@@ -25,7 +25,7 @@ html.dark, html.dark body, html.dark #root {
 }
 
 html.dark main,
-html.dark header,
+html.dark header:not(.chat-theme-header),
 html.dark nav,
 html.dark div.bg-white,
 html.dark div.bg-slate-50,
@@ -39,7 +39,7 @@ html.dark div.bg-zinc-100 {
   border-color: #27272a !important;
 }
 
-html.dark header {
+html.dark header:not(.chat-theme-header) {
   border-bottom: 2px solid #27272a !important;
   box-shadow: none !important;
 }

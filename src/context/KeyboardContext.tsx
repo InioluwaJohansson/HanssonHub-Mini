@@ -10,6 +10,7 @@ import {
 } from '../utils/keyboardPreferences';
 
 const KEYBOARD_ENABLED_KEY = 'in_app_keyboard_enabled';
+const KEYBOARD_NUMBER_ROW_KEY = 'in_app_keyboard_number_row';
 const KEYBOARD_BORDERS_KEY = 'in_app_keyboard_borders';
 const KEYBOARD_CLIPBOARD_KEY = 'in_app_keyboard_clipboard';
 const KEYBOARD_EMOJI_KEY = 'in_app_keyboard_emojis';
@@ -22,6 +23,8 @@ export type KeyboardActionType = 'enter' | 'send' | 'search';
 interface KeyboardContextValue {
   enabled: boolean;
   setEnabled: (val: boolean) => void;
+  showNumberRow: boolean;
+  setShowNumberRow: (val: boolean) => void;
   showKeyBorders: boolean;
   setShowKeyBorders: (val: boolean) => void;
   clipboardEnabled: boolean;
@@ -37,6 +40,8 @@ interface KeyboardContextValue {
   removeCustomKeyboardTheme: (id: string) => void;
   keyboardBgImageUrl: string | null;
   isOpen: boolean;
+  keyboardHeight: number;
+  setKeyboardHeight: (height: number) => void;
   actionType: KeyboardActionType;
   clipboardHistory: string[];
   addClipboardItem: (text: string) => void;
@@ -108,6 +113,7 @@ const readBoolSetting = (key: string, defaultVal: boolean): boolean => {
 
 export function KeyboardProvider({ children }: { children: React.ReactNode }) {
   const [enabled, setEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_ENABLED_KEY, false));
+  const [showNumberRow, setShowNumberRowState] = useState<boolean>(() => readBoolSetting(KEYBOARD_NUMBER_ROW_KEY, true));
   const [showKeyBorders, setShowKeyBordersState] = useState<boolean>(() => readBoolSetting(KEYBOARD_BORDERS_KEY, true));
   const [clipboardEnabled, setClipboardEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_CLIPBOARD_KEY, true));
   const [emojiEnabled, setEmojiEnabledState] = useState<boolean>(() => readBoolSetting(KEYBOARD_EMOJI_KEY, true));
@@ -120,6 +126,7 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
   const [keyboardBgImageUrl, setKeyboardBgImageUrl] = useState<string | null>(null);
 
   const [isOpen, setIsOpen] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [actionType, setActionType] = useState<KeyboardActionType>('enter');
   const [clipboardHistory, setClipboardHistory] = useState<string[]>(() => {
     try {
@@ -247,6 +254,13 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
       setIsOpen(false);
     }
   }, [restoreInputMode]);
+
+  const setShowNumberRow = useCallback((val: boolean) => {
+    setShowNumberRowState(val);
+    try {
+      localStorage.setItem(KEYBOARD_NUMBER_ROW_KEY, String(val));
+    } catch {}
+  }, []);
 
   const setShowKeyBorders = useCallback((val: boolean) => {
     setShowKeyBordersState(val);
@@ -496,6 +510,8 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
       value={{
         enabled,
         setEnabled,
+        showNumberRow,
+        setShowNumberRow,
         showKeyBorders,
         setShowKeyBorders,
         clipboardEnabled,
@@ -511,6 +527,8 @@ export function KeyboardProvider({ children }: { children: React.ReactNode }) {
         removeCustomKeyboardTheme,
         keyboardBgImageUrl,
         isOpen: enabled && isOpen,
+        keyboardHeight: enabled && isOpen ? keyboardHeight : 0,
+        setKeyboardHeight,
         actionType,
         clipboardHistory,
         addClipboardItem,

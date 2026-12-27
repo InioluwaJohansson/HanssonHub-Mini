@@ -63,7 +63,7 @@ type AppState = 'splash' | 'welcome' | 'login' | 'auth' | 'app';
 export default function App() {
   const { clearLogs, fetchLogs } = useLogs();
   const { refreshData } = useData();
-  const { isOpen: isGboardOpen } = useKeyboard();
+  const { isOpen: isGboardOpen, keyboardHeight } = useKeyboard();
   const [appState, setAppState] = useState<AppState>('splash');
   const [skipAutoLoginBiometric, setSkipAutoLoginBiometric] = useState(false);
   const [isQuickLocked, setIsQuickLocked] = useState(false);
@@ -241,6 +241,25 @@ export default function App() {
       window.removeEventListener('show_custom_notification' as any, handleCustomNotif as any);
     };
   }, [triggerNotification]);
+
+  // Navigate to Settings -> In-App Keyboard when tapping the keyboard's Settings gear button
+  useEffect(() => {
+    const handleOpenKeyboardSettings = () => {
+      try {
+        sessionStorage.setItem('open_settings_subpage', 'keyboard');
+      } catch {}
+      setCurrentView((prev) => {
+        if (prev === 'settings') return prev;
+        setPreviousView(prev);
+        return 'settings';
+      });
+      setNavHidden(false);
+    };
+    window.addEventListener('open_keyboard_settings', handleOpenKeyboardSettings);
+    return () => {
+      window.removeEventListener('open_keyboard_settings', handleOpenKeyboardSettings);
+    };
+  }, []);
 
   // HTML5 Web notification permission request
   useEffect(() => {
@@ -1247,7 +1266,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-950 flex items-center justify-center font-sans tracking-normal overflow-hidden select-none">
-      <div className={`w-full max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94vh] bg-white dark:bg-zinc-900 sm:rounded-[3rem] sm:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] overflow-hidden relative sm:border-[8px] sm:border-zinc-800 flex flex-col transition-all duration-300 ${isGboardOpen ? 'pb-[300px]' : ''}`}>
+      <div
+        className="w-full max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94vh] bg-white dark:bg-zinc-900 sm:rounded-[3rem] sm:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] overflow-hidden relative sm:border-[8px] sm:border-zinc-800 flex flex-col transition-[padding-bottom] duration-200"
+        style={{ paddingBottom: isGboardOpen && keyboardHeight > 0 ? `${keyboardHeight}px` : undefined }}
+      >
         
         {appState === 'splash' && (
           <Splash onComplete={() => {

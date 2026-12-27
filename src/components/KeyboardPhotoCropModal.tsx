@@ -1,6 +1,5 @@
-import React, { useState, useRef } from 'react';
-import { X, Check, ZoomIn, Move, SunMedium } from 'lucide-react';
-import { renderCroppedKeyboardPhoto } from '../utils/keyboardPreferences';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { X, Check, Crop, SunMedium, RotateCcw } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 
 interface KeyboardPhotoCropModalProps {
@@ -9,176 +8,401 @@ interface KeyboardPhotoCropModalProps {
   onConfirm: (croppedDataUrl: string, overlayDim: number, keyOpacity: number) => void;
 }
 
+const CROP_ASPECT = 16 / 10; // Keyboard width / height ratio
+
+interface CropRect {
+  // Normalized 0..1 relative to rendered image box
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+type DragHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | null;
+
 export function KeyboardPhotoCropModal({
   imageSrc,
   onCancel,
   onConfirm,
 }: KeyboardPhotoCropModalProps) {
-  const [zoom, setZoom] = useState(1);
-  const [panX, setPanX] = useState(0); // -1 to 1
-  const [panY, setPanY] = useState(0); // -1 to 1
   const [overlayDim, setOverlayDim] = useState(0.32);
   const [keyOpacity, setKeyOpacity] = useState(0.42);
   const [isSaving, setIsSaving] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const frameRef = useRef<HTMLDivElement | null>(null);
-  const dragStartRef = useRef<{ x: number; y: number; startPanX: number; startPanY: number } | null>(null);
+  // Natural image dimensions & rendered box dimensions inside the stage
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [crop, setCrop] = useState<CropRect>({ x: 0.1, y: 0.15, w: 0.8, h: 0.5 });
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    handle: DragHandle;
+    startX: number;
+    startY: number;
+    startCrop: CropRect;
+  } | null>(null);
+
+  // Measure rendered image area (letterboxed cleanly inside the stage so entire image is visible)
+  const updateStageSize = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setStageSize({ w: rect.width, h: rect.height });
+  }, []);
+
+  useEffect(() => {
+    updateStageSize();
+    window.addEventListener('resize', updateStageSize);
+    return () => window.removeEventListener('resize', updateStageSize);
+  }, [updateStageSize]);
+
+  // Compute the exact rendered pixel box of the full image inside the stage
+  const imgBox = (() => {
+    if (!naturalSize || stageSize.w <= 0 || stageSize.h <= 0) {
+      return { left: 0, top: 0, width: stageSize.w || 320, height: stageSize.h || 240 };
+    }
+    const imgRatio = naturalSize.w / naturalSize.h;
+    const stageRatio = stageSize.w / stageSize.h;
+    let width: number;
+    let height: number;
+    if (imgRatio > stageRatio) {
+      width = stageSize.w;
+      height = stageSize.w / imgRatio;
+    } else {
+      height = stageSize.h;
+      width = stageSize.h * imgRatio;
+    }
+    return {
+      left: (stageSize.w - width) / 2,
+      top: (stageSize.h - height) / 2,
+      width,
+      height,
+    };
+  })();
+
+  const resetCropToCenter = useCallback((natW: number, natH: number) => {
+    // Aspect ratio in normalized image coordinates: (w * natW) / (h * natH) = CROP_ASPECT
+    const imgRatio = natW / Math.max(1, natH);
+    let w = 0.92;
+    let h = (w * imgRatio) / CROP_ASPECT;
+    if (h > 0.92) {
+      h = 0.92;
+      w = (h * CROP_ASPECT) / imgRatio;
+    }
+    w = Math.min(1, Math.max(0.15, w));
+    h = Math.min(1, Math.max(0.15, h));
+    setCrop({
+      x: (1 - w) / 2,
+      y: (1 - h) / 2,
+      w,
+      h,
+    });
+  }, []);
+
+  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+      updateStageSize();
+      resetCropToCenter(img.naturalWidth, img.naturalHeight);
+    }
+  };
+
+  const startDrag = (handle: DragHandle, e: React.PointerEvent) => {
     e.preventDefault();
-    dragStartRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      startPanX: panX,
-      startPanY: panY,
+    e.stopPropagation();
+    dragRef.current = {
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startCrop: { ...crop },
     };
     try {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {}
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragStartRef.current || !frameRef.current) return;
-    const rect = frameRef.current.getBoundingClientRect();
-    const dx = e.clientX - dragStartRef.current.x;
-    const dy = e.clientY - dragStartRef.current.y;
-    const sensitivity = Math.max(80, rect.width * 0.45);
-    const nextX = Math.max(-1, Math.min(1, dragStartRef.current.startPanX + dx / sensitivity));
-    const nextY = Math.max(-1, Math.min(1, dragStartRef.current.startPanY + dy / sensitivity));
-    setPanX(nextX);
-    setPanY(nextY);
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag || !naturalSize || imgBox.width <= 0 || imgBox.height <= 0) return;
+
+    const dxNorm = (e.clientX - drag.startX) / imgBox.width;
+    const dyNorm = (e.clientY - drag.startY) / imgBox.height;
+    const s = drag.startCrop;
+    const imgRatio = naturalSize.w / Math.max(1, naturalSize.h);
+    const minW = 0.2;
+
+    if (drag.handle === 'move') {
+      const nextX = Math.max(0, Math.min(1 - s.w, s.x + dxNorm));
+      const nextY = Math.max(0, Math.min(1 - s.h, s.y + dyNorm));
+      setCrop({ x: nextX, y: nextY, w: s.w, h: s.h });
+      return;
+    }
+
+    // Resize from corner while maintaining exact keyboard aspect ratio
+    const maxWFromRight = s.x + s.w;
+    const maxWFromLeft = 1 - s.x;
+    const maxHFromBottom = s.y + s.h;
+    const maxHFromTop = 1 - s.y;
+
+    const clampDims = (rawW: number, limitW: number, limitH: number) => {
+      const maxWByH = (limitH * CROP_ASPECT) / imgRatio;
+      const w = Math.max(minW, Math.min(limitW, maxWByH, rawW));
+      const h = (w * imgRatio) / CROP_ASPECT;
+      return { w, h };
+    };
+
+    if (drag.handle === 'se') {
+      const proposedW = s.w + dxNorm;
+      const proposedWFromY = ((s.h + dyNorm) * CROP_ASPECT) / imgRatio;
+      const targetW = Math.abs(dxNorm) >= Math.abs(dyNorm) ? proposedW : proposedWFromY;
+      const { w, h } = clampDims(targetW, maxWFromLeft, maxHFromTop);
+      setCrop({ x: s.x, y: s.y, w, h });
+    } else if (drag.handle === 'sw') {
+      const proposedW = s.w - dxNorm;
+      const proposedWFromY = ((s.h + dyNorm) * CROP_ASPECT) / imgRatio;
+      const targetW = Math.abs(dxNorm) >= Math.abs(dyNorm) ? proposedW : proposedWFromY;
+      const { w, h } = clampDims(targetW, maxWFromRight, maxHFromTop);
+      setCrop({ x: s.x + s.w - w, y: s.y, w, h });
+    } else if (drag.handle === 'ne') {
+      const proposedW = s.w + dxNorm;
+      const proposedWFromY = ((s.h - dyNorm) * CROP_ASPECT) / imgRatio;
+      const targetW = Math.abs(dxNorm) >= Math.abs(dyNorm) ? proposedW : proposedWFromY;
+      const { w, h } = clampDims(targetW, maxWFromLeft, maxHFromBottom);
+      setCrop({ x: s.x, y: s.y + s.h - h, w, h });
+    } else if (drag.handle === 'nw') {
+      const proposedW = s.w - dxNorm;
+      const proposedWFromY = ((s.h - dyNorm) * CROP_ASPECT) / imgRatio;
+      const targetW = Math.abs(dxNorm) >= Math.abs(dyNorm) ? proposedW : proposedWFromY;
+      const { w, h } = clampDims(targetW, maxWFromRight, maxHFromBottom);
+      setCrop({ x: s.x + s.w - w, y: s.y + s.h - h, w, h });
+    }
   };
 
   const handlePointerUp = () => {
-    dragStartRef.current = null;
+    dragRef.current = null;
   };
 
   const handleApply = () => {
-    if (!imgRef.current) return;
+    const img = imgRef.current;
+    if (!img || !naturalSize) return;
     setIsSaving(true);
     triggerHaptic('medium');
     try {
-      const dataUrl = renderCroppedKeyboardPhoto(imgRef.current, zoom, panX, panY, 860, 560);
-      onConfirm(dataUrl, overlayDim, keyOpacity);
+      const outWidth = 960;
+      const outHeight = Math.round(outWidth / CROP_ASPECT); // 600px
+      const canvas = document.createElement('canvas');
+      canvas.width = outWidth;
+      canvas.height = outHeight;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const sx = Math.max(0, Math.round(crop.x * naturalSize.w));
+        const sy = Math.max(0, Math.round(crop.y * naturalSize.h));
+        const sw = Math.max(1, Math.min(naturalSize.w - sx, Math.round(crop.w * naturalSize.w)));
+        const sh = Math.max(1, Math.min(naturalSize.h - sy, Math.round(crop.h * naturalSize.h)));
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(0, 0, outWidth, outHeight);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outWidth, outHeight);
+        onConfirm(canvas.toDataURL('image/jpeg', 0.88), overlayDim, keyOpacity);
+      } else {
+        onConfirm(imageSrc, overlayDim, keyOpacity);
+      }
     } finally {
       setIsSaving(false);
     }
   };
 
+  // Crop rectangle in pixel coords inside the stage
+  const cropPx = {
+    left: imgBox.left + crop.x * imgBox.width,
+    top: imgBox.top + crop.y * imgBox.height,
+    width: crop.w * imgBox.width,
+    height: crop.h * imgBox.height,
+  };
+
   return (
-    <div className="fixed inset-0 z-[220] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col">
+    <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-md max-h-[92vh] bg-white dark:bg-zinc-900 rounded-3xl border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
-          <div>
-            <h4 className="text-sm font-black text-slate-900 dark:text-zinc-100">
-              Resize Keyboard Photo
+        <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between shrink-0">
+          <div className="min-w-0">
+            <h4 className="text-sm font-black text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
+              <Crop size={15} className="text-blue-500" />
+              Crop Keyboard Background
             </h4>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-              Drag to reposition and adjust zoom &amp; brightness
+              Drag the box or corners to select the part you want
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 cursor-pointer"
-            aria-label="Cancel resize"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {naturalSize && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  resetCropToCenter(naturalSize.w, naturalSize.h);
+                }}
+                className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 cursor-pointer"
+                title="Reset crop"
+                aria-label="Reset crop"
+              >
+                <RotateCcw size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCancel}
+              className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 cursor-pointer"
+              aria-label="Cancel crop"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
-        {/* Crop / Resize Preview Frame */}
-        <div className="p-4 flex flex-col gap-4">
+        {/* Scrollable body */}
+        <div className="p-4 flex flex-col gap-3.5 overflow-y-auto">
+          {/* Interactive Full-Image Crop Stage */}
           <div
-            ref={frameRef}
-            onPointerDown={handlePointerDown}
+            ref={stageRef}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="relative w-full aspect-[16/10] rounded-2xl overflow-hidden border-2 border-blue-500/70 bg-zinc-950 cursor-grab active:cursor-grabbing select-none touch-none shadow-inner"
+            className="relative w-full h-[260px] rounded-2xl overflow-hidden bg-zinc-950 select-none touch-none border border-slate-200/20 shadow-inner"
           >
+            {/* Full image fitted cleanly inside stage */}
             <img
               ref={imgRef}
               src={imageSrc}
-              alt="Crop keyboard theme"
+              alt="Select crop area"
+              onLoad={handleImageLoad}
               draggable={false}
               style={{
-                transform: `translate(${panX * 22 * zoom}%, ${panY * 22 * zoom}%) scale(${zoom})`,
-                transformOrigin: 'center center',
+                position: 'absolute',
+                left: imgBox.left,
+                top: imgBox.top,
+                width: imgBox.width,
+                height: imgBox.height,
               }}
-              className="w-full h-full object-cover pointer-events-none select-none transition-transform duration-75"
+              className="pointer-events-none select-none object-fill"
             />
-            {/* Brightness dim preview */}
-            <div
-              className="absolute inset-0 bg-black pointer-events-none"
-              style={{ opacity: overlayDim }}
-            />
-            {/* Mini simulated key grid overlay so user sees exact key placement */}
-            <div className="absolute inset-0 p-2.5 flex flex-col justify-end gap-1.5 pointer-events-none">
-              <div className="flex gap-1">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <div
-                    key={`r1-${i}`}
-                    style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }}
-                    className="flex-1 h-5 rounded border border-white/25"
-                  />
-                ))}
-              </div>
-              <div className="flex gap-1 px-[5%]">
-                {Array.from({ length: 9 }).map((_, i) => (
-                  <div
-                    key={`r2-${i}`}
-                    style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }}
-                    className="flex-1 h-5 rounded border border-white/25"
-                  />
-                ))}
-              </div>
-              <div className="flex gap-1 px-[10%]">
-                {Array.from({ length: 7 }).map((_, i) => (
-                  <div
-                    key={`r3-${i}`}
-                    style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }}
-                    className="flex-1 h-5 rounded border border-white/25"
-                  />
-                ))}
-              </div>
-              <div className="flex gap-1">
-                <div style={{ backgroundColor: `rgba(39,39,42,${keyOpacity + 0.1})` }} className="w-[16%] h-5 rounded-full border border-white/25" />
-                <div style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }} className="flex-1 h-5 rounded border border-white/25" />
-                <div style={{ backgroundColor: 'rgba(168,199,250,0.85)' }} className="w-[16%] h-5 rounded-full border border-white/25" />
-              </div>
-            </div>
 
-            <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/55 text-white text-[10px] font-semibold flex items-center gap-1 pointer-events-none">
-              <Move size={11} />
-              Drag to position
-            </div>
+            {/* Draggable & Resizable Crop Box */}
+            {naturalSize && (
+              <div
+                onPointerDown={(e) => startDrag('move', e)}
+                style={{
+                  left: cropPx.left,
+                  top: cropPx.top,
+                  width: cropPx.width,
+                  height: cropPx.height,
+                  boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.58)',
+                }}
+                className="absolute border-2 border-white rounded-lg cursor-move touch-none z-10"
+              >
+                {/* Live brightness dimness inside selection */}
+                <div
+                  className="absolute inset-0 bg-black rounded-[6px] pointer-events-none"
+                  style={{ opacity: overlayDim }}
+                />
+
+                {/* Subtle rule-of-thirds grid lines */}
+                <div className="absolute inset-0 pointer-events-none grid grid-cols-3 grid-rows-3 rounded-[6px] overflow-hidden">
+                  {Array.from({ length: 9 }).map((_, idx) => (
+                    <div key={idx} className="border border-white/20" />
+                  ))}
+                </div>
+
+                {/* Corner Resize Handles */}
+                {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => {
+                  const posClass =
+                    corner === 'nw'
+                      ? '-top-2.5 -left-2.5 cursor-nwse-resize'
+                      : corner === 'ne'
+                      ? '-top-2.5 -right-2.5 cursor-nesw-resize'
+                      : corner === 'sw'
+                      ? '-bottom-2.5 -left-2.5 cursor-nesw-resize'
+                      : '-bottom-2.5 -right-2.5 cursor-nwse-resize';
+                  return (
+                    <div
+                      key={corner}
+                      onPointerDown={(e) => startDrag(corner, e)}
+                      className={`absolute ${posClass} w-6 h-6 flex items-center justify-center touch-none z-20`}
+                    >
+                      <span className="w-3.5 h-3.5 rounded-full bg-white border-2 border-blue-500 shadow-md" />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Sliders */}
-          <div className="flex flex-col gap-3">
+          {/* Live Cropped Result Preview with Key Placement */}
+          {naturalSize && (
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-zinc-200">
-                <span className="flex items-center gap-1.5">
-                  <ZoomIn size={14} className="text-blue-500" /> Resize / Zoom
-                </span>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-                  {zoom.toFixed(1)}×
-                </span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                Selected Keyboard Preview
+              </span>
+              <div className="relative w-full aspect-[16/10] max-h-[118px] rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-700 bg-zinc-950">
+                <img
+                  src={imageSrc}
+                  alt="Cropped preview"
+                  draggable={false}
+                  style={{
+                    position: 'absolute',
+                    width: `${(1 / crop.w) * 100}%`,
+                    height: `${(1 / crop.h) * 100}%`,
+                    left: `${-(crop.x / crop.w) * 100}%`,
+                    top: `${-(crop.y / crop.h) * 100}%`,
+                    maxWidth: 'none',
+                  }}
+                  className="pointer-events-none select-none"
+                />
+                <div
+                  className="absolute inset-0 bg-black pointer-events-none"
+                  style={{ opacity: overlayDim }}
+                />
+                <div className="absolute inset-0 p-2 flex flex-col justify-end gap-1 pointer-events-none">
+                  <div className="flex gap-0.5">
+                    {Array.from({ length: 10 }).map((_, i) => (
+                      <div
+                        key={`p1-${i}`}
+                        style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }}
+                        className="flex-1 h-4 rounded-[3px] border border-white/25"
+                      />
+                    ))}
+                  </div>
+                  <div className="flex gap-0.5 px-[5%]">
+                    {Array.from({ length: 9 }).map((_, i) => (
+                      <div
+                        key={`p2-${i}`}
+                        style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }}
+                        className="flex-1 h-4 rounded-[3px] border border-white/25"
+                      />
+                    ))}
+                  </div>
+                  <div className="flex gap-0.5 px-[10%]">
+                    {Array.from({ length: 7 }).map((_, i) => (
+                      <div
+                        key={`p3-${i}`}
+                        style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }}
+                        className="flex-1 h-4 rounded-[3px] border border-white/25"
+                      />
+                    ))}
+                  </div>
+                  <div className="flex gap-0.5">
+                    <div style={{ backgroundColor: `rgba(39,39,42,${Math.min(0.95, keyOpacity + 0.1)})` }} className="w-[16%] h-4 rounded-full border border-white/25" />
+                    <div style={{ backgroundColor: `rgba(24,24,27,${keyOpacity})` }} className="flex-1 h-4 rounded-[3px] border border-white/25" />
+                    <div style={{ backgroundColor: 'rgba(168,199,250,0.88)' }} className="w-[16%] h-4 rounded-full border border-white/25" />
+                  </div>
+                </div>
               </div>
-              <input
-                type="range"
-                min={1}
-                max={3}
-                step={0.05}
-                value={zoom}
-                onChange={(e) => setZoom(parseFloat(e.target.value))}
-                className="w-full accent-blue-500 cursor-pointer"
-              />
             </div>
+          )}
 
+          {/* Sliders */}
+          <div className="flex flex-col gap-2.5">
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-zinc-200">
                 <span className="flex items-center gap-1.5">
@@ -220,7 +444,7 @@ export function KeyboardPhotoCropModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-4 py-3 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-end gap-2">
+        <div className="px-4 py-3 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onCancel}
@@ -230,12 +454,12 @@ export function KeyboardPhotoCropModal({
           </button>
           <button
             type="button"
-            disabled={isSaving}
+            disabled={isSaving || !naturalSize}
             onClick={handleApply}
             className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
           >
             <Check size={14} strokeWidth={2.5} />
-            {isSaving ? 'Applying...' : 'Apply Theme'}
+            {isSaving ? 'Applying...' : 'Crop & Apply'}
           </button>
         </div>
       </div>

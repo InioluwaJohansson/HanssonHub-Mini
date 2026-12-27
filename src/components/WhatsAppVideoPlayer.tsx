@@ -12,6 +12,8 @@ interface WhatsAppVideoPlayerProps {
   autoPlay?: boolean;
   compact?: boolean;
   className?: string;
+  allowParentSwipe?: boolean;
+  isActive?: boolean;
   onResolvedUrl?: (url: string) => void;
 }
 
@@ -38,6 +40,8 @@ export function WhatsAppVideoPlayer({
   autoPlay = false,
   compact = false,
   className = '',
+  allowParentSwipe = false,
+  isActive = true,
   onResolvedUrl,
 }: WhatsAppVideoPlayerProps) {
   const direct = isDirectUrl(src);
@@ -57,6 +61,8 @@ export function WhatsAppVideoPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const didTriggerHoldRef = useRef(false);
+  const didDragRef = useRef(false);
+  const surfaceStartRef = useRef<{ x: number; y: number } | null>(null);
   const hideControlsTimerRef = useRef<number | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -65,6 +71,13 @@ export function WhatsAppVideoPlayer({
   const [duration, setDuration] = useState(0);
   const [showControls, setShowControls] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
+
+  // Pause video cleanly when swiped away inside a carousel
+  useEffect(() => {
+    if (!isActive && videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
+  }, [isActive]);
 
   useEffect(() => {
     if (resolvedUrl && onResolvedUrl) {
@@ -172,21 +185,38 @@ export function WhatsAppVideoPlayer({
   const handleSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     didTriggerHoldRef.current = false;
+    didDragRef.current = false;
+    surfaceStartRef.current = { x: e.clientX, y: e.clientY };
     clearHoldTimer();
     holdTimerRef.current = window.setTimeout(() => {
+      if (didDragRef.current) return;
       didTriggerHoldRef.current = true;
       setPlayback2x(true);
-    }, 200);
+    }, 240);
+  };
+
+  const handleSurfacePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = surfaceStartRef.current;
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+      didDragRef.current = true;
+      clearHoldTimer();
+      if (isSpeed2x) setPlayback2x(false);
+    }
   };
 
   const handleSurfacePointerUp = () => {
     const wasHold = didTriggerHoldRef.current;
+    const wasDrag = didDragRef.current;
+    surfaceStartRef.current = null;
+    didDragRef.current = false;
     clearHoldTimer();
     if (wasHold) {
       didTriggerHoldRef.current = false;
       setPlayback2x(false);
       return;
     }
+    if (wasDrag) return;
     if (!showControls) {
       setShowControls(true);
       scheduleHideControls();
@@ -196,6 +226,8 @@ export function WhatsAppVideoPlayer({
   };
 
   const handleSurfacePointerCancel = () => {
+    surfaceStartRef.current = null;
+    didDragRef.current = false;
     clearHoldTimer();
     if (didTriggerHoldRef.current || isSpeed2x) {
       didTriggerHoldRef.current = false;
@@ -248,19 +280,20 @@ export function WhatsAppVideoPlayer({
     <div
       className={`relative w-full ${compact ? 'min-h-[140px] max-h-60 bg-black/95' : 'h-full'} flex items-center justify-center overflow-hidden select-none touch-none ${className}`}
       onPointerDown={(e) => {
-        e.stopPropagation();
+        if (!allowParentSwipe) e.stopPropagation();
         handleSurfacePointerDown(e);
       }}
+      onPointerMove={handleSurfacePointerMove}
       onPointerUp={(e) => {
-        e.stopPropagation();
+        if (!allowParentSwipe) e.stopPropagation();
         handleSurfacePointerUp();
       }}
-      onPointerLeave={handleSurfacePointerCancel}
+      onPointerLeave={allowParentSwipe ? undefined : handleSurfacePointerCancel}
       onPointerCancel={handleSurfacePointerCancel}
       onClick={(e) => e.stopPropagation()}
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchMove={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
+      onTouchStart={(e) => { if (!allowParentSwipe) e.stopPropagation(); }}
+      onTouchMove={(e) => { if (!allowParentSwipe) e.stopPropagation(); }}
+      onTouchEnd={(e) => { if (!allowParentSwipe) e.stopPropagation(); }}
       onContextMenu={(e) => e.preventDefault()}
     >
       <video

@@ -21,6 +21,16 @@ import {
 } from '../utils/api';
 import { AuthImage, AuthVideo, useAuthFile } from '../components/AuthMedia';
 import { WhatsAppVideoPlayer } from '../components/WhatsAppVideoPlayer';
+import { WhatsAppVoiceNote } from '../components/WhatsAppVoiceNote';
+import { WhatsAppAttachmentSheet } from '../components/WhatsAppAttachmentSheet';
+import { WhatsAppCameraModal } from '../components/WhatsAppCameraModal';
+import { LinkPreviewCard, extractFirstUrl, extractAllUrls } from '../components/LinkPreviewCard';
+import {
+  WhatsAppLockedRecordingPanel,
+  WhatsAppSlideCancelBar,
+  WhatsAppLockPill,
+  WhatsAppSendIcon,
+} from '../components/WhatsAppVoiceRecorderBar';
 import { FileTypeDisplay } from '../components/FileTypeDisplay';
 import { ChatInfoOverlay } from '../components/ChatInfoOverlay';
 import { ChatThemeEditor } from '../components/ChatThemeEditor';
@@ -96,174 +106,39 @@ const getCroppedImg = (imageSrc: string, pixelCrop: any): Promise<File> => {
   });
 };
 
-function VoicePlayer({ mediaUrl, duration, scope }: { mediaUrl?: string; duration?: number; scope?: string }) {
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [playRequested, setPlayRequested] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [totalDuration, setTotalDuration] = useState(duration || 5);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const intervalRef = useRef<number | null>(null);
-
-  const isMockPlaceholder = !mediaUrl || mediaUrl.includes('GkXfo69Chu1');
-  const { url: resolvedUrl, loading: isMediaLoading, error: mediaError, retry } = useAuthFile(
-    isMockPlaceholder ? undefined : mediaUrl,
-    {
-      priority: playRequested ? FilePriority.CRITICAL : FilePriority.CHAT_AUDIO_VIDEO,
-      scope,
-      enabled: !isMockPlaceholder,
-    }
-  );
-
-  useEffect(() => {
-    if (!resolvedUrl) {
-      audioRef.current = null;
-      return;
-    }
-
-    const audio = new Audio(resolvedUrl);
-    audio.preload = 'auto';
-    audioRef.current = audio;
-
-    const handleLoadedMetadata = () => {
-      if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
-        setTotalDuration(Math.round(audio.duration));
-      }
-    };
-
-    const handleTimeUpdate = () => {
-      setCurrentTime(audio.currentTime);
-    };
-
-    const handleEnded = () => {
-      setIsPlaying(false);
-      setPlayRequested(false);
-      setCurrentTime(0);
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    };
-
-    const handlePause = () => {
-      setIsPlaying(false);
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    };
-
-    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('pause', handlePause);
-
-    if (playRequested) {
-      pauseAllAudio();
-      setCurrentlyPlaying(audio);
-      audio.play().then(() => {
-        setIsPlaying(true);
-        setPlayRequested(false);
-      }).catch((e) => {
-        console.warn('Async voice playback failed:', e);
-        setIsPlaying(false);
-        setPlayRequested(false);
-      });
-    }
-
-    return () => {
-      audio.pause();
-      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('pause', handlePause);
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [resolvedUrl]);
-
-  const handlePlayPause = () => {
-    triggerHaptic('light');
-    if (mediaError) {
-      retry();
-      setPlayRequested(true);
-      return;
-    }
-
-    if (isPlaying) {
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
-      setIsPlaying(false);
-      setPlayRequested(false);
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    } else if (!isMockPlaceholder && !audioRef.current) {
-      setPlayRequested(true);
-    } else {
-      pauseAllAudio();
-      setCurrentlyPlaying(audioRef.current);
-      if (audioRef.current) {
-        audioRef.current.play().then(() => {
-          setIsPlaying(true);
-        }).catch(e => {
-          console.warn("Voice playback failed:", e);
-          setIsPlaying(false);
-        });
-      } else {
-        setIsPlaying(true);
-        if (intervalRef.current) clearInterval(intervalRef.current);
-        const startTime = Date.now() - (currentTime * 1000);
-        intervalRef.current = window.setInterval(() => {
-          const elapsed = (Date.now() - startTime) / 1000;
-          if (elapsed >= totalDuration) {
-            setIsPlaying(false);
-            setCurrentTime(0);
-            if (intervalRef.current) clearInterval(intervalRef.current);
-          } else {
-            setCurrentTime(elapsed);
-          }
-        }, 100);
-      }
-    }
-  };
-
-  const percent = totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0;
-
+function VoicePlayer({
+  mediaUrl,
+  duration,
+  scope,
+  isMe = false,
+  isLightBg = true,
+  avatarUrl,
+  senderInitials,
+  playedKey,
+}: {
+  mediaUrl?: string;
+  duration?: number;
+  scope?: string;
+  isMe?: boolean;
+  isLightBg?: boolean;
+  avatarUrl?: string;
+  senderInitials?: string;
+  playedKey?: string;
+}) {
   return (
-    <div className="flex items-center gap-3 w-52 bg-zinc-100/80 border border-zinc-200/50 rounded-2xl p-1.5 pr-4 shadow-sm select-none">
-      <button 
-        onClick={handlePlayPause}
-        className="w-8 h-8 rounded-full bg-indigo-600 hover:bg-indigo-700 active:scale-95 flex items-center justify-center text-white shrink-0 transition-all shadow-sm cursor-pointer"
-        title={isMediaLoading ? 'Loading voice note...' : isPlaying ? 'Pause' : 'Play'}
-      >
-        {(isMediaLoading && !resolvedUrl) || playRequested ? (
-          <LoaderCircle size={14} className="animate-spin" />
-        ) : isPlaying ? (
-          <Pause size={14} fill="currentColor" />
-        ) : (
-          <Play size={14} className="ml-0.5" fill="currentColor" />
-        )}
-      </button>
-      <div className="flex-1 flex flex-col justify-center">
-        <div className="w-full h-1.5 bg-zinc-200 rounded-full overflow-hidden relative">
-          <div 
-            className="h-full bg-indigo-600 transition-all duration-75"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-        <div className="flex justify-between items-center mt-1">
-          <span className="text-[9px] text-zinc-500 font-bold font-mono">
-            {Math.floor(currentTime / 60)}:{(Math.floor(currentTime) % 60).toString().padStart(2, '0')}
-          </span>
-          <span className="text-[9px] text-zinc-400 font-bold font-mono">
-            {Math.floor(totalDuration / 60)}:{(Math.floor(totalDuration) % 60).toString().padStart(2, '0')}
-          </span>
-        </div>
-      </div>
-    </div>
+    <WhatsAppVoiceNote
+      mediaUrl={mediaUrl}
+      duration={duration}
+      scope={scope}
+      isMe={isMe}
+      isLightBg={isLightBg}
+      avatarUrl={avatarUrl}
+      senderInitials={senderInitials}
+      playedKey={playedKey}
+    />
   );
 }
+
 
 const getDescriptiveLastMessage = (msg: any): string => {
   if (!msg) return "";
@@ -383,212 +258,42 @@ const getPartitionLabel = (dateInput?: string | Date | number): string => {
   return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 };
 
-function AudioAttachmentPlayer({ mediaUrl, fileName, fileSize, isMe = false, scope }: { mediaUrl?: string; fileName?: string; fileSize?: number; isMe?: boolean; scope?: string }) {
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [userRequestedPlay, setUserRequestedPlay] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(1);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const progressBarRef = useRef<HTMLDivElement | null>(null);
-
-  const { url: resolvedUrl, loading: isMediaLoading, progress: downloadProgress, error: mediaError, retry } = useAuthFile(mediaUrl, {
-    priority: userRequestedPlay ? FilePriority.CRITICAL : FilePriority.CHAT_AUDIO_VIDEO,
-    scope,
-    fileName,
-  });
-
-  // Load authenticated blob URL asynchronously into Audio element
-  useEffect(() => {
-    if (!resolvedUrl) {
-      audioRef.current = null;
-      return;
-    }
-
-    const audio = new Audio(resolvedUrl);
-    audio.preload = "auto";
-    audio.load();
-    audioRef.current = audio;
-
-    const handleLoadedMetadata = () => {
-      if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
-        setDuration(audio.duration);
-      }
-    };
-
-    const handleTimeUpdate = () => {
-      setCurrentTime(audio.currentTime);
-    };
-
-    const handleEnded = () => {
-      setIsPlaying(false);
-      setUserRequestedPlay(false);
-      setCurrentTime(0);
-    };
-
-    const handlePause = () => {
-      setIsPlaying(false);
-    };
-
-    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('pause', handlePause);
-
-    if (audio.readyState >= 1 && !isNaN(audio.duration) && isFinite(audio.duration)) {
-      setDuration(audio.duration);
-    }
-
-    if (userRequestedPlay) {
-      pauseAllAudio();
-      setCurrentlyPlaying(audio);
-      audio.playbackRate = playbackRate;
-      audio.play().then(() => {
-        setIsPlaying(true);
-        setUserRequestedPlay(false);
-      }).catch(err => {
-        console.error("Async audio play failed:", err);
-        setUserRequestedPlay(false);
-      });
-    }
-
-    return () => {
-      audio.pause();
-      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('pause', handlePause);
-    };
-  }, [resolvedUrl]);
-
-  const togglePlay = () => {
-    if (mediaError) {
-      setUserRequestedPlay(true);
-      retry();
-      return;
-    }
-    if (!audioRef.current) {
-      setUserRequestedPlay((prev) => !prev);
-      return;
-    }
-    if (isPlaying) {
-      audioRef.current.pause();
-      setIsPlaying(false);
-      setUserRequestedPlay(false);
-    } else {
-      pauseAllAudio();
-      setCurrentlyPlaying(audioRef.current);
-      audioRef.current.playbackRate = playbackRate;
-      audioRef.current.play().then(() => {
-        setIsPlaying(true);
-      }).catch(err => {
-        console.error("Audio play failed:", err);
-      });
-    }
-  };
-
-  const toggleSpeed = () => {
-    const nextSpeed = playbackRate === 1 ? 1.5 : playbackRate === 1.5 ? 2 : 1;
-    setPlaybackRate(nextSpeed);
-    if (audioRef.current) audioRef.current.playbackRate = nextSpeed;
-  };
-
-  const handleProgressClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!audioRef.current || !progressBarRef.current || !duration) return;
-    const rect = progressBarRef.current.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const width = rect.width;
-    const clickPercent = Math.max(0, Math.min(1, clickX / width));
-    const newTime = clickPercent * duration;
-    audioRef.current.currentTime = newTime;
-    setCurrentTime(newTime);
-  };
-
-  const formatTime = (timeSecs: number) => {
-    if (isNaN(timeSecs) || !isFinite(timeSecs)) return "0:00";
-    const mins = Math.floor(timeSecs / 60);
-    const secs = Math.floor(timeSecs % 60);
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  const bars = useMemo(() => {
-    const seed = mediaUrl || fileName || "voice_note_seed";
-    const count = 28;
-    const result: number[] = [];
-    let h = 0;
-    for (let i = 0; i < seed.length; i++) {
-      h = (h << 5) - h + seed.charCodeAt(i);
-      h |= 0;
-    }
-    for (let i = 0; i < count; i++) {
-      const pseudoRandom = Math.abs(Math.sin(h + i * 17)) * 75 + 25;
-      result.push(Math.round(pseudoRandom));
-    }
-    return result;
-  }, [mediaUrl, fileName]);
-
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
-
+function AudioAttachmentPlayer({
+  mediaUrl,
+  fileName,
+  fileSize,
+  isMe = false,
+  isLightBg = true,
+  avatarUrl,
+  senderInitials,
+  playedKey,
+  scope,
+}: {
+  mediaUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  isMe?: boolean;
+  isLightBg?: boolean;
+  avatarUrl?: string;
+  senderInitials?: string;
+  playedKey?: string;
+  scope?: string;
+}) {
+  void fileSize;
   return (
-    <div className="w-full max-w-[320px] bg-transparent flex items-center gap-3 select-none">
-      <button
-        onClick={togglePlay}
-        className="w-9 h-9 rounded-full bg-[#00a884] hover:bg-[#008f70] active:scale-95 flex items-center justify-center text-white shrink-0 transition-all shadow-md cursor-pointer"
-        title={mediaError ? "Retry audio load" : isMediaLoading && !resolvedUrl ? `Loading ${downloadProgress}%` : isPlaying ? "Pause" : "Play"}
-      >
-        {(isMediaLoading && !resolvedUrl) || userRequestedPlay ? (
-          <LoaderCircle size={14} className="animate-spin" />
-        ) : isPlaying ? (
-          <Pause size={14} fill="currentColor" />
-        ) : (
-          <Play size={14} className="ml-0.5" fill="currentColor" />
-        )}
-      </button>
-
-      {/* Center: Waveform Slider and Times display */}
-      <div className="flex-1 flex flex-col gap-1 px-1 min-w-0">
-        <div 
-          ref={progressBarRef}
-          onClick={handleProgressClick}
-          className="w-full flex items-end gap-[2px] h-7 cursor-pointer relative"
-        >
-          {bars.map((height, i) => {
-            const barPercent = (i / bars.length) * 100;
-            const isActive = progressPercent >= barPercent;
-            return (
-              <div 
-                key={i}
-                className={`w-[3px] min-w-[3px] md:w-[3.5px] md:min-w-[3.5px] rounded-full transition-all duration-75 ${
-                  isActive 
-                    ? 'bg-[#00a884]' 
-                    : 'bg-black/30 dark:bg-white/30'
-                }`}
-                style={{ 
-                  height: `${height}%`
-                }}
-              />
-            );
-          })}
-        </div>
-        <div className="flex justify-between items-center text-[10px] font-bold font-mono text-zinc-650 dark:text-zinc-300">
-          <span>
-            {mediaError ? 'Retry' : isMediaLoading && !resolvedUrl ? `${downloadProgress || 0}%` : formatTime(currentTime)}
-          </span>
-          <span>{formatTime(duration)}</span>
-        </div>
-      </div>
-
-      {/* Speed Button on Right */}
-      <button
-        onClick={toggleSpeed}
-        className="w-8 h-8 rounded-full bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center text-xs font-bold transition-all text-zinc-700 dark:text-zinc-200 shrink-0 border border-transparent cursor-pointer"
-        title="Playback Speed"
-      >
-        {playbackRate}x
-      </button>
-    </div>
+    <WhatsAppVoiceNote
+      mediaUrl={mediaUrl}
+      fileName={fileName}
+      isMe={isMe}
+      isLightBg={isLightBg}
+      avatarUrl={avatarUrl}
+      senderInitials={senderInitials}
+      playedKey={playedKey}
+      scope={scope}
+    />
   );
 }
+
 
 function VideoPlayerOverlay({ mediaUrl, onClose }: { mediaUrl: string; onClose: () => void }) {
   const [isPlaying, setIsPlaying] = useState(false);
@@ -1036,20 +741,25 @@ export default function Chats({
     meta: ReplyPreviewMeta,
     variant: 'outgoing' | 'incoming' | 'composer',
     scope?: string,
-    isLightOutgoingBubble = false
+    bubbleIsLight = false,
+    useBubbleTheme = false
   ) => {
-    const isOutgoing = variant === 'outgoing';
-    const useDarkQuoteText = !isOutgoing || isLightOutgoingBubble;
-    const textClass = useDarkQuoteText
-      ? isLightOutgoingBubble && isOutgoing
-        ? 'text-[#111B21]/85'
-        : 'text-[#54656F] dark:text-[#8696A0]'
-      : 'text-white/90';
-    const iconClass = useDarkQuoteText
-      ? isLightOutgoingBubble && isOutgoing
-        ? 'text-[#111B21]/75 shrink-0'
-        : 'text-[#54656F] dark:text-[#8696A0] shrink-0'
-      : 'text-white/85 shrink-0';
+    const followsBubble = variant === 'outgoing' || useBubbleTheme;
+    const textClass = followsBubble
+      ? bubbleIsLight
+        ? 'text-[#111B21]/80'
+        : 'text-white/85'
+      : 'text-[#54656F] dark:text-[#8696A0]';
+    const iconClass = followsBubble
+      ? bubbleIsLight
+        ? 'text-[#111B21]/70 shrink-0'
+        : 'text-white/80 shrink-0'
+      : 'text-[#54656F] dark:text-[#8696A0] shrink-0';
+    const senderNameClass = followsBubble
+      ? bubbleIsLight
+        ? 'text-[#111B21]'
+        : 'text-white'
+      : 'text-[#111B21] dark:text-[#E9EDEF]';
 
     const showThumb = (meta.mediaKind === 'image' || meta.mediaKind === 'video') && Boolean(meta.thumbUrl);
 
@@ -1057,15 +767,7 @@ export default function Chats({
       <div className="flex items-center justify-between gap-2.5 min-w-0 w-full">
         <div className="min-w-0 flex-1">
           {meta.senderName && (
-            <span
-              className={`block text-[10.5px] font-bold mb-0.5 truncate ${
-                isOutgoing
-                  ? isLightOutgoingBubble
-                    ? 'text-[#008069]'
-                    : 'text-white/95'
-                  : 'text-[#00A884] dark:text-[#06CF9C]'
-              }`}
-            >
+            <span className={`block text-[10.5px] font-bold mb-0.5 truncate ${senderNameClass}`}>
               {variant === 'composer' ? `Replying to ${meta.senderName}` : meta.senderName}
             </span>
           )}
@@ -1135,6 +837,60 @@ export default function Chats({
   const [previewItems, setPreviewItems] = useState<any[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
   const [isDownloadingPreview, setIsDownloadingPreview] = useState(false);
+  const [previewDragX, setPreviewDragX] = useState(0);
+  const [previewDragY, setPreviewDragY] = useState(0);
+  const [isPreviewDragging, setIsPreviewDragging] = useState(false);
+  const [isDismissingPreview, setIsDismissingPreview] = useState(false);
+  const previewTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const previewGestureAxisRef = useRef<'x' | 'y' | null>(null);
+  const previewDismissTimerRef = useRef<number | null>(null);
+
+  const collectChatMediaGallery = () => {
+    const gallery: any[] = [];
+    for (const m of messages || []) {
+      const atts = Array.isArray(m?.attachments) ? m.attachments : [];
+      if (atts.length > 0) {
+        for (const att of atts) {
+          const pointer = getAttachmentFilePointer(att);
+          if (!pointer) continue;
+          const name = String(att.fileName || att.FileName || '').toLowerCase();
+          const cType = String(att.contentType || att.ContentType || '').toLowerCase();
+          const tVal = att.type !== undefined ? att.type : att.Type;
+          const isImg =
+            cType.includes('image') ||
+            tVal === MessageType.Image ||
+            tVal === 'Image' ||
+            tVal === 1 ||
+            Boolean(name.match(/\.(jpg|jpeg|png|gif|webp|svg|bmp)$/));
+          const isVid =
+            !isImg &&
+            (cType.includes('video') ||
+              tVal === MessageType.Video ||
+              tVal === 'Video' ||
+              tVal === 3 ||
+              Boolean(name.match(/\.(mp4|m4v|webm|mov|avi|mkv)$/)));
+          if (isImg || isVid) {
+            gallery.push({
+              type: isImg ? 'image' : 'video',
+              mediaUrl: pointer,
+              fileName: att.fileName || att.FileName || (isImg ? 'image.jpg' : 'video.mp4'),
+              contentType: att.contentType || att.ContentType || '',
+              fileSize: Number(att.fileSize ?? att.FileSize ?? 0) || 0,
+            });
+          }
+        }
+      } else if (m?.mediaUrl && (m.type === 'image' || m.type === 'video')) {
+        gallery.push({
+          type: m.type,
+          mediaUrl: m.mediaUrl,
+          fileName: m.type === 'image' ? 'image.jpg' : 'video.mp4',
+          contentType: '',
+          fileSize: 0,
+        });
+      }
+    }
+    return gallery;
+  };
 
   const handleOpenMediaPreview = (items: any[], activeIdx: number) => {
     const formatted = items.map(item => {
@@ -1149,9 +905,28 @@ export default function Chats({
         fileSize: Number(item.fileSize ?? item.FileSize ?? 0) || 0,
       };
     });
+
+    const clicked = formatted[activeIdx] || formatted[0];
+    if (clicked && (clicked.type === 'image' || clicked.type === 'video')) {
+      const fullGallery = collectChatMediaGallery();
+      if (fullGallery.length > 0) {
+        const matchIdx = fullGallery.findIndex((g) => g.mediaUrl && g.mediaUrl === clicked.mediaUrl);
+        if (matchIdx !== -1) {
+          setPreviewDragX(0);
+          setPreviewDragY(0);
+          setPreviewItems(fullGallery);
+          setPreviewIndex(matchIdx);
+          setOverlayMessage(fullGallery[matchIdx]);
+          return;
+        }
+      }
+    }
+
+    setPreviewDragX(0);
+    setPreviewDragY(0);
     setPreviewItems(formatted);
     setPreviewIndex(activeIdx);
-    setOverlayMessage(formatted[activeIdx]);
+    setOverlayMessage(clicked);
   };
 
   const handleDownloadPreviewItem = async (item: any) => {
@@ -3053,15 +2828,24 @@ export default function Chats({
 
   // Audio / Recording states
   const [isRecording, setIsRecording] = useState(false);
+  const [isRecordingLocked, setIsRecordingLocked] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [recordingStream, setRecordingStream] = useState<MediaStream | null>(null);
+  const [micDragOffsetX, setMicDragOffsetX] = useState(0);
+  const [micDragOffsetY, setMicDragOffsetY] = useState(0);
   const recordingIntervalRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const micHoldStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const micLockedDuringDragRef = useRef(false);
+  const micCancelledDuringDragRef = useRef(false);
 
   // File Inputs & Attachments
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const [showAttachmentSheet, setShowAttachmentSheet] = useState(false);
+  const [showCameraModal, setShowCameraModal] = useState(false);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const shouldSnapToBottomRef = useRef<boolean>(false);
@@ -3422,61 +3206,150 @@ export default function Chats({
     return () => clearInterval(interval);
   }, [callState, activeCall, currentUserId]);
 
-  const getMessageTickColor = (msg: any) => {
-    if (msg.error) return 'text-red-500';
-    if (!activeChat) return msg.isMe ? 'text-white/60' : 'text-zinc-400';
+  const getMessageTickColor = (msg: any, isLightBg = false) => {
+    if (msg.error || msg.status === 'failed') return 'text-red-500';
+    const unreadSentColor = isLightBg ? 'text-[#667781]' : 'text-white/60';
+    const readBlueColor = 'text-[#53BDEB]';
+    if (!activeChat) return msg.isMe ? unreadSentColor : 'text-zinc-400';
 
-    const isMe = msg.isMe;
+    // Always use freshest participants from localChatList so SignalR MessagesRead reflects immediately
+    const freshChat =
+      localChatList.find((c) => String(c.id) === String(activeChat.id)) || activeChat;
+    const participants: any[] = freshChat.participants || activeChat.participants || [];
+    const getReadTimestamp = (p: any): number => {
+      const raw =
+        p?.lastReadAt ||
+        p?.LastReadAt ||
+        p?.lastRead ||
+        p?.LastRead ||
+        p?.readAt ||
+        p?.ReadAt;
+      if (!raw) return 0;
+      const ms = parseServerDate(raw).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
 
-    if (isMe) {
-      const recipientParticipants = (activeChat.participants || []).filter(
-        p => Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId)
+    const msgRawDate = msg.sentAt || msg.SentAt || msg.createdAt || msg.CreatedAt;
+    const msgTime = msgRawDate ? parseServerDate(msgRawDate).getTime() : 0;
+
+    if (msg.isMe) {
+      const recipientParticipants = participants.filter(
+        (p) => Number(p.personId ?? p.PersonId ?? p.id ?? p.Id) !== Number(currentUserId)
       );
 
-      if (recipientParticipants.length === 0) return 'text-white/60';
+      if (recipientParticipants.length === 0 || !msgTime) return unreadSentColor;
 
-      const isGroupChat = activeChat.isGroup || activeChat.IsGroup;
+      const isGroupChat = Boolean(freshChat.isGroup || freshChat.IsGroup || activeChat.isGroup || activeChat.IsGroup);
 
       if (isGroupChat) {
-        // Find the last message in the chat
-        const lastMsg = messages[messages.length - 1];
-        if (!lastMsg) return 'text-white/60';
-        const lastMsgTime = parseServerDate(lastMsg.sentAt || lastMsg.SentAt || 0).getTime();
-
-        // If the last read at of all the recipient participants is greater than the time the last message was sent, blue tick
-        const allRead = recipientParticipants.every(p => {
-          const pReadAt = p.lastReadAt || p.LastReadAt;
-          if (!pReadAt) return false;
-          return parseServerDate(pReadAt).getTime() >= lastMsgTime;
+        // Blue tick for this specific message only when every recipient has lastReadAt >= msgTime
+        const allRead = recipientParticipants.every((p) => {
+          const readMs = getReadTimestamp(p);
+          return readMs > 0 && readMs >= msgTime;
         });
-
-        return allRead ? 'text-[#53bdeb]' : 'text-white/60';
+        return allRead ? readBlueColor : unreadSentColor;
       } else {
-        // If the chat is not a group, if any of the messages is greater than the last read of the recipient, just double tick it (else blue tick)
-        const msgTime = parseServerDate(msg.sentAt || msg.SentAt || 0).getTime();
         const recipient = recipientParticipants[0];
-        if (!recipient) return 'text-white/60';
-        
-        const pReadAt = recipient.lastReadAt || recipient.LastReadAt;
-        if (!pReadAt) return 'text-white/60';
-
-        const isUnread = msgTime > parseServerDate(pReadAt).getTime();
-        return isUnread ? 'text-white/60' : 'text-[#53bdeb]';
+        const readMs = getReadTimestamp(recipient);
+        if (readMs <= 0) return unreadSentColor;
+        return readMs >= msgTime ? readBlueColor : unreadSentColor;
       }
     } else {
-      // Message received from the recipient
-      const myParticipant = (activeChat.participants || []).find(
-        p => Number(p.personId || p.PersonId || p.id || p.Id) === Number(currentUserId)
+      const myParticipant = participants.find(
+        (p) => Number(p.personId ?? p.PersonId ?? p.id ?? p.Id) === Number(currentUserId)
       );
-      if (!myParticipant) return 'text-zinc-400';
-
-      const myReadAt = myParticipant.lastReadAt || myParticipant.LastReadAt;
-      if (!myReadAt) return 'text-zinc-400';
-
-      const msgTime = parseServerDate(msg.sentAt || msg.SentAt || 0).getTime();
-      const isUnread = msgTime > parseServerDate(myReadAt).getTime();
-      return isUnread ? 'text-zinc-400' : 'text-[#53bdeb]';
+      const readMs = getReadTimestamp(myParticipant);
+      if (readMs <= 0 || !msgTime) return 'text-zinc-400';
+      return readMs >= msgTime ? readBlueColor : 'text-zinc-400';
     }
+  };
+
+  const resolveVoiceSenderInfo = (msg: any) => {
+    const meDetails = getUserDetails();
+    const myUid = Number(
+      currentUserId ||
+      currentUserIdRef.current ||
+      meDetails?.personId ||
+      meDetails?.PersonId ||
+      meDetails?.id ||
+      meDetails?.Id ||
+      0
+    );
+    const rawSenderId =
+      msg?.senderPersonId ??
+      msg?.SenderPersonId ??
+      msg?.senderId ??
+      msg?.SenderId ??
+      (msg?.isMe ? myUid : undefined);
+    const targetSenderId =
+      rawSenderId !== undefined && rawSenderId !== null && rawSenderId !== ''
+        ? Number(rawSenderId)
+        : -1;
+    const senderP =
+      targetSenderId > 0
+        ? activeChat?.participants?.find(
+            (p: any) => Number(p?.personId ?? p?.PersonId ?? p?.id ?? p?.Id) === targetSenderId
+          )
+        : undefined;
+    const senderPersonDetails =
+      targetSenderId > 0
+        ? availablePersons.find((ap: any) => Number(ap?.id ?? ap?.Id) === targetSenderId)
+        : undefined;
+    const pickAvatar = (obj: any): string | undefined => {
+      if (!obj || typeof obj !== 'object') return undefined;
+      const val =
+        obj.imageUrl ||
+        obj.ImageUrl ||
+        obj.profileImageUrl ||
+        obj.ProfileImageUrl ||
+        obj.profileImage ||
+        obj.ProfileImage ||
+        obj.imgUrl ||
+        obj.ImgUrl ||
+        obj.picture ||
+        obj.Picture ||
+        obj.photoUrl ||
+        obj.PhotoUrl ||
+        obj.avatarUrl ||
+        obj.AvatarUrl ||
+        obj.avatar ||
+        obj.Avatar;
+      return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+    };
+    const avatarUrl = msg?.isMe
+      ? pickAvatar(meDetails) || pickAvatar(senderPersonDetails) || pickAvatar(senderP)
+      : pickAvatar(senderPersonDetails) ||
+        pickAvatar(senderP) ||
+        (!activeChat?.isGroup
+          ? activeChat?.imageUrl ||
+            activeChat?.ImageUrl ||
+            activeChat?.partnerImageUrl ||
+            activeChat?.imgUrl
+          : undefined);
+    const senderNameStr = String(
+      msg?.isMe
+        ? meDetails?.fullName ||
+            meDetails?.FullName ||
+            meDetails?.name ||
+            meDetails?.Name ||
+            `${meDetails?.firstName || meDetails?.FirstName || ''} ${meDetails?.lastName || meDetails?.LastName || ''}`.trim() ||
+            'Me'
+        : senderPersonDetails?.name ||
+            senderPersonDetails?.Name ||
+            senderP?.fullName ||
+            senderP?.FullName ||
+            senderP?.name ||
+            msg?.senderName ||
+            ''
+    ).trim();
+    const initials = senderNameStr
+      ? senderNameStr
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((w) => w[0]?.toUpperCase() || '')
+          .join('')
+      : undefined;
+    return { avatarUrl, initials };
   };
 
   const renderMsgAttachments = (msg: any) => {
@@ -3531,14 +3404,14 @@ export default function Chats({
         
         if (att.isImg && pointer) {
           renderedElements.push(
-            <div key="media-0" className="relative overflow-hidden rounded-lg border border-black/10 shadow-sm max-w-full">
+            <div key="media-0" className="relative overflow-hidden rounded-[10px] max-w-full">
               <AuthImage 
                 src={pointer}
                 fileName={name}
                 priority={FilePriority.CHAT_IMAGE}
                 scope={chatScope}
                 alt={name} 
-                className="rounded-lg max-h-56 object-cover w-full cursor-pointer hover:opacity-95 transition-opacity min-h-[90px]" 
+                className="rounded-[10px] max-h-72 object-cover w-full cursor-pointer hover:opacity-95 transition-opacity min-h-[120px]" 
                 onClick={() => handleOpenMediaPreview(mediaItems, 0)}
               />
             </div>
@@ -3695,9 +3568,21 @@ export default function Chats({
                     name.toLowerCase().match(/\.(mp3|wav|ogg|m4a|aac|flac)$/);
 
       if (isAud) {
+        const isLightBubble = msg.isMe ? sentBubbleIsLight : receivedBubbleIsLight;
+        const { avatarUrl: senderAvatar, initials } = resolveVoiceSenderInfo(msg);
         renderedElements.push(
-          <div key={`non-media-${idx}`} className="w-full mt-1">
-            <AudioAttachmentPlayer mediaUrl={pointer} fileName={name} fileSize={att.fileSize || att.FileSize} isMe={msg.isMe} scope={chatScope} />
+          <div key={`non-media-${idx}`} className="w-full mt-0.5">
+            <AudioAttachmentPlayer
+              mediaUrl={pointer}
+              fileName={name}
+              fileSize={att.fileSize || att.FileSize}
+              isMe={msg.isMe}
+              isLightBg={isLightBubble}
+              avatarUrl={senderAvatar}
+              senderInitials={initials}
+              playedKey={`${msg.id}:${idx}:${pointer || name}`}
+              scope={chatScope}
+            />
           </div>
         );
       } else {
@@ -3831,12 +3716,16 @@ export default function Chats({
           unpacked.ReplyTo?.Id;
         const validReplyId = rawReplyId !== undefined && rawReplyId !== null && Number(rawReplyId) > 0 ? Number(rawReplyId) : undefined;
 
+        const resolvedSignalRSenderId =
+          Number(unpacked.senderPersonId ?? unpacked.SenderPersonId ?? unpacked.senderId ?? unpacked.SenderId ?? (isMe ? currentUid : 0)) || undefined;
         const mappedBase: any = {
           id: msgId || String(Date.now()),
           text: unpacked.content ?? unpacked.Content ?? '',
           time: serverFormattedTime,
           sentAt: serverIso,
           isMe,
+          senderPersonId: resolvedSignalRSenderId,
+          senderId: resolvedSignalRSenderId,
           senderName: unpacked.senderName || unpacked.SenderName || (isMe ? 'You' : 'Anonymous'),
           type: resolvedType,
           mediaUrl: signalRAttachments.length > 0 ? getAttachmentFilePointer(signalRAttachments[0]) : undefined,
@@ -3881,13 +3770,16 @@ export default function Chats({
           };
 
           if (msgId && prev.some(m => String(m.id) === msgId)) {
-            const next = prev.map(m => (String(m.id) === msgId ? buildFinalMapped(m) : m));
+            const next = prev.map(m => (String(m.id) === msgId ? { ...buildFinalMapped(m), sentViaApi: false } : m));
             saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
             return next;
           }
 
           if (isMe) {
             const mappedText = (mappedBase.text || '').trim();
+            const signalRTs = parseServerDate(mappedBase.sentAt).getTime();
+
+            // Tier 2: Reconcile against optimistic pending message
             const pendingIdx = prev.findIndex(m => {
               if (!m.pending || !m.isMe) return false;
               if (m.type === mappedBase.type) {
@@ -3904,20 +3796,42 @@ export default function Chats({
             });
             if (pendingIdx !== -1) {
               const matchedPending = prev[pendingIdx];
-              const next = prev.map((m, idx) => (idx === pendingIdx ? buildFinalMapped(matchedPending) : m));
+              const next = prev.map((m, idx) => (idx === pendingIdx ? { ...buildFinalMapped(matchedPending), sentViaApi: false } : m));
+              saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
+              return next;
+            }
+
+            // Tier 3: Reconcile against recently HTTP-resolved own message to prevent SignalR double-logging
+            let recentApiDupIdx = -1;
+            for (let i = prev.length - 1; i >= Math.max(0, prev.length - 15); i--) {
+              const m = prev[i];
+              if (!m.isMe || m.pending || !m.sentViaApi) continue;
+              const mTs = parseServerDate(m.sentAt).getTime();
+              if (Math.abs(signalRTs - mTs) > 25000) continue;
+              const sameText = (m.text || '').trim() === mappedText;
+              const sameType = m.type === mappedBase.type;
+              const mAttCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
+              const sAttCount = signalRAttachments.length;
+              if ((sameType && sameText) || (sameText && mAttCount > 0 && (sAttCount === 0 || sAttCount === mAttCount))) {
+                recentApiDupIdx = i;
+                break;
+              }
+            }
+            if (recentApiDupIdx !== -1) {
+              const matchedApi = prev[recentApiDupIdx];
+              const next = prev.map((m, idx) => (idx === recentApiDupIdx ? { ...buildFinalMapped(matchedApi), sentViaApi: false } : m));
               saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
               return next;
             }
 
             // Suppress duplicate text-only SignalR echo matching an attachment caption just sent by this user
             if (mappedBase.type === 'text' && signalRAttachments.length === 0 && mappedText) {
-              const signalRTs = parseServerDate(mappedBase.sentAt).getTime();
               const hasMatchingRecentAttachment = prev.some(m => {
                 if (!m.isMe) return false;
                 const isAttachmentMsg = m.type !== 'text' || (Array.isArray(m.attachments) && m.attachments.length > 0);
                 if (!isAttachmentMsg) return false;
                 if ((m.text || '').trim() !== mappedText) return false;
-                return Math.abs(signalRTs - parseServerDate(m.sentAt).getTime()) < 15000;
+                return Math.abs(signalRTs - parseServerDate(m.sentAt).getTime()) < 25000;
               });
               if (hasMatchingRecentAttachment) {
                 return prev;
@@ -4247,7 +4161,7 @@ export default function Chats({
       if (!pkg) return;
       const chatIdStr = (pkg.chatId || pkg.ChatId || "").toString();
       const pid = Number(pkg.personId || pkg.PersonId || 0);
-      const readAtStr = pkg.readAt || pkg.ReadAt || new Date().toISOString();
+      const readAtStr = pkg.readAt || pkg.ReadAt || pkg.lastReadAt || pkg.LastReadAt || pkg.lastRead || pkg.LastRead || new Date().toISOString();
       const currentUid = Number(currentUserIdRef.current);
 
       setLocalChatList(prev => {
@@ -4939,6 +4853,22 @@ export default function Chats({
             description: chat.description || '',
             participants: chat.participants || [],
             imageUrl: chat.imageUrl || chat.ImageUrl || chat.imgUrl || chat.ImgUrl || '',
+            partnerImageUrl: (() => {
+              if (chat.isGroup) return '';
+              const myUid = Number(currentUserIdRef.current || getCurrentPersonId());
+              const partner = (chat.participants || []).find((p: any) => Number(p.personId ?? p.PersonId ?? p.id ?? p.Id) !== myUid);
+              const partnerId = partner?.personId ?? partner?.PersonId ?? partner?.id ?? partner?.Id;
+              const person = (availablePersonsRef.current || []).find((ap: any) => Number(ap.id ?? ap.Id) === Number(partnerId));
+              return (
+                partner?.profileImageUrl ||
+                partner?.ProfileImageUrl ||
+                partner?.imageUrl ||
+                partner?.ImageUrl ||
+                person?.imageUrl ||
+                person?.ImageUrl ||
+                ''
+              );
+            })(),
             lastMessageSenderId: chat.lastMessage ? (chat.lastMessage.senderPersonId || chat.lastMessage.SenderPersonId || 0) : 0,
             lastMessageSentAt: parseServerDate(chat.lastMessage?.sentAt || chat.createdAt || chat.CreatedAt).toISOString()
           };
@@ -4946,9 +4876,35 @@ export default function Chats({
         
         // Immediate set with raw counts
         setLocalChatList(mapped);
-        
-        // Save to IndexedDB cache
-        Promise.all(mapped.map(chat => saveData(STORES.CHATS, chat))).catch(err => console.warn('Cache failed:', err));
+
+        // Background-persist chat profile images into IndexedDB media cache
+        prefetchChatAvatars(mapped);
+
+        // Compare recent 30 chats against local IndexedDB cache and only persist changed entries
+        const cachedChatsRaw = (await getAllData(STORES.CHATS).catch(() => [])) as any[];
+        const cachedChatById = new Map<string, any>();
+        for (const cc of cachedChatsRaw || []) {
+          if (cc && cc.id !== undefined) cachedChatById.set(String(cc.id), cc);
+        }
+        const recent30 = mapped.slice(0, 30);
+        const changedChats = mapped.filter((chat) => {
+          const prev = cachedChatById.get(String(chat.id));
+          if (!prev) return true;
+          return (
+            prev.name !== chat.name ||
+            prev.lastMessage !== chat.lastMessage ||
+            prev.lastMessageSentAt !== chat.lastMessageSentAt ||
+            prev.imageUrl !== chat.imageUrl ||
+            prev.partnerImageUrl !== chat.partnerImageUrl ||
+            prev.unread !== chat.unread ||
+            (prev.participants?.length || 0) !== (chat.participants?.length || 0)
+          );
+        });
+        if (changedChats.length > 0) {
+          Promise.all(changedChats.map((chat) => saveData(STORES.CHATS, chat))).catch((err) =>
+            console.warn('Cache failed:', err)
+          );
+        }
 
         // Asynchronously query live unread counts for all loaded chats with local last-read fallback
         Promise.all(
@@ -5006,14 +4962,25 @@ export default function Chats({
             }
 
             const updated = { ...c, unread: Math.max(0, resolvedUnread) };
-            await saveData(STORES.CHATS, updated);
+            const prev = cachedChatById.get(String(c.id));
+            if (
+              !prev ||
+              prev.unread !== updated.unread ||
+              prev.lastMessageSentAt !== updated.lastMessageSentAt ||
+              prev.lastMessage !== updated.lastMessage
+            ) {
+              await saveData(STORES.CHATS, updated);
+            }
             return updated;
           })
-        ).then(updatedList => {
+        ).then((updatedList) => {
           setLocalChatList(updatedList);
-          preloadChatsHistoryRef.current(updatedList);
+          // Compare & update history for the most recent 30 chats
+          const topIds = new Set(recent30.map((r) => String(r.id)));
+          const roomsToCheck = updatedList.filter((r) => topIds.has(String(r.id)));
+          preloadChatsHistoryRef.current(roomsToCheck.length > 0 ? roomsToCheck : updatedList.slice(0, 30));
         });
-        
+
         return mapped;
       }
     } catch (err: any) {
@@ -5057,6 +5024,7 @@ export default function Chats({
           setLocalChatList(cached as ChatRoom[]);
           (window as any).__cachedChats = cached;
           setIsChatsLoading(false);
+          prefetchChatAvatars(cached as any[]);
         }
       } catch (err) {
         console.warn("Failed to load cached chats:", err);
@@ -5162,6 +5130,37 @@ export default function Chats({
     return 'file';
   };
 
+  const prefetchChatAvatars = (chats: any[]) => {
+    if (!Array.isArray(chats) || chats.length === 0) return;
+    const seen = new Set<string>();
+    const myUid = Number(currentUserIdRef.current || getCurrentPersonId());
+    for (const c of chats.slice(0, 60)) {
+      const candidates: string[] = [];
+      if (c?.imageUrl) candidates.push(c.imageUrl);
+      if (c?.ImageUrl) candidates.push(c.ImageUrl);
+      if (c?.partnerImageUrl) candidates.push(c.partnerImageUrl);
+      if (!c?.isGroup && Array.isArray(c?.participants)) {
+        const partner = c.participants.find(
+          (p: any) => Number(p?.personId ?? p?.PersonId ?? p?.id ?? p?.Id) !== myUid
+        );
+        const pImg =
+          partner?.profileImageUrl ||
+          partner?.ProfileImageUrl ||
+          partner?.imageUrl ||
+          partner?.ImageUrl;
+        if (pImg) candidates.push(pImg);
+      }
+      for (const ptr of candidates) {
+        if (!ptr || typeof ptr !== 'string' || seen.has(ptr)) continue;
+        seen.add(ptr);
+        fetchAuthenticatedFile(ptr, {
+          priority: FilePriority.LOW,
+          scope: 'avatars',
+        }).catch(() => {});
+      }
+    }
+  };
+
   const prefetchChatMedia = (msgs: any[], chatId: string) => {
     if (!Array.isArray(msgs) || msgs.length === 0) return;
     const scope = `chat:${chatId}`;
@@ -5256,12 +5255,16 @@ export default function Chats({
         ? Number(rawReplyId)
         : undefined;
 
+    const resolvedMsgSenderId =
+      Number(msg.senderPersonId ?? msg.SenderPersonId ?? msg.senderId ?? msg.SenderId ?? 0) || undefined;
     return {
       id: String(msg.id ?? msg.Id ?? msg.messageId ?? msg.MessageId ?? ''),
       text: msg.content || msg.Content || '',
       time: parsedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       sentAt: parsedDate.toISOString(),
-      isMe: msg.senderPersonId === currentUserId,
+      isMe: resolvedMsgSenderId ? Number(resolvedMsgSenderId) === Number(currentUserId) : msg.senderPersonId === currentUserId,
+      senderPersonId: resolvedMsgSenderId,
+      senderId: resolvedMsgSenderId,
       senderName: msg.senderName || 'Anonymous',
       type: resolvedType,
       mediaUrl: msgAtts.length > 0 ? getAttachmentFilePointer(msgAtts[0]) : undefined,
@@ -5276,16 +5279,21 @@ export default function Chats({
     const id = String(m?.id ?? '');
     const text = String(m?.text ?? m?.content ?? '');
     const sentAt = String(m?.sentAt ?? '');
+    const edited = m?.isEdited || m?.editedAt ? String(m?.editedAt || '1') : '0';
     const del = m?.isDeleted ? '1' : '0';
-    const attCount = Array.isArray(m?.attachments) ? m.attachments.length : 0;
+    const atts = Array.isArray(m?.attachments) ? m.attachments : [];
+    const attSig = atts
+      .map((a: any) => String(a?.id ?? a?.fileName ?? a?.FileName ?? a?.filePath ?? a?.FilePath ?? ''))
+      .join(',');
+    const mediaUrl = String(m?.mediaUrl ?? '');
     const replyId = String(m?.replyMessageId ?? m?.replyToMessageId ?? '');
-    return `${id}|${text}|${sentAt}|${del}|${attCount}|${replyId}`;
+    return `${id}|${text}|${sentAt}|${edited}|${del}|${atts.length}:${attSig}|${mediaUrl}|${replyId}`;
   };
 
   const sortMessagesChronological = (list: any[]) =>
     [...list].sort((a, b) => parseServerDate(a?.sentAt).getTime() - parseServerDate(b?.sentAt).getTime());
 
-  const messagesTailMatches = (cachedList: any[], serverList: any[], tailCount = 5): boolean => {
+  const messagesTailMatches = (cachedList: any[], serverList: any[], tailCount = 30): boolean => {
     const cleanCached = sortMessagesChronological(
       (cachedList || []).filter((m) => m && !m.isQueuedOutbox && !m.pending && m.status !== 'failed')
     );
@@ -5354,18 +5362,29 @@ export default function Chats({
       }
     }
 
-    // Check tail first when cache already exists so up-to-date chats avoid pulling full history
+    // Check last 30 messages first when cache already exists to detect any changes without full re-fetch
     if (hasCache) {
-      const tailRaw = await getChatMessages(parsedId, 1, 15);
+      const tailRaw = await getChatMessages(parsedId, 1, 30);
       if (Array.isArray(tailRaw)) {
         const tailMapped = tailRaw.map(mapRawServerMessage);
-        if (messagesTailMatches(cleanCached, tailMapped, 5)) {
+        if (messagesTailMatches(cleanCached, tailMapped, 30)) {
           syncedChatIdsRef.current.add(roomId);
           return { updated: false, list: mergeMessagesWithCache(cleanCached, [], queuedForRoom) };
         }
 
-        // Tail differs — pull pages until saved cache overlaps with DB history
+        // Last 30 messages differ — merge changes directly if all changes are within those 30,
+        // otherwise pull pages until saved cache overlaps with server history
         const cachedIdSet = new Set(cleanCached.map((m) => String(m.id)));
+        const tailOverlapsCache =
+          tailMapped.length < 30 || tailMapped.some((m) => cachedIdSet.has(String(m.id)));
+
+        if (tailOverlapsCache) {
+          const merged = mergeMessagesWithCache(cleanCached, tailMapped, queuedForRoom);
+          await saveData(STORES.MESSAGES, { chatId: roomId, list: merged });
+          syncedChatIdsRef.current.add(roomId);
+          return { updated: true, list: merged };
+        }
+
         let collectedServer: any[] = [];
         for (let page = 1; page <= 3; page++) {
           const batchRaw = await getChatMessages(parsedId, page, 100);
@@ -5579,6 +5598,8 @@ export default function Chats({
       time: serverNow.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       sentAt: serverNow.toISOString(),
       isMe: true,
+      senderPersonId: currentUserId || undefined,
+      senderId: currentUserId || undefined,
       senderName: 'You',
       type: 'text',
       attachments: [],
@@ -5630,7 +5651,8 @@ export default function Chats({
             replyMessageId: resolvedReplyId,
             replyToMessageId: resolvedReplyId,
             replyTo: extracted.replyTo || currentReplyTo,
-            pending: false
+            pending: false,
+            sentViaApi: true
           } : m);
           saveData(STORES.MESSAGES, { chatId: activeChat.id, list: next }).catch(() => {});
           return next;
@@ -5837,6 +5859,7 @@ export default function Chats({
     // 3. Reset file inputs so selecting the same files again works cleanly
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (mediaInputRef.current) mediaInputRef.current.value = '';
+    if (audioInputRef.current) audioInputRef.current.value = '';
 
     // 4. Reset modal & attachment state
     sendingAttachmentLockRef.current = false;
@@ -5913,6 +5936,8 @@ export default function Chats({
       time: serverNow.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       sentAt: serverNow.toISOString(),
       isMe: true,
+      senderPersonId: currentUserId || undefined,
+      senderId: currentUserId || undefined,
       senderName: 'You',
       type: body.type === MessageType.Image ? 'image' : body.type === MessageType.Audio ? 'audio' : body.type === MessageType.Video ? 'video' : body.type === MessageType.File ? 'file' : 'text',
       attachments: attachmentsToSend.map((att, idx) => ({
@@ -5978,6 +6003,7 @@ export default function Chats({
             replyToMessageId: resolvedReplyId,
             replyTo: extracted.replyTo || currentReplyTo,
             pending: false,
+            sentViaApi: true,
             mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : undefined,
             attachments: extracted.attachments || []
           } : m);
@@ -6090,6 +6116,8 @@ export default function Chats({
       time: voiceNow.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       sentAt: voiceNow.toISOString(),
       isMe: true,
+      senderPersonId: currentUserId || undefined,
+      senderId: currentUserId || undefined,
       senderName: 'You',
       type: 'audio',
       duration: durationSecs,
@@ -6158,6 +6186,7 @@ export default function Chats({
             replyToMessageId: resolvedReplyId,
             replyTo: extracted.replyTo || currentReplyTo,
             pending: false,
+            sentViaApi: true,
             mediaUrl: extracted.attachments && extracted.attachments.length > 0 ? getAttachmentFilePointer(extracted.attachments[0]) : m.mediaUrl,
             attachments: extracted.attachments || []
           } : m);
@@ -6302,7 +6331,7 @@ export default function Chats({
         stream.getTracks().forEach(track => track.stop());
       };
 
-      mediaRecorder.start();
+      mediaRecorder.start(250);
       setIsRecording(true);
       setRecordingState('recording');
       handleLocalUserTyping('recording voice message');
@@ -6316,7 +6345,12 @@ export default function Chats({
 
   const pauseRecordingAudio = () => {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try {
+        mediaRecorderRef.current.requestData();
+      } catch {}
       mediaRecorderRef.current.pause();
+      setRecordingState('paused');
+    } else if (isRecording) {
       setRecordingState('paused');
     }
   };
@@ -6344,6 +6378,9 @@ export default function Chats({
     }
     
     setIsRecording(false);
+    setIsRecordingLocked(false);
+    setMicDragOffsetX(0);
+    setMicDragOffsetY(0);
     setRecordingState('idle');
     setRecordedBlobs([]);
     setRecordingDuration(0);
@@ -6363,7 +6400,10 @@ export default function Chats({
         previewIntervalRef.current = null;
       }
     } else {
-      const combinedBlob = new Blob(recordedBlobs, { type: 'audio/mpeg' });
+      const mimeType = mediaRecorderRef.current?.mimeType || 'audio/webm';
+      const chunks = [...recordedBlobs, ...audioChunksRef.current];
+      if (chunks.length === 0) return;
+      const combinedBlob = new Blob(chunks, { type: mimeType });
       const url = URL.createObjectURL(combinedBlob);
       const audio = new Audio(url);
       previewAudioRef.current = audio;
@@ -6384,26 +6424,33 @@ export default function Chats({
         } else {
           setPreviewCurrentTime(audio.currentTime);
         }
-      }, 100);
+      }, 60);
+    }
+  };
+
+  const handleSeekPreview = (timeSecs: number) => {
+    const safe = Math.max(0, Math.min(recordingDuration || 0, timeSecs));
+    setPreviewCurrentTime(safe);
+    if (previewAudioRef.current) {
+      try {
+        previewAudioRef.current.currentTime = safe;
+      } catch {}
     }
   };
 
   const sendRecordedVoiceMessage = async () => {
     triggerHaptic('send');
-    if (recordingState === 'recording') {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.onstop = async () => {
-          let mimeType = mediaRecorderRef.current?.mimeType || 'audio/webm';
-          const finalSegmentBlob = new Blob(audioChunksRef.current, { type: mimeType });
-          const allBlobs = [...recordedBlobs, finalSegmentBlob];
-          await processAndSendVoiceBlobs(allBlobs);
-        };
-        mediaRecorderRef.current.stop();
-      } else {
-        await processAndSendVoiceBlobs(recordedBlobs);
-      }
+    if (mediaRecorderRef.current && (mediaRecorderRef.current.state === 'recording' || mediaRecorderRef.current.state === 'paused')) {
+      mediaRecorderRef.current.onstop = async () => {
+        const mimeType = mediaRecorderRef.current?.mimeType || 'audio/webm';
+        const finalSegmentBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        const allBlobs = [...recordedBlobs, finalSegmentBlob].filter((b) => b.size > 0);
+        await processAndSendVoiceBlobs(allBlobs);
+      };
+      mediaRecorderRef.current.stop();
     } else {
-      await processAndSendVoiceBlobs(recordedBlobs);
+      const fallbackBlobs = [...recordedBlobs, ...(audioChunksRef.current.length > 0 ? [new Blob(audioChunksRef.current, { type: mediaRecorderRef.current?.mimeType || 'audio/webm' })] : [])].filter((b) => b.size > 0);
+      await processAndSendVoiceBlobs(fallbackBlobs);
     }
   };
 
@@ -6453,6 +6500,9 @@ export default function Chats({
         setRecordingStream(null);
       }
       setIsRecording(false);
+      setIsRecordingLocked(false);
+      setMicDragOffsetX(0);
+      setMicDragOffsetY(0);
       setRecordingState('idle');
       setRecordedBlobs([]);
       setRecordingDuration(0);
@@ -6558,9 +6608,8 @@ export default function Chats({
     }
   };
 
-  const triggerToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 2500);
+  const triggerToast = (_msg: string) => {
+    // Bottom chat update popup toast intentionally disabled
   };
 
   const handleMessagesScroll = () => {
@@ -7573,7 +7622,7 @@ export default function Chats({
                           });
                           const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
                           const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                          const partnerImg = chat.imageUrl || chat.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
+                          const partnerImg = chat.imageUrl || chat.ImageUrl || chat.partnerImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || partner?.imageUrl || partner?.ImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
                           const partnerName = personDetails?.name || personDetails?.Name || chat.name;
                           return partnerImg ? (
                             <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span className="font-extrabold text-sm">{partnerName.charAt(0).toUpperCase()}</span>} />
@@ -7701,12 +7750,18 @@ export default function Chats({
               />
             )}
 
-            {/* Chat Header (raised z-[60] so three-dots dropdown always paints above messages & date badges) */}
-            <header className="bg-white border-b border-zinc-200 flex items-center p-3 shrink-0 h-16 shadow-sm relative z-[60] justify-between">
+            {/* Chat Header (40% opacity so chat theme background image shows behind) */}
+            <header
+              style={{
+                backgroundColor: isAppDark ? 'rgba(11, 20, 26, 0.4)' : 'rgba(255, 255, 255, 0.4)',
+                borderBottomColor: isAppDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
+              }}
+              className="chat-theme-header backdrop-blur-md border-b flex items-center p-3 shrink-0 h-16 shadow-sm relative z-[60] justify-between"
+            >
               <div className="flex items-center min-w-0 flex-1">
                 <button 
                   onClick={() => setActiveChat(null)}
-                  className="flex items-center p-2 text-zinc-500 hover:text-black hover:bg-zinc-50 rounded-full transition-all mr-2 shrink-0"
+                  className="flex items-center p-2 text-zinc-600 dark:text-zinc-200 hover:text-black dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-all mr-2 shrink-0"
                 >
                   <ChevronLeft size={20} />
                 </button>
@@ -7746,7 +7801,7 @@ export default function Chats({
                      })()}
                   </div>
                   <div className="min-w-0">
-                    <h3 className="font-bold text-zinc-800 text-sm tracking-wide truncate">
+                    <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-sm tracking-wide truncate">
                       {(() => {
                         if (activeChat.isGroup) {
                           return activeChat.name;
@@ -7797,14 +7852,14 @@ export default function Chats({
                 {/* Call buttons */}
                 <button
                   onClick={() => handleTriggerStartCall(1)}
-                  className="p-2 text-zinc-500 hover:text-emerald-600 hover:bg-zinc-50 rounded-full transition-all flex items-center justify-center cursor-pointer"
+                  className="p-2 text-zinc-600 dark:text-zinc-200 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-all flex items-center justify-center cursor-pointer"
                   title="Voice Call"
                 >
                   <Phone size={18} />
                 </button>
                 <button
                   onClick={() => handleTriggerStartCall(2)}
-                  className="p-2 text-zinc-500 hover:text-emerald-600 hover:bg-zinc-50 rounded-full transition-all flex items-center justify-center cursor-pointer"
+                  className="p-2 text-zinc-600 dark:text-zinc-200 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-all flex items-center justify-center cursor-pointer"
                   title="Video Call"
                 >
                   <Video size={18} />
@@ -7817,7 +7872,7 @@ export default function Chats({
                     triggerHaptic('light');
                     setShowChatHeaderMenu((prev) => !prev);
                   }}
-                  className={`p-2 rounded-full transition-all cursor-pointer ${showChatHeaderMenu ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-white' : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
+                  className={`p-2 rounded-full transition-all cursor-pointer ${showChatHeaderMenu ? 'bg-black/10 dark:bg-white/15 text-zinc-900 dark:text-white' : 'text-zinc-600 dark:text-zinc-200 hover:text-zinc-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'}`}
                   title="More options"
                   aria-label="More options"
                 >
@@ -8276,6 +8331,19 @@ export default function Chats({
                     }
 
                     const msg = item;
+                    const prevTimelineItem = msgIdx > 0 ? filtered[msgIdx - 1] : null;
+                    const prevSenderId =
+                      prevTimelineItem && prevTimelineItem.itemType === 'message'
+                        ? Number(prevTimelineItem.senderPersonId ?? prevTimelineItem.SenderPersonId ?? (prevTimelineItem.isMe ? currentUserId : -1))
+                        : -999;
+                    const currSenderId = Number(msg.senderPersonId ?? msg.SenderPersonId ?? (msg.isMe ? currentUserId : -2));
+                    const isFirstInGroup =
+                      !prevTimelineItem ||
+                      prevTimelineItem.itemType !== 'message' ||
+                      showDivider ||
+                      Boolean(prevTimelineItem.isMe) !== Boolean(msg.isMe) ||
+                      (Boolean(activeChat.isGroup) && !msg.isMe && prevSenderId !== currSenderId);
+
                     const showUnreadBanner = firstUnreadId && String(msg.id) === firstUnreadId;
                     const chatScope = activeChat?.id ? `chat:${activeChat.id}` : undefined;
                     const isMsgHighlighted = highlightedMessageId === String(msg.id);
@@ -8294,6 +8362,73 @@ export default function Chats({
                     const msgBubbleMutedColor = msgBubbleIsLight
                       ? 'rgba(17, 27, 33, 0.62)'
                       : 'rgba(255, 255, 255, 0.78)';
+
+                    const isOnlyImageMedia =
+                      !msg.text &&
+                      !msg.replyTo &&
+                      editingMessageId !== msg.id &&
+                      !(activeChat.isGroup && !msg.isMe) &&
+                      (
+                        (msg.type === 'image' && Boolean(msg.mediaUrl) && (!msg.attachments || msg.attachments.length === 0)) ||
+                        (Array.isArray(msg.attachments) &&
+                          msg.attachments.length > 0 &&
+                          msg.attachments.every((att: any) => {
+                            const n = String(att.fileName || att.FileName || '').toLowerCase();
+                            const c = String(att.contentType || att.ContentType || '').toLowerCase();
+                            const t = att.type !== undefined ? att.type : att.Type;
+                            return c.includes('image') || t === MessageType.Image || t === 'Image' || t === 1 || /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/.test(n);
+                          }))
+                      );
+                    const isSingleVideoOnly =
+                      !msg.text &&
+                      !msg.replyTo &&
+                      editingMessageId !== msg.id &&
+                      !(activeChat.isGroup && !msg.isMe) &&
+                      msg.type === 'video' &&
+                      Boolean(msg.mediaUrl);
+                    const hasEdgeMedia = isOnlyImageMedia || isSingleVideoOnly;
+                    const hasRichLinkPreview =
+                      editingMessageId !== msg.id &&
+                      msg.type === 'text' &&
+                      (!msg.attachments || msg.attachments.length === 0) &&
+                      Boolean(extractFirstUrl(msg.text));
+                    const isCompactInlineText =
+                      editingMessageId !== msg.id &&
+                      !hasEdgeMedia &&
+                      !hasRichLinkPreview &&
+                      msg.type !== 'audio' &&
+                      (!msg.attachments || msg.attachments.length === 0) &&
+                      Boolean(msg.text);
+
+                    const bubbleBgColor = isMsgHighlighted
+                      ? undefined
+                      : msg.isMe
+                      ? sentBubbleBg
+                      : hasCustomReceivedBg
+                      ? receivedBubbleBg
+                      : isAppDark
+                      ? '#202C33'
+                      : '#FFFFFF';
+
+                    const cornerRadiusClass = isFirstInGroup
+                      ? msg.isMe
+                        ? 'rounded-2xl rounded-tr-[3px]'
+                        : 'rounded-2xl rounded-tl-[3px]'
+                      : 'rounded-2xl';
+
+                    const renderTickIcon = (forceWhite = false) =>
+                      msg.isMe && (
+                        msg.pending ? (
+                          <Clock size={11} className={`${forceWhite ? 'text-white/90' : ''} opacity-75 animate-pulse shrink-0`} />
+                        ) : msg.status === 'failed' ? (
+                          <AlertCircle size={12} className="text-red-500 shrink-0" />
+                        ) : (
+                          <CheckCheck
+                            size={13}
+                            className={`${forceWhite && getMessageTickColor(msg, false).includes('white') ? 'text-white/90' : getMessageTickColor(msg, forceWhite ? false : msgBubbleIsLight)} shrink-0`}
+                          />
+                        )
+                      );
 
                     return (
                       <React.Fragment key={msg.id ? `msg-${msg.id}` : `msg-idx-${msgIdx}`}>
@@ -8315,6 +8450,8 @@ export default function Chats({
 
                         <div
                           className={`group/msgrow flex items-center gap-2 w-full px-1 rounded-xl transition-colors duration-500 ${
+                            isFirstInGroup ? 'mt-2.5' : 'mt-[3px]'
+                          } ${
                             isMsgHighlighted
                               ? 'bg-[#00A884]/20 dark:bg-[#00A884]/25 py-1.5'
                               : ''
@@ -8362,7 +8499,13 @@ export default function Chats({
                                 ? { backgroundColor: receivedBubbleBg, borderColor: 'rgba(0,0,0,0.08)', color: receivedBubbleText }
                                 : {})
                             }}
-                            className={`px-3 py-2 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[88px] inline-block relative border cursor-pointer select-none transition-all duration-500 active:scale-[0.99] ${
+                            className={`${
+                              hasEdgeMedia
+                                ? 'p-[3px]'
+                                : hasRichLinkPreview
+                                ? 'p-[3px]'
+                                : 'px-3 py-1.5'
+                            } ${cornerRadiusClass} shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[72px] inline-block relative border cursor-pointer select-none transition-all duration-500 active:scale-[0.99] ${
                               isMsgHighlighted
                                 ? 'bg-[#D9FDD3] dark:bg-[#025144] border-[#00A884]/55 text-[#111B21] dark:text-[#E9EDEF] ring-2 ring-[#00A884]/40 shadow-md'
                                 : msg.isMe
@@ -8372,6 +8515,32 @@ export default function Chats({
                                 : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
                             }`}
                           >
+                            {/* Authentic WhatsApp Bubble Tail on the first message of a consecutive burst */}
+                            {isFirstInGroup && !isMsgHighlighted && (
+                              msg.isMe ? (
+                                <svg
+                                  viewBox="0 0 8 13"
+                                  width="8"
+                                  height="13"
+                                  className="absolute top-[-1px] -right-[7px] pointer-events-none"
+                                  style={{ fill: bubbleBgColor }}
+                                  aria-hidden="true"
+                                >
+                                  <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
+                                </svg>
+                              ) : (
+                                <svg
+                                  viewBox="0 0 8 13"
+                                  width="8"
+                                  height="13"
+                                  className="absolute top-[-1px] -left-[7px] pointer-events-none"
+                                  style={{ fill: bubbleBgColor }}
+                                  aria-hidden="true"
+                                >
+                                  <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
+                                </svg>
+                              )
+                            )}
                             
                             {!msg.isMe && activeChat.isGroup && (
                               <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1 leading-tight">{msg.senderName}</p>
@@ -8384,13 +8553,19 @@ export default function Chats({
                                   handleReplyClick(String(msg.replyTo!.id));
                                 }}
                                 className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs cursor-pointer transition-colors select-none ${
-                                  isMsgHighlighted
-                                    ? 'bg-black/[0.06] hover:bg-black/[0.1] dark:bg-black/20 dark:hover:bg-black/30 border-[#00A884] text-[#111B21] dark:text-[#E9EDEF]'
-                                    : msg.isMe
+                                  hasRichLinkPreview ? 'mx-1 mt-1' : ''
+                                } ${
+                                  msg.isMe && !isMsgHighlighted
                                     ? sentBubbleIsLight
-                                      ? 'bg-black/[0.06] hover:bg-black/[0.1] border-[#00A884] text-[#111B21]'
-                                      : 'bg-black/15 hover:bg-black/25 border-white/80 text-white'
-                                    : 'bg-[#F0F2F5] hover:bg-[#E4E6EB] dark:bg-[#182229] dark:hover:bg-[#1D2830] border-[#00A884] text-[#111B21] dark:text-[#E9EDEF]'
+                                      ? 'bg-black/[0.06] hover:bg-black/[0.1] border-[#111B21]/35 text-[#111B21]'
+                                      : 'bg-black/15 hover:bg-black/25 border-white/75 text-white'
+                                    : !msg.isMe && hasCustomReceivedBg && !isMsgHighlighted
+                                    ? receivedBubbleIsLight
+                                      ? 'bg-black/[0.06] hover:bg-black/[0.1] border-[#111B21]/35 text-[#111B21]'
+                                      : 'bg-black/15 hover:bg-black/25 border-white/75 text-white'
+                                    : isMsgHighlighted
+                                    ? 'bg-black/[0.06] hover:bg-black/[0.1] dark:bg-black/20 dark:hover:bg-black/30 border-[#111B21]/35 dark:border-white/60 text-[#111B21] dark:text-[#E9EDEF]'
+                                    : 'bg-[#F0F2F5] hover:bg-[#E4E6EB] dark:bg-[#182229] dark:hover:bg-[#1D2830] border-[#54656F]/45 dark:border-[#8696A0]/55 text-[#111B21] dark:text-[#E9EDEF]'
                                 }`}
                                 title="Click to jump to referenced message"
                               >
@@ -8398,7 +8573,12 @@ export default function Chats({
                                   msg.replyTo,
                                   isMsgHighlighted ? 'incoming' : (msg.isMe ? 'outgoing' : 'incoming'),
                                   chatScope,
-                                  msg.isMe && !isMsgHighlighted ? sentBubbleIsLight : false
+                                  msg.isMe
+                                    ? sentBubbleIsLight
+                                    : hasCustomReceivedBg
+                                    ? receivedBubbleIsLight
+                                    : false,
+                                  !isMsgHighlighted && (msg.isMe || hasCustomReceivedBg)
                                 )}
                               </div>
                             )}
@@ -8421,48 +8601,58 @@ export default function Chats({
                             ) : (
                               <>
                                 {msg.attachments && msg.attachments.length > 0 ? (
-                                  <div className="flex flex-col gap-1.5 max-w-sm">
+                                  <div className="flex flex-col gap-1 max-w-sm relative">
                                     {renderMsgAttachments(msg)}
-                                    {msg.text && (
+                                    {msg.text ? (
                                       <p
                                         style={{ color: msgBubbleTextColor }}
-                                        className="text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap"
+                                        className="text-[13.5px] leading-[1.4] px-1 pt-0.5 break-words font-normal whitespace-pre-wrap"
                                       >
                                         {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                       </p>
-                                    )}
+                                    ) : isOnlyImageMedia ? (
+                                      <div className="pointer-events-none absolute bottom-0 inset-x-0 h-11 rounded-b-[13px] bg-gradient-to-t from-black/60 via-black/25 to-transparent flex items-end justify-end gap-1 px-2.5 pb-1.5 select-none">
+                                        <p className="text-[10.5px] leading-none font-medium text-white drop-shadow tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                        {renderTickIcon(true)}
+                                      </div>
+                                    ) : null}
                                   </div>
                                 ) : msg.type === 'image' && msg.mediaUrl ? (
-                                  <div className="flex flex-col gap-1.5 max-w-sm">
+                                  <div className="flex flex-col max-w-sm relative overflow-hidden rounded-[13px]">
                                     <AuthImage
                                       src={msg.mediaUrl}
                                       priority={FilePriority.CHAT_IMAGE}
                                       scope={chatScope}
                                       alt="Image"
-                                      className="rounded-xl max-h-60 object-cover w-full cursor-pointer"
+                                      className="rounded-[13px] max-h-72 object-cover w-full cursor-pointer min-w-[180px]"
                                       onClick={() => handleOpenMediaPreview([{ isImg: true, filePath: msg.mediaUrl }], 0)}
                                     />
-                                    {msg.text && (
+                                    {msg.text ? (
                                       <p
                                         style={{ color: msgBubbleTextColor }}
-                                        className="text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap"
+                                        className="text-[13.5px] leading-[1.4] px-2 pt-1.5 pb-0.5 break-words font-normal whitespace-pre-wrap"
                                       >
                                         {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                       </p>
+                                    ) : (
+                                      <div className="pointer-events-none absolute bottom-0 inset-x-0 h-11 rounded-b-[13px] bg-gradient-to-t from-black/60 via-black/25 to-transparent flex items-end justify-end gap-1 px-2.5 pb-1.5 select-none">
+                                        <p className="text-[10.5px] leading-none font-medium text-white drop-shadow tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                        {renderTickIcon(true)}
+                                      </div>
                                     )}
                                   </div>
                                 ) : msg.type === 'video' && msg.mediaUrl ? (
-                                  <div className="flex flex-col gap-1.5 max-w-sm">
+                                  <div className="flex flex-col max-w-sm relative overflow-hidden rounded-[13px]">
                                     <div
                                       onClick={(e) => e.stopPropagation()}
-                                      className="relative overflow-hidden rounded-xl border border-black/10 bg-black max-w-full group/vid"
+                                      className="relative overflow-hidden rounded-[13px] border border-black/10 bg-black max-w-full group/vid"
                                     >
                                       <WhatsAppVideoPlayer
                                         src={msg.mediaUrl}
                                         priority={FilePriority.CHAT_AUDIO_VIDEO}
                                         scope={chatScope}
                                         compact
-                                        className="rounded-xl"
+                                        className="rounded-[13px]"
                                       />
                                       <button
                                         type="button"
@@ -8479,42 +8669,107 @@ export default function Chats({
                                         <Maximize2 size={13} />
                                       </button>
                                     </div>
-                                    {msg.text && (
+                                    {msg.text ? (
                                       <p
                                         style={{ color: msgBubbleTextColor }}
-                                        className="text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap"
+                                        className="text-[13.5px] leading-[1.4] px-2 pt-1.5 pb-0.5 break-words font-normal whitespace-pre-wrap"
                                       >
                                         {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                       </p>
+                                    ) : (
+                                      <div className="pointer-events-none absolute bottom-0 inset-x-0 h-11 rounded-b-[13px] bg-gradient-to-t from-black/60 via-black/25 to-transparent flex items-end justify-end gap-1 px-2.5 pb-1.5 select-none">
+                                        <p className="text-[10.5px] leading-none font-medium text-white drop-shadow tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                        {renderTickIcon(true)}
+                                      </div>
                                     )}
                                   </div>
                                 ) : msg.type === 'audio' ? (
-                                  <VoicePlayer mediaUrl={msg.mediaUrl} duration={msg.duration} scope={chatScope} />
+                                  (() => {
+                                    const { avatarUrl: senderAvatar, initials } = resolveVoiceSenderInfo(msg);
+                                    return (
+                                      <VoicePlayer
+                                        mediaUrl={msg.mediaUrl}
+                                        duration={msg.duration}
+                                        scope={chatScope}
+                                        isMe={msg.isMe}
+                                        isLightBg={msgBubbleIsLight}
+                                        avatarUrl={senderAvatar}
+                                        senderInitials={initials}
+                                        playedKey={`vn:${msg.id}:${msg.mediaUrl || ''}`}
+                                      />
+                                    );
+                                  })()
                                 ) : (
-                                  msg.text && (
-                                    <p
-                                      style={{ color: msgBubbleTextColor }}
-                                      className="text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap"
-                                    >
-                                      {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
-                                    </p>
-                                  )
+                                  msg.text && (() => {
+                                    const allLinks = extractAllUrls(msg.text);
+                                    if (allLinks.length > 0) {
+                                      return (
+                                        <div className="flex flex-col overflow-hidden rounded-[13px]">
+                                          <div className="flex flex-col gap-1">
+                                            {allLinks.map((linkUrl, linkIdx) => (
+                                              <div key={`${linkUrl}-${linkIdx}`}>
+                                                <LinkPreviewCard
+                                                  url={linkUrl}
+                                                  isLightBg={msgBubbleIsLight}
+                                                  flushTop={linkIdx === 0}
+                                                />
+                                              </div>
+                                            ))}
+                                          </div>
+                                          <div className="relative px-2.5 pt-1.5 pb-1">
+                                            <p
+                                              style={{ color: msgBubbleTextColor }}
+                                              className="text-[14px] leading-[1.38] break-words font-normal whitespace-pre-wrap"
+                                            >
+                                              {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
+                                              <span
+                                                className={`inline-block align-bottom ${msg.isMe ? 'w-[70px]' : 'w-[54px]'} h-[1em] pointer-events-none select-none`}
+                                                aria-hidden="true"
+                                              />
+                                            </p>
+                                            <div
+                                              style={{ color: msgBubbleMutedColor }}
+                                              className="absolute bottom-[4px] right-[10px] flex items-center gap-1 select-none shrink-0 pointer-events-none"
+                                            >
+                                              <p className="text-[10.5px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                              {renderTickIcon(false)}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      );
+                                    }
+                                    return (
+                                      <div className="relative">
+                                        <p
+                                          style={{ color: msgBubbleTextColor }}
+                                          className="text-[14px] leading-[1.38] break-words font-normal whitespace-pre-wrap"
+                                        >
+                                          {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
+                                          <span
+                                            className={`inline-block align-bottom ${msg.isMe ? 'w-[70px]' : 'w-[54px]'} h-[1em] pointer-events-none select-none`}
+                                            aria-hidden="true"
+                                          />
+                                        </p>
+                                        <div
+                                          style={{ color: msgBubbleMutedColor }}
+                                          className="absolute bottom-[1px] right-0 flex items-center gap-1 select-none shrink-0 pointer-events-none"
+                                        >
+                                          <p className="text-[10.5px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                          {renderTickIcon(false)}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()
                                 )}
                               </>
                             )}
 
-                            <div style={{ color: msgBubbleMutedColor }} className="flex items-center justify-end gap-1 mt-1 select-none">
-                              <p className="text-[10px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
-                              {msg.isMe && (
-                                msg.pending ? (
-                                  <Clock size={11} className="opacity-75 animate-pulse shrink-0" />
-                                ) : msg.status === 'failed' ? (
-                                  <AlertCircle size={12} className="text-red-500 shrink-0" />
-                                ) : (
-                                  <CheckCheck size={13} className={`${getMessageTickColor(msg)} shrink-0`} />
-                                )
-                              )}
-                            </div>
+                            {!hasEdgeMedia && !hasRichLinkPreview && !isCompactInlineText && (
+                              <div style={{ color: msgBubbleMutedColor }} className="flex items-center justify-end gap-1 mt-0.5 select-none">
+                                <p className="text-[10px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                {renderTickIcon(false)}
+                              </div>
+                            )}
                           </div>
                           {!msg.isMe && (
                             <button
@@ -8725,7 +8980,7 @@ export default function Chats({
                         <button
                           type="button"
                           onClick={handleCancelAttachment}
-                          className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-zinc-100 dark:bg-[#2A3942] hover:bg-rose-50 dark:hover:bg-rose-950/60 text-zinc-900 hover:text-rose-600 dark:text-white dark:hover:text-rose-400 border border-black/5 dark:border-white/10 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-zinc-100 dark:bg-[#11171B] hover:bg-rose-50 dark:hover:bg-rose-950/60 text-zinc-900 hover:text-rose-600 dark:text-white dark:hover:text-rose-400 border border-black/5 dark:border-white/10 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                           aria-label="Cancel all file operations"
                           title="Cancel all files"
                         >
@@ -8735,7 +8990,7 @@ export default function Chats({
                           type="text"
                           autoComplete="off"
                           placeholder="Add a caption..."
-                          className="flex-1 min-h-[44px] bg-zinc-100 dark:bg-[#2A3942] border border-black/5 dark:border-white/5 text-zinc-900 dark:text-white rounded-full px-4 py-2.5 outline-none text-sm placeholder-zinc-500 dark:placeholder-zinc-400 focus:border-[#00A884] transition-colors"
+                          className="flex-1 min-h-[44px] bg-zinc-100 dark:bg-[#11171B] border border-black/5 dark:border-white/10 text-zinc-900 dark:text-white rounded-full px-4 py-2.5 outline-none text-sm placeholder-zinc-500 dark:placeholder-zinc-400 focus:border-[#00A884] transition-colors"
                           value={attachmentCaption}
                           onChange={e => setAttachmentCaption(e.target.value)}
                           onKeyDown={(e) => {
@@ -8751,11 +9006,12 @@ export default function Chats({
                           type="button"
                           disabled={isPreparingAttachments}
                           onClick={handleSendAttachment}
-                          className="w-12 h-12 rounded-full bg-[#00A884] hover:bg-[#019676] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-md transition-all cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: sentBubbleBg, color: sentBubbleText }}
+                          className="w-12 h-12 rounded-full hover:brightness-110 active:scale-95 flex items-center justify-center shrink-0 shadow-md transition-all cursor-pointer disabled:opacity-50"
                           aria-label="Send file"
                           title="Send"
                         >
-                          <Send size={20} className="ml-0.5 text-white" />
+                          <WhatsAppSendIcon className="w-[22px] h-[22px] ml-0.5" />
                         </button>
                       </div>
                     </div>
@@ -8764,8 +9020,56 @@ export default function Chats({
               })()}
             </AnimatePresence>
 
-            {/* Input Area */}
-            <div className="bg-[#EFEAE2]/95 dark:bg-[#0B141A]/95 backdrop-blur-md px-3 py-2.5 shrink-0 pb-safe flex flex-col relative z-10 border-t border-black/5 dark:border-white/5">
+            {/* Input Area — Transparent so chat wallpaper shines right behind input & buttons */}
+            <div className="bg-transparent px-2.5 py-2 shrink-0 pb-safe flex flex-col relative z-10">
+              {/* WhatsApp-style Floating Attachment Popup Menu */}
+              <WhatsAppAttachmentSheet
+                open={showAttachmentSheet}
+                onClose={() => setShowAttachmentSheet(false)}
+                onSelectDocument={() => fileInputRef.current?.click()}
+                onSelectCamera={() => setShowCameraModal(true)}
+                onSelectGallery={() => mediaInputRef.current?.click()}
+                onSelectAudio={() => audioInputRef.current?.click()}
+              />
+
+              {/* WhatsApp-style Full-Screen Camera Modal (Photo & Video) */}
+              <WhatsAppCameraModal
+                open={showCameraModal}
+                onClose={() => setShowCameraModal(false)}
+                onOpenGallery={() => mediaInputRef.current?.click()}
+                onCaptured={(file) => {
+                  setShowCameraModal(false);
+                  const reader = new FileReader();
+                  const opId = ++attachmentOpIdRef.current;
+                  setMediaPreviews([]);
+                  setMediaActiveIndex(0);
+                  setAttachmentCaption('');
+                  setIsPreparingAttachments(true);
+                  setShowAttachmentModal(true);
+                  const determinedType = file.type.startsWith('video/') ? MessageType.Video : MessageType.Image;
+                  reader.onloadend = () => {
+                    if (attachmentOpIdRef.current !== opId || !reader.result) return;
+                    const item: MediaPreviewItem = {
+                      fileName: file.name,
+                      contentType: file.type || (determinedType === MessageType.Video ? 'video/webm' : 'image/jpeg'),
+                      fileSize: file.size,
+                      pathBase64: reader.result as string,
+                      type: determinedType,
+                    };
+                    setIsPreparingAttachments(false);
+                    setMediaPreviews([item]);
+                    setMediaActiveIndex(0);
+                    setAttachmentFileName(item.fileName);
+                    setAttachmentContentType(item.contentType);
+                    setAttachmentFileSize(item.fileSize);
+                    setAttachmentPathBase64(item.pathBase64);
+                    setAttachmentThumbnailPath('');
+                    setAttachmentType(item.type);
+                  };
+                  reader.readAsDataURL(file);
+                }}
+              />
+
               {isSendingAttachment && (
                 <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border border-zinc-200 dark:border-zinc-700 flex justify-between items-center mr-[52px] shadow-sm text-xs">
                   <div className="flex items-center gap-2 text-[#111B21] dark:text-[#E9EDEF] font-medium truncate">
@@ -8784,20 +9088,50 @@ export default function Chats({
                 </div>
               )}
               {replyTo && (
-                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border-l-4 border-[#00A884] flex justify-between items-center gap-2 mr-[52px] shadow-sm text-xs">
+                <div
+                  style={{
+                    backgroundColor: sentBubbleBg,
+                    color: sentBubbleText,
+                    borderLeftColor: sentBubbleIsLight ? 'rgba(17, 27, 33, 0.35)' : 'rgba(255, 255, 255, 0.78)',
+                  }}
+                  className="px-3 py-2 mb-2 rounded-xl border-l-4 flex justify-between items-center gap-2 mr-[52px] shadow-sm text-xs"
+                >
                   <div className="min-w-0 flex-1">
                     {renderReplyPreviewBody(
                       replyTo,
                       'composer',
-                      activeChat?.id ? `chat:${activeChat.id}` : undefined
+                      activeChat?.id ? `chat:${activeChat.id}` : undefined,
+                      sentBubbleIsLight,
+                      true
                     )}
                   </div>
-                  <button onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-white p-1 shrink-0 cursor-pointer">
+                  <button
+                    onClick={() => setReplyTo(null)}
+                    style={{ color: sentBubbleIsLight ? 'rgba(17, 27, 33, 0.72)' : 'rgba(255, 255, 255, 0.85)' }}
+                    className="hover:opacity-100 opacity-85 p-1 shrink-0 cursor-pointer"
+                  >
                     <X size={14} />
                   </button>
                 </div>
               )}
-              <div className="flex items-end gap-2 w-full">
+              {isRecording && (isRecordingLocked || recordingState === 'paused') ? (
+                <div className="-mx-2.5 -mb-2 -mt-1">
+                  <WhatsAppLockedRecordingPanel
+                    stream={recordingStream}
+                    recordingState={recordingState}
+                    duration={recordingDuration}
+                    isPreviewPlaying={isPreviewPlaying}
+                    previewCurrentTime={previewCurrentTime}
+                    onTogglePreviewPlay={handleTogglePreviewPlay}
+                    onSeekPreview={handleSeekPreview}
+                    onDelete={deleteRecordingAudio}
+                    onPause={pauseRecordingAudio}
+                    onResume={startRecordingAudio}
+                    onSend={stopRecordingAudio}
+                  />
+                </div>
+              ) : (
+              <div className="flex items-end gap-2 w-full relative">
                 <input 
                   type="file" 
                   ref={fileInputRef} 
@@ -8813,148 +9147,177 @@ export default function Chats({
                   onChange={handleAttachmentUpload}
                   multiple
                 />
+                <input 
+                  type="file" 
+                  ref={audioInputRef} 
+                  className="hidden" 
+                  accept="audio/*"
+                  onChange={handleAttachmentUpload}
+                  multiple
+                />
                 
-                <div className="flex-1 bg-[#FFFFFF] dark:bg-[#2A3942] border border-black/5 dark:border-white/5 shadow-sm overflow-hidden flex items-center relative rounded-3xl min-h-[44px] px-1.5 box-border">
-                {!isRecording && (
-                  <button onClick={() => fileInputRef.current?.click()} className="w-9 h-9 flex items-center justify-center text-[#54656F] hover:text-zinc-800 dark:text-[#8696A0] dark:hover:text-zinc-200 shrink-0 rounded-full" title="Auto-fill File Payload">
-                    <Paperclip size={19} />
-                  </button>
-                )}
-                {!isRecording && (
-                  <button onClick={() => mediaInputRef.current?.click()} className="w-9 h-9 flex items-center justify-center text-[#54656F] hover:text-zinc-800 dark:text-[#8696A0] dark:hover:text-zinc-200 shrink-0 rounded-full" title="Select Image or Video">
-                    <Image size={19} />
-                  </button>
-                )}
-                
+                {/* WhatsApp Rounded Pill Message Input */}
+                <div className="flex-1 bg-[#FFFFFF] dark:bg-[#11171B] border border-black/5 dark:border-white/10 shadow-[0_1px_2px_rgba(0,0,0,0.2)] overflow-hidden flex items-end relative rounded-[26px] min-h-[46px] px-2 box-border">
                 {isRecording ? (
-                  <div className="flex-1 flex items-center justify-between gap-3 px-3 py-1.5 bg-red-50 dark:bg-red-950/20 rounded-2xl">
-                    <div className="flex items-center gap-3">
-                      <button 
-                        onClick={deleteRecordingAudio} 
-                        className="p-1.5 text-zinc-400 hover:text-red-500 hover:bg-red-100 dark:hover:bg-red-900/40 rounded-full transition-colors cursor-pointer"
-                        title="Delete Recording"
-                      >
-                        <Trash2 size={18} />
-                      </button>
-
-                      {recordingState === 'recording' ? (
-                        <div className="flex items-center gap-2">
-                          <AudioRecordingVisualizer stream={recordingStream} isRecording={isRecording} />
-                          <span className="text-xs font-bold font-mono text-red-500 tabular-nums">
-                            {Math.floor(recordingDuration / 60)}:{(recordingDuration % 60).toString().padStart(2, '0')}
-                          </span>
-                          <motion.div 
-                            className="flex items-center gap-1 text-zinc-400 dark:text-zinc-500 text-[10px] ml-2 select-none pointer-events-none"
-                            animate={{ x: [0, -4, 0] }}
-                            transition={{ repeat: Infinity, duration: 1.5 }}
-                          >
-                            <ChevronLeft size={12} className="animate-pulse text-red-500/80" />
-                            <span className="font-semibold hidden sm:inline">Slide button left to cancel</span>
-                          </motion.div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
-                            {Math.floor(recordingDuration / 60)}:{(recordingDuration % 60).toString().padStart(2, '0')}
-                          </span>
-                          {recordedBlobs.length > 0 && (
-                            <div className="flex items-center gap-1.5 bg-zinc-200/60 dark:bg-zinc-800 px-2 py-1 rounded-full">
-                              <button 
-                                onClick={handleTogglePreviewPlay} 
-                                className="w-6 h-6 rounded-full bg-white dark:bg-zinc-700 hover:bg-zinc-100 flex items-center justify-center text-zinc-700 dark:text-zinc-200 shadow-sm cursor-pointer"
-                                title="Play Preview"
-                              >
-                                {isPreviewPlaying ? <Pause size={10} fill="currentColor" /> : <Play size={10} className="ml-0.5" fill="currentColor" />}
-                              </button>
-                              {isPreviewPlaying && (
-                                <span className="text-[9px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                                  {Math.floor(previewCurrentTime / 60)}:{(Math.floor(previewCurrentTime) % 60).toString().padStart(2, '0')}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center">
-                      {recordingState === 'recording' ? (
-                        <button 
-                          onClick={pauseRecordingAudio} 
-                          className="p-1.5 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-full transition-colors cursor-pointer"
-                          title="Pause Recording"
-                        >
-                          <Pause size={18} />
-                        </button>
-                      ) : (
-                        <button 
-                          onClick={startRecordingAudio} 
-                          className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-full transition-all animate-pulse cursor-pointer"
-                          title="Resume Recording"
-                        >
-                          <Mic size={18} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <textarea 
-                    autoComplete="off"
-                    ref={messageInputRef}
-                    value={messageText}
-                    onChange={(e) => {
-                      setMessageText(e.target.value);
-                      handleLocalUserTyping();
-                    }}
-                    placeholder="Message"
-                    className="block flex-1 bg-transparent resize-none max-h-24 min-h-[42px] px-2 py-[11px] text-[13.5px] leading-[20px] text-[#111B21] dark:text-[#E9EDEF] focus:outline-none placeholder-[#667781] dark:placeholder-[#8696A0]"
-                    rows={1}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        handleSendMessage();
-                      }
-                    }}
+                  <WhatsAppSlideCancelBar
+                    dragOffsetX={micDragOffsetX}
+                    duration={recordingDuration}
                   />
+                ) : (
+                  <>
+                    <textarea 
+                      autoComplete="off"
+                      ref={messageInputRef}
+                      value={messageText}
+                      onChange={(e) => {
+                        setMessageText(e.target.value);
+                        handleLocalUserTyping();
+                      }}
+                      placeholder="Message"
+                      className="block flex-1 bg-transparent resize-none max-h-28 min-h-[44px] pl-3 pr-1 py-[11px] text-[15px] leading-[22px] text-[#111B21] dark:text-[#E9EDEF] focus:outline-none placeholder-[#667781] dark:placeholder-[#8696A0]"
+                      rows={1}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendMessage();
+                        }
+                      }}
+                    />
+
+                    {/* WhatsApp Paperclip Attachment Button */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setShowAttachmentSheet((prev) => !prev);
+                      }}
+                      className="w-9 h-9 mb-[3px] flex items-center justify-center text-[#54656F] hover:text-zinc-900 dark:text-[#8696A0] dark:hover:text-zinc-100 shrink-0 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer -rotate-45"
+                      title="Attach"
+                      aria-label="Attach files or media"
+                    >
+                      <Paperclip size={21} />
+                    </button>
+
+                    {/* WhatsApp Camera Button (hidden when user is typing, just like WhatsApp) */}
+                    {messageText.trim().length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setShowAttachmentSheet(false);
+                          setShowCameraModal(true);
+                        }}
+                        className="w-9 h-9 mb-[3px] flex items-center justify-center text-[#54656F] hover:text-zinc-900 dark:text-[#8696A0] dark:hover:text-zinc-100 shrink-0 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                        title="Camera"
+                        aria-label="Open camera to take photo or video"
+                      >
+                        <Camera size={21} />
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
               
               {messageText.trim().length > 0 ? (
                 <button 
                   onClick={handleSendMessage}
-                  style={{ backgroundColor: chatThemeColor }}
-                  className="w-11 h-11 flex items-center justify-center shrink-0 transition-opacity rounded-full shadow-sm text-white hover:opacity-90 active:scale-95 cursor-pointer"
+                  style={{ backgroundColor: sentBubbleBg, color: sentBubbleText }}
+                  className="w-[46px] h-[46px] hover:brightness-110 flex items-center justify-center shrink-0 transition-all rounded-full shadow-md active:scale-95 cursor-pointer"
                   title="Send Message"
+                  aria-label="Send message"
                 >
-                  <Send size={18} className="ml-0.5" />
+                  <WhatsAppSendIcon className="w-[21px] h-[21px] ml-0.5" />
                 </button>
               ) : (
-                <motion.div 
-                  drag={isRecording && recordingState === 'recording' ? "x" : false}
-                  dragConstraints={{ left: -140, right: 0 }}
-                  dragElastic={0.05}
-                  onDragEnd={(event, info) => {
-                    if (info.offset.x < -100) {
-                      deleteRecordingAudio();
+                <div className="relative shrink-0">
+                  <AnimatePresence>
+                    {isRecording && !isRecordingLocked && (
+                      <WhatsAppLockPill
+                        dragOffsetX={micDragOffsetX}
+                        dragOffsetY={micDragOffsetY}
+                        duration={recordingDuration}
+                      />
+                    )}
+                  </AnimatePresence>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {}
+                      micHoldStartRef.current = { x: e.clientX, y: e.clientY, time: Date.now() };
+                      micLockedDuringDragRef.current = false;
+                      micCancelledDuringDragRef.current = false;
+                      setMicDragOffsetX(0);
+                      setMicDragOffsetY(0);
+                      if (!isRecording) {
+                        startRecordingAudio();
+                      }
+                    }}
+                    onPointerMove={(e) => {
+                      const start = micHoldStartRef.current;
+                      if (!start || micLockedDuringDragRef.current || micCancelledDuringDragRef.current) return;
+                      const dx = Math.min(0, e.clientX - start.x);
+                      const dy = Math.min(0, e.clientY - start.y);
+                      setMicDragOffsetX(dx);
+                      setMicDragOffsetY(dy);
+
+                      if (dy <= -65) {
+                        micLockedDuringDragRef.current = true;
+                        setIsRecordingLocked(true);
+                        setMicDragOffsetX(0);
+                        setMicDragOffsetY(0);
+                        triggerHaptic('medium');
+                      } else if (dx <= -100) {
+                        micCancelledDuringDragRef.current = true;
+                        deleteRecordingAudio();
+                      }
+                    }}
+                    onPointerUp={() => {
+                      const start = micHoldStartRef.current;
+                      micHoldStartRef.current = null;
+                      setMicDragOffsetX(0);
+                      setMicDragOffsetY(0);
+                      if (micCancelledDuringDragRef.current || micLockedDuringDragRef.current) return;
+                      const heldMs = start ? Date.now() - start.time : 0;
+                      // Short tap opens hands-free locked recorder panel; long hold sends on release
+                      if (heldMs < 320) {
+                        setIsRecordingLocked(true);
+                      } else if (isRecording) {
+                        stopRecordingAudio();
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      micHoldStartRef.current = null;
+                      setMicDragOffsetX(0);
+                      setMicDragOffsetY(0);
+                    }}
+                    style={
+                      isRecording && !isRecordingLocked
+                        ? {
+                            backgroundColor: sentBubbleBg,
+                            color: sentBubbleText,
+                            boxShadow: `0 0 0 6px ${sentBubbleBg}44`,
+                            transform: `translate(${Math.max(-96, micDragOffsetX)}px, ${Math.max(-56, micDragOffsetY)}px) scale(1.18)`,
+                          }
+                        : {
+                            backgroundColor: sentBubbleBg,
+                            color: sentBubbleText,
+                          }
                     }
-                  }}
-                  onClick={() => {
-                    if (isRecording) {
-                      stopRecordingAudio();
-                    } else {
-                      startRecordingAudio();
-                    }
-                  }}
-                  style={isRecording ? undefined : { backgroundColor: chatThemeColor }}
-                  className={`w-11 h-11 flex items-center justify-center shrink-0 transition-all rounded-full shadow-sm cursor-pointer select-none touch-none ${
-                    isRecording ? 'bg-red-500 text-white animate-pulse' : 'text-white hover:opacity-90 active:scale-95'
-                  }`}
-                  title={isRecording ? "Send / Slide left to cancel" : "Record Voice Note"}
-                >
-                  {isRecording ? <Send size={18} className="ml-0.5" /> : <Mic size={19} />}
-                </motion.div>
+                    className={`w-[46px] h-[46px] flex items-center justify-center shrink-0 transition-[filter,box-shadow] rounded-full shadow-md cursor-pointer select-none touch-none ${
+                      isRecording ? '' : 'hover:brightness-110 active:scale-95'
+                    }`}
+                    title="Hold to record, slide left to cancel, pull up to lock"
+                    aria-label="Record voice note"
+                  >
+                    <Mic size={21} />
+                  </button>
+                </div>
               )}
               </div>
+              )}
             </div>
 
             {/* WhatsApp-style Chat Information Overlay (Groups & Non-Groups) */}
@@ -9908,15 +10271,20 @@ export default function Chats({
                   <div className={`mb-1.5 px-2.5 py-1.5 border-l-[3px] rounded-lg text-xs max-w-full ${
                     overlayMsg.isMe
                       ? sentBubbleIsLight
-                        ? 'bg-black/[0.06] border-[#00A884] text-[#111B21]'
-                        : 'bg-black/15 border-white/80 text-white'
-                      : 'bg-[#F0F2F5] dark:bg-[#182229] border-[#00A884] text-[#54656F] dark:text-[#8696A0]'
+                        ? 'bg-black/[0.06] border-[#111B21]/35 text-[#111B21]'
+                        : 'bg-black/15 border-white/75 text-white'
+                      : hasCustomReceivedBg
+                      ? receivedBubbleIsLight
+                        ? 'bg-black/[0.06] border-[#111B21]/35 text-[#111B21]'
+                        : 'bg-black/15 border-white/75 text-white'
+                      : 'bg-[#F0F2F5] dark:bg-[#182229] border-[#54656F]/45 dark:border-[#8696A0]/55 text-[#111B21] dark:text-[#E9EDEF]'
                   }`}>
                     {renderReplyPreviewBody(
                       overlayMsg.replyTo,
                       overlayMsg.isMe ? 'outgoing' : 'incoming',
                       activeChat?.id ? `chat:${activeChat.id}` : undefined,
-                      overlayMsg.isMe ? sentBubbleIsLight : false
+                      overlayMsg.isMe ? sentBubbleIsLight : receivedBubbleIsLight,
+                      overlayMsg.isMe || hasCustomReceivedBg
                     )}
                   </div>
                 )}
@@ -9934,24 +10302,49 @@ export default function Chats({
                     )}
                   </div>
                 ) : (
-                  overlayMsg.type === 'text' && overlayMsg.text && (
-                    <p
-                      style={{ color: overlayBubbleTextColor }}
-                      className="text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap"
-                    >
-                      {renderMessageTextWithLinks(overlayMsg.text, overlayBubbleIsLight)}
-                    </p>
-                  )
+                  overlayMsg.type === 'text' && overlayMsg.text && (() => {
+                    const allLinks = extractAllUrls(overlayMsg.text);
+                    return (
+                      <div className="flex flex-col">
+                        {allLinks.map((linkUrl, linkIdx) => (
+                          <div key={`ov-${linkUrl}-${linkIdx}`}>
+                            <LinkPreviewCard
+                              url={linkUrl}
+                              isLightBg={overlayBubbleIsLight}
+                            />
+                          </div>
+                        ))}
+                        <p
+                          style={{ color: overlayBubbleTextColor }}
+                          className="text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap"
+                        >
+                          {renderMessageTextWithLinks(overlayMsg.text, overlayBubbleIsLight)}
+                        </p>
+                      </div>
+                    );
+                  })()
                 )}
                                 
-                {overlayMsg.type === 'audio' && !overlayMsg.attachments?.length && (
-                  <VoicePlayer mediaUrl={overlayMsg.mediaUrl} duration={overlayMsg.duration} scope={activeChat?.id ? `chat:${activeChat.id}` : undefined} />
-                )}
+                {overlayMsg.type === 'audio' && !overlayMsg.attachments?.length && (() => {
+                  const { avatarUrl: senderAvatar, initials } = resolveVoiceSenderInfo(overlayMsg);
+                  return (
+                    <VoicePlayer
+                      mediaUrl={overlayMsg.mediaUrl}
+                      duration={overlayMsg.duration}
+                      scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
+                      isMe={overlayMsg.isMe}
+                      isLightBg={overlayBubbleIsLight}
+                      avatarUrl={senderAvatar}
+                      senderInitials={initials}
+                      playedKey={`vn:${overlayMsg.id}:${overlayMsg.mediaUrl || ''}`}
+                    />
+                  );
+                })()}
 
                 <div style={{ color: overlayBubbleMutedColor }} className="flex items-center justify-end gap-1 mt-1 select-none">
                   <p className="text-[10px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{overlayMsg.time}</p>
                   {overlayMsg.isMe && (
-                    <CheckCheck size={13} className={`${getMessageTickColor(overlayMsg)} shrink-0`} />
+                    <CheckCheck size={13} className={`${getMessageTickColor(overlayMsg, overlayBubbleIsLight)} shrink-0`} />
                   )}
                 </div>
               </div>
@@ -10138,136 +10531,215 @@ export default function Chats({
         )}
       </AnimatePresence>
 
-      {/* Floating Action Notification Toasts */}
-      <AnimatePresence>
-        {toastMessage && (
-          <motion.div 
-            initial={{ opacity: 0, y: 15, x: "-50%" }}
-            animate={{ opacity: 1, y: 0, x: "-50%" }}
-            exit={{ opacity: 0, y: 15, x: "-50%" }}
-            className="fixed bottom-24 left-1/2 -translate-x-1/2 bg-zinc-900 border border-zinc-800 text-white text-[11px] uppercase tracking-widest font-black px-4 py-2 rounded-full shadow-2xl z-[200]"
-          >
-            {toastMessage}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Full-Viewport Media Carousel Modal — Smooth horizontal drag carousel + silky swipe-down dismiss on images & videos */}
+      {overlayMessage && (() => {
+        const slides = previewItems.length > 0 ? previewItems : [overlayMessage];
+        const safeActiveIdx = Math.max(0, Math.min(slides.length - 1, previewIndex));
+        const backdropAlpha = isDismissingPreview
+          ? 0
+          : Math.max(0.18, 1 - Math.abs(previewDragY) / 380);
+        const mediaOpacity = isDismissingPreview
+          ? 0
+          : Math.max(0.4, 1 - Math.abs(previewDragY) / 560);
+        const dismissScale = isDismissingPreview
+          ? 0.82
+          : Math.max(0.84, 1 - previewDragY / 1000);
+        return (
+          <div
+            className="absolute inset-0 z-[115] flex flex-col select-none touch-none overflow-hidden"
+            style={{
+              backgroundColor: isAppDark
+                ? `rgba(0, 0, 0, ${backdropAlpha})`
+                : `rgba(250, 250, 250, ${backdropAlpha})`,
+              transition: isPreviewDragging ? 'none' : 'background-color 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+            onPointerDown={(e) => {
+              if (isDismissingPreview) return;
+              if ((e.target as HTMLElement)?.closest('button, [role="slider"], input')) return;
+              previewTouchStartRef.current = { x: e.clientX, y: e.clientY };
+              previewGestureAxisRef.current = null;
+              setIsPreviewDragging(true);
+            }}
+            onPointerMove={(e) => {
+              if (isDismissingPreview) return;
+              const start = previewTouchStartRef.current;
+              if (!start) return;
+              const dx = e.clientX - start.x;
+              const dy = e.clientY - start.y;
 
-      {/* Redesigned Full-Viewport Media Preview Modal */}
-      {overlayMessage && (
-        <div className="absolute inset-0 z-[115] bg-zinc-50 dark:bg-black flex flex-col select-none">
-          {/* Minimal Floating Top Bar */}
-          <div className="absolute top-0 left-0 right-0 z-[102] flex items-center justify-between px-3 py-2.5 bg-gradient-to-b from-white/85 via-white/45 to-transparent dark:from-black/75 dark:via-black/35 dark:to-transparent pointer-events-none">
-            <button
-              type="button"
-              onClick={() => setOverlayMessage(null)}
-              aria-label="Close preview"
-              className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center shadow-sm transition-colors cursor-pointer"
-            >
-              <X size={22} />
-            </button>
+              if (!previewGestureAxisRef.current && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+                previewGestureAxisRef.current = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x';
+              }
 
-            {previewItems.length > 1 && (
-              <span className="text-xs font-semibold tabular-nums text-zinc-900 dark:text-white bg-white/80 dark:bg-black/50 border border-black/10 dark:border-white/15 px-3 py-1.5 rounded-full backdrop-blur-md shadow-sm">
-                {previewIndex + 1} / {previewItems.length}
-              </span>
-            )}
+              if (previewGestureAxisRef.current === 'y') {
+                setPreviewDragY(Math.max(0, dy));
+                setPreviewDragX(0);
+              } else if (previewGestureAxisRef.current === 'x') {
+                const atStart = safeActiveIdx === 0 && dx > 0;
+                const atEnd = safeActiveIdx === slides.length - 1 && dx < 0;
+                setPreviewDragX(atStart || atEnd ? dx * 0.28 : dx);
+                setPreviewDragY(0);
+              }
+            }}
+            onPointerUp={() => {
+              if (isDismissingPreview) return;
+              const dx = previewDragX;
+              const dy = previewDragY;
+              const axis = previewGestureAxisRef.current;
+              previewTouchStartRef.current = null;
+              previewGestureAxisRef.current = null;
+              setIsPreviewDragging(false);
 
-            <button
-              type="button"
-              onClick={() => handleDownloadPreviewItem(overlayMessage)}
-              disabled={isDownloadingPreview || !overlayMessage.mediaUrl}
-              aria-label="Download media"
-              title="Download"
-              className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center shadow-sm transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isDownloadingPreview ? (
-                <LoaderCircle size={19} className="animate-spin text-[#00A884]" />
-              ) : (
-                <Download size={20} />
-              )}
-            </button>
-          </div>
+              if (axis === 'y' && dy > 85) {
+                triggerHaptic('light');
+                setIsDismissingPreview(true);
+                setPreviewDragX(0);
+                setPreviewDragY(Math.max(window.innerHeight * 0.85, 720));
+                if (previewDismissTimerRef.current) {
+                  window.clearTimeout(previewDismissTimerRef.current);
+                }
+                previewDismissTimerRef.current = window.setTimeout(() => {
+                  setOverlayMessage(null);
+                  setIsDismissingPreview(false);
+                  setPreviewDragX(0);
+                  setPreviewDragY(0);
+                  previewDismissTimerRef.current = null;
+                }, 250);
+                return;
+              }
 
-          {/* Previous Arrow — dark in light theme, white in dark theme */}
-          {previewItems.length > 1 && previewIndex > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                const prevIdx = previewIndex - 1;
-                setPreviewIndex(prevIdx);
-                setOverlayMessage(previewItems[prevIdx]);
-              }}
-              aria-label="Previous item"
-              className="absolute left-3 top-1/2 -translate-y-1/2 z-[102] min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/55 hover:bg-white dark:hover:bg-black/75 border border-black/10 dark:border-white/15 text-zinc-900 dark:text-white flex items-center justify-center shadow-md backdrop-blur-md transition-all active:scale-95 cursor-pointer"
-            >
-              <ChevronLeft size={28} />
-            </button>
-          )}
+              setPreviewDragX(0);
+              setPreviewDragY(0);
 
-          {/* Next Arrow — dark in light theme, white in dark theme */}
-          {previewItems.length > 1 && previewIndex < previewItems.length - 1 && (
-            <button
-              type="button"
-              onClick={() => {
-                const nextIdx = previewIndex + 1;
+              if (axis === 'x' && dx < -50 && slides.length > 1 && safeActiveIdx < slides.length - 1) {
+                const nextIdx = safeActiveIdx + 1;
                 setPreviewIndex(nextIdx);
-                setOverlayMessage(previewItems[nextIdx]);
+                setOverlayMessage(slides[nextIdx]);
+              } else if (axis === 'x' && dx > 50 && slides.length > 1 && safeActiveIdx > 0) {
+                const prevIdx = safeActiveIdx - 1;
+                setPreviewIndex(prevIdx);
+                setOverlayMessage(slides[prevIdx]);
+              }
+            }}
+            onPointerCancel={() => {
+              if (isDismissingPreview) return;
+              previewTouchStartRef.current = null;
+              previewGestureAxisRef.current = null;
+              setIsPreviewDragging(false);
+              setPreviewDragX(0);
+              setPreviewDragY(0);
+            }}
+          >
+            {/* Minimal Floating Top Bar — fades out smoothly when dragging/dismissing */}
+            <div
+              className="absolute top-0 left-0 right-0 z-[102] flex flex-col items-center px-3 pt-2 pb-2.5 bg-gradient-to-b from-white/75 via-white/30 to-transparent dark:from-black/75 dark:via-black/30 dark:to-transparent pointer-events-none"
+              style={{
+                opacity: isDismissingPreview ? 0 : Math.max(0, 1 - previewDragY / 180),
+                transition: isPreviewDragging ? 'none' : 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
-              aria-label="Next item"
-              className="absolute right-3 top-1/2 -translate-y-1/2 z-[102] min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/55 hover:bg-white dark:hover:bg-black/75 border border-black/10 dark:border-white/15 text-zinc-900 dark:text-white flex items-center justify-center shadow-md backdrop-blur-md transition-all active:scale-95 cursor-pointer"
             >
-              <ChevronLeft size={28} className="rotate-180" />
-            </button>
-          )}
+              <div className="w-10 h-1 rounded-full bg-zinc-400/70 dark:bg-white/40 mb-2" />
+              <div className="w-full flex items-center justify-between">
+                <div className="w-[44px]" />
 
-          {/* Full-Bleed Aspect-Ratio Media Content (No filename for images/videos) */}
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
-            {overlayMessage.type === 'image' && overlayMessage.mediaUrl ? (
-              <AuthImage
-                src={overlayMessage.mediaUrl}
-                fileName={overlayMessage.fileName}
-                priority={FilePriority.CRITICAL}
-                scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
-                alt="Image preview"
-                className="w-full h-full object-contain"
-              />
-            ) : overlayMessage.type === 'video' && overlayMessage.mediaUrl ? (
-              <WhatsAppVideoPlayer
-                src={overlayMessage.mediaUrl}
-                fileName={overlayMessage.fileName}
-                contentType={overlayMessage.contentType}
-                priority={FilePriority.CRITICAL}
-                scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
-                autoPlay
-                className="w-full h-full"
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-5">
-                <FileTypeDisplay
-                  fileName={overlayMessage.fileName || 'Document'}
-                  contentType={overlayMessage.contentType}
-                  fileSize={overlayMessage.fileSize}
-                />
-                {overlayMessage.mediaUrl && (
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadPreviewItem(overlayMessage)}
-                    disabled={isDownloadingPreview}
-                    className="min-h-[44px] px-5 py-2.5 rounded-full bg-[#00A884] hover:bg-[#019676] text-white text-sm font-semibold flex items-center gap-2 shadow-md transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    {isDownloadingPreview ? (
-                      <LoaderCircle size={16} className="animate-spin" />
-                    ) : (
-                      <Download size={16} />
-                    )}
-                    <span>Download</span>
-                  </button>
+                {slides.length > 1 ? (
+                  <span className="text-xs font-semibold tabular-nums text-zinc-900 dark:text-white bg-white/80 dark:bg-black/50 border border-black/10 dark:border-white/15 px-3 py-1.5 rounded-full backdrop-blur-md shadow-sm">
+                    {safeActiveIdx + 1} / {slides.length}
+                  </span>
+                ) : (
+                  <span />
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => handleDownloadPreviewItem(slides[safeActiveIdx])}
+                  disabled={isDownloadingPreview || !slides[safeActiveIdx]?.mediaUrl}
+                  aria-label="Download media"
+                  title="Download"
+                  className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-white/80 dark:bg-black/50 hover:bg-white dark:hover:bg-black/70 text-zinc-900 dark:text-white border border-black/10 dark:border-white/15 backdrop-blur-md flex items-center justify-center shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isDownloadingPreview ? (
+                    <LoaderCircle size={19} className="animate-spin text-[#00A884]" />
+                  ) : (
+                    <Download size={20} />
+                  )}
+                </button>
               </div>
-            )}
+            </div>
+
+            {/* Smooth Manual Sliding Carousel Track */}
+            <div className="flex-1 min-h-0 w-full overflow-hidden">
+              <div
+                className="flex h-full w-full will-change-transform"
+                style={{
+                  opacity: mediaOpacity,
+                  transform: `translate3d(calc(-${safeActiveIdx * 100}% + ${previewDragX}px), ${previewDragY}px, 0) scale(${dismissScale})`,
+                  transition: isPreviewDragging
+                    ? 'none'
+                    : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+              >
+                {slides.map((item, idx) => {
+                  const shouldRender = Math.abs(idx - safeActiveIdx) <= 1;
+                  const isActiveSlide = idx === safeActiveIdx;
+                  return (
+                    <div
+                      key={`${item.mediaUrl || item.fileName || 'slide'}-${idx}`}
+                      className="w-full h-full shrink-0 flex items-center justify-center px-0 overflow-hidden"
+                    >
+                      {!shouldRender ? null : item.type === 'image' && item.mediaUrl ? (
+                        <AuthImage
+                          src={item.mediaUrl}
+                          fileName={item.fileName}
+                          priority={isActiveSlide ? FilePriority.CRITICAL : FilePriority.NORMAL}
+                          scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
+                          alt="Image preview"
+                          className="w-full h-full object-contain pointer-events-none"
+                        />
+                      ) : item.type === 'video' && item.mediaUrl ? (
+                        <WhatsAppVideoPlayer
+                          src={item.mediaUrl}
+                          fileName={item.fileName}
+                          contentType={item.contentType}
+                          priority={isActiveSlide ? FilePriority.CRITICAL : FilePriority.NORMAL}
+                          scope={activeChat?.id ? `chat:${activeChat.id}` : undefined}
+                          autoPlay={isActiveSlide}
+                          isActive={isActiveSlide}
+                          allowParentSwipe
+                          className="w-full h-full"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center gap-5">
+                          <FileTypeDisplay
+                            fileName={item.fileName || 'Document'}
+                            contentType={item.contentType}
+                            fileSize={item.fileSize}
+                          />
+                          {item.mediaUrl && (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadPreviewItem(item)}
+                              disabled={isDownloadingPreview}
+                              className="min-h-[44px] px-5 py-2.5 rounded-full bg-[#00A884] hover:bg-[#019676] text-white text-sm font-semibold flex items-center gap-2 shadow-md transition-colors cursor-pointer disabled:opacity-60"
+                            >
+                              {isDownloadingPreview ? (
+                                <LoaderCircle size={16} className="animate-spin" />
+                              ) : (
+                                <Download size={16} />
+                              )}
+                              <span>Download</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
         </>
       )}
 

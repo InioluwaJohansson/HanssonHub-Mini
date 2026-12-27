@@ -1,13 +1,14 @@
 
 const DB_NAME = 'HanssonHubDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   MESSAGES: 'messages',
   CHATS: 'chats',
   LOGS: 'logs',
   CAMERAS: 'cameras',
-  SETTINGS: 'settings'
+  SETTINGS: 'settings',
+  MEDIA_CACHE: 'media_cache'
 };
 
 export const initDB = (): Promise<IDBDatabase> => {
@@ -34,6 +35,10 @@ export const initDB = (): Promise<IDBDatabase> => {
       }
       if (!db.objectStoreNames.contains(STORES.SETTINGS)) {
         db.createObjectStore(STORES.SETTINGS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORES.MEDIA_CACHE)) {
+        const mediaStore = db.createObjectStore(STORES.MEDIA_CACHE, { keyPath: 'key' });
+        mediaStore.createIndex('lastAccessed', 'lastAccessed', { unique: false });
       }
     };
   });
@@ -68,6 +73,17 @@ export const getAllData = async (storeName: string) => {
     const store = transaction.objectStore(storeName);
     const request = store.getAll();
     request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+export const deleteData = async (storeName: string, key: any) => {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(storeName, 'readwrite');
+    const store = transaction.objectStore(storeName);
+    const request = store.delete(key);
+    request.onsuccess = () => resolve(true);
     request.onerror = () => reject(request.error);
   });
 };

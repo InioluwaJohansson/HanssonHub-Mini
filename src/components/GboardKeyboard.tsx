@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
   Grid2x2,
+  Settings,
 } from 'lucide-react';
 import { useKeyboard } from '../context/KeyboardContext';
 import { triggerHaptic } from '../utils/haptics';
@@ -263,6 +264,7 @@ export function GboardKeyboard({
   const {
     isOpen,
     actionType,
+    showNumberRow,
     showKeyBorders,
     clipboardEnabled,
     emojiEnabled,
@@ -280,7 +282,10 @@ export function GboardKeyboard({
     pressEnter: ctxPressEnter,
     closeKeyboard,
     syncSystemClipboard,
+    setKeyboardHeight,
   } = useKeyboard();
+
+  const boardRef = useRef<HTMLDivElement | null>(null);
 
   const [mode, setMode] = useState<KeyboardMode>('letters');
   const [shift, setShift] = useState<ShiftState>('off');
@@ -422,6 +427,28 @@ export function GboardKeyboard({
       setMode('letters');
     }
   }, [activeVisible]);
+
+  // Measure actual keyboard height so disabling Number Row leaves zero dark empty gap
+  useEffect(() => {
+    if (preview) return;
+    if (!isOpen) {
+      setKeyboardHeight(0);
+      return;
+    }
+    const el = boardRef.current;
+    if (!el) return;
+
+    const report = () => {
+      setKeyboardHeight(Math.ceil(el.getBoundingClientRect().height));
+    };
+    report();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(report) : null;
+    ro?.observe(el);
+    return () => {
+      ro?.disconnect();
+      setKeyboardHeight(0);
+    };
+  }, [preview, isOpen, showNumberRow, mode, setKeyboardHeight]);
 
   useEffect(() => {
     if (mode === 'clipboard' && !clipboardEnabled) {
@@ -827,6 +854,7 @@ export function GboardKeyboard({
 
   const boardContent = (
     <div
+      ref={preview ? undefined : boardRef}
       data-gboard-keyboard={preview ? undefined : 'true'}
       onMouseDown={(e) => {
         if (!preview) e.preventDefault();
@@ -953,6 +981,25 @@ export function GboardKeyboard({
               <Smile size={17} />
             </button>
           )}
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              triggerHaptic('light');
+              if (!preview) {
+                closeKeyboard();
+                window.dispatchEvent(new CustomEvent('open_keyboard_settings'));
+              }
+            }}
+            style={{ color: keyText }}
+            className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+            title="Keyboard settings"
+            aria-label="Keyboard settings"
+          >
+            <Settings size={17} />
+          </button>
 
           {/* Glide Word Alternatives Strip (appears right after a glide stroke) */}
           {glideSuggestion && glideSuggestion.candidates.length > 0 && (
@@ -1171,7 +1218,7 @@ export function GboardKeyboard({
         /* Main Keys Area (Letters / Symbols) */
         <div className={`relative z-10 flex flex-col ${preview ? 'gap-[5px] px-1.5 pt-1.5 pb-1.5' : 'gap-[7px] px-1.5 pt-2 pb-2'} max-w-2xl mx-auto`}>
           {/* Row 0: Dedicated Number Row */}
-          {mode === 'letters' && (
+          {mode === 'letters' && showNumberRow && (
             <div className="flex items-center gap-[5px]">
               {NUMBER_ROW.map((num, idx) => (
                 <button

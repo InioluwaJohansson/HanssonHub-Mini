@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Fingerprint, Shield, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, ChevronRight, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Keyboard, Plus, Trash2, ImagePlus } from 'lucide-react';
+import { Fingerprint, Shield, ShieldCheck, Settings as SettingsIcon, KeyRound, Lock, X, LoaderCircle, CheckCircle, Moon, Sun, Globe, Check, Bell, ChevronLeft, ChevronRight, Palette, Copy, Clock, Download, Smartphone, ShieldAlert, LogOut, Monitor, Laptop, Volume2, VolumeX, Vibrate, Keyboard, Plus, Trash2, ImagePlus, User } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   isBiometricAvailable,
@@ -55,6 +55,7 @@ import {
   getKeyboardThemeImage,
   saveKeyboardThemeImage,
 } from '../utils/keyboardPreferences';
+import { AuthImage } from '../components/AuthMedia';
 
 function ModalInput({
   label,
@@ -251,16 +252,33 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     }
   };
 
-  const [settingsPage, setSettingsPage] = useState<'main' | 'appearance' | 'sounds' | 'account' | 'keyboard'>('main');
+  const [settingsPage, setSettingsPage] = useState<'main' | 'appearance' | 'sounds' | 'account' | 'keyboard'>(() => {
+    try {
+      const target = sessionStorage.getItem('open_settings_subpage');
+      if (target === 'keyboard') {
+        sessionStorage.removeItem('open_settings_subpage');
+        return 'keyboard';
+      }
+    } catch {}
+    return 'main';
+  });
   const [globalTheme, setGlobalTheme] = useState(() => getGlobalChatTheme());
 
   useEffect(() => {
     const syncTheme = () => setGlobalTheme(getGlobalChatTheme());
+    const openKeyboardPage = () => {
+      try {
+        sessionStorage.removeItem('open_settings_subpage');
+      } catch {}
+      setSettingsPage('keyboard');
+    };
     window.addEventListener('chat_theme_updated', syncTheme);
     window.addEventListener('storage', syncTheme);
+    window.addEventListener('open_keyboard_settings', openKeyboardPage);
     return () => {
       window.removeEventListener('chat_theme_updated', syncTheme);
       window.removeEventListener('storage', syncTheme);
+      window.removeEventListener('open_keyboard_settings', openKeyboardPage);
     };
   }, []);
 
@@ -372,6 +390,8 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   const {
     enabled: gboardEnabled,
     setEnabled: setGboardEnabled,
+    showNumberRow,
+    setShowNumberRow,
     showKeyBorders,
     setShowKeyBorders,
     clipboardEnabled,
@@ -762,6 +782,98 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
             </button>
           </div>
 
+          {/* User Profile Card with Trust Badge, Name & Username */}
+          {(() => {
+            const fullName =
+              userDetails?.fullName ||
+              userDetails?.FullName ||
+              userDetails?.name ||
+              userDetails?.Name ||
+              [userDetails?.firstName || userDetails?.FirstName, userDetails?.lastName || userDetails?.LastName]
+                .filter(Boolean)
+                .join(' ')
+                .trim() ||
+              userDetails?.userName ||
+              userDetails?.UserName ||
+              userDetails?.username ||
+              'Account User';
+            const rawUsername =
+              userDetails?.userName ||
+              userDetails?.UserName ||
+              userDetails?.username ||
+              userDetails?.Username ||
+              '';
+            const displayUsername = rawUsername
+              ? rawUsername.startsWith('@')
+                ? rawUsername
+                : `@${rawUsername}`
+              : '';
+            const profileImgUrl =
+              userDetails?.imageUrl ||
+              userDetails?.ImageUrl ||
+              userDetails?.profileImageUrl ||
+              userDetails?.ProfileImageUrl ||
+              userDetails?.imgUrl ||
+              userDetails?.ImgUrl ||
+              '';
+            const initials = fullName
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((w: string) => w.charAt(0).toUpperCase())
+              .join('') || 'U';
+            return (
+              <div className="w-full bg-white dark:bg-zinc-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-zinc-800 flex items-center gap-4">
+                <div className="relative w-16 h-16 shrink-0">
+                  <div className="w-16 h-16 rounded-full overflow-hidden bg-indigo-100 dark:bg-indigo-950/60 border-2 border-white dark:border-zinc-800 shadow-sm flex items-center justify-center">
+                    {profileImgUrl ? (
+                      <AuthImage
+                        src={profileImgUrl}
+                        alt={fullName}
+                        className="w-full h-full object-cover"
+                        fallback={
+                          <span className="text-lg font-extrabold text-indigo-700 dark:text-indigo-300">
+                            {initials}
+                          </span>
+                        }
+                      />
+                    ) : initials ? (
+                      <span className="text-lg font-extrabold text-indigo-700 dark:text-indigo-300">
+                        {initials}
+                      </span>
+                    ) : (
+                      <User size={26} className="text-indigo-600 dark:text-indigo-300" />
+                    )}
+                  </div>
+                  <span
+                    className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 shadow-sm"
+                    title="Trusted account"
+                    aria-label="Trusted account badge"
+                  >
+                    <ShieldCheck size={14} strokeWidth={2.5} />
+                  </span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="font-bold text-slate-900 dark:text-zinc-100 text-base leading-tight truncate">
+                      {fullName}
+                    </p>
+                  </div>
+                  {displayUsername && (
+                    <p className="text-xs font-medium text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                      {displayUsername}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-1 mt-1.5">
+                    <ShieldCheck size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      Trusted Account
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Change Auth Code Card */}
           <button
             type="button"
@@ -972,6 +1084,30 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
                 className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${gboardEnabled ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
               >
                 <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${gboardEnabled ? 'left-7' : 'left-1'}`} />
+              </button>
+            </div>
+
+            <div className="h-px bg-slate-100 dark:bg-zinc-800 w-full" />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm">Numbers Row</p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Show a dedicated 1–0 number row above the letters
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showNumberRow}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowNumberRow(!showNumberRow);
+                }}
+                aria-label="Enable numbers row"
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer ${showNumberRow ? 'bg-blue-500' : 'bg-slate-300 dark:bg-zinc-700'}`}
+              >
+                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showNumberRow ? 'left-7' : 'left-1'}`} />
               </button>
             </div>
 

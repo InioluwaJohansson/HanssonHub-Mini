@@ -1,5 +1,6 @@
 import { getBaseUrl, getToken } from './api';
 import { getDeviceSessionHeaders } from './deviceInfo';
+import { getData, saveData, getAllData, deleteData, clearStore, STORES } from './db';
 
 export enum FilePriority {
   LOW = 10,
@@ -56,10 +57,94 @@ interface QueueTask {
 const MAX_CONCURRENT_NORMAL = 4;
 const MAX_CONCURRENT_TOTAL = 6;
 const MAX_CACHE_ITEMS = 160;
+const MAX_PERSISTED_ITEMS = 220;
+const MAX_PERSISTED_BYTES = 180 * 1024 * 1024; // 180 MB soft cap in IndexedDB
+const MAX_SINGLE_PERSIST_BYTES = 45 * 1024 * 1024; // Skip caching huge >45MB blobs
+
+interface PersistedMediaRecord {
+  key: string;
+  blob: Blob;
+  contentType: string;
+  size: number;
+  lastAccessed: number;
+  savedAt: number;
+}
 
 const blobCache = new Map<string, CachedBlobEntry>();
 const pendingTasks = new Map<string, QueueTask>();
 const fileLoadedListeners = new Set<(key: string, result: LoadedFileResult) => void>();
+
+// Use a stable cache key independent of dev tunnel hostname changes
+const getPersistentMediaKey = (endpointUrl: string): string => {
+  try {
+    const parsed = new URL(endpointUrl);
+    const fileId = parsed.searchParams.get('fileId');
+    if (fileId) return `fileId:${fileId}`;
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return endpointUrl;
+  }
+};
+
+const persistMediaBlob = async (endpointUrl: string, blob: Blob, contentType: string) => {
+  if (!blob || blob.size === 0 || blob.size > MAX_SINGLE_PERSIST_BYTES) return;
+  try {
+    const pKey = getPersistentMediaKey(endpointUrl);
+    const now = Date.now();
+    const record: PersistedMediaRecord = {
+      key: pKey,
+      blob,
+      contentType,
+      size: blob.size,
+      lastAccessed: now,
+      savedAt: now,
+    };
+    await saveData(STORES.MEDIA_CACHE, record);
+    // Prune older entries opportunistically in the background
+    prunePersistedMediaIfNeeded().catch(() => {});
+  } catch {
+    // Quota exceeded or IndexedDB unavailable — keep in-memory cache working
+  }
+};
+
+const readPersistedMediaBlob = async (endpointUrl: string): Promise<PersistedMediaRecord | null> => {
+  try {
+    const pKey = getPersistentMediaKey(endpointUrl);
+    const record = (await getData(STORES.MEDIA_CACHE, pKey)) as PersistedMediaRecord | undefined;
+    if (!record || !(record.blob instanceof Blob) || record.blob.size === 0) {
+      return null;
+    }
+    // Touch lastAccessed asynchronously
+    saveData(STORES.MEDIA_CACHE, { ...record, lastAccessed: Date.now() }).catch(() => {});
+    return record;
+  } catch {
+    return null;
+  }
+};
+
+let isPruningPersisted = false;
+const prunePersistedMediaIfNeeded = async () => {
+  if (isPruningPersisted) return;
+  isPruningPersisted = true;
+  try {
+    const all = (await getAllData(STORES.MEDIA_CACHE)) as PersistedMediaRecord[];
+    if (!Array.isArray(all) || all.length === 0) return;
+    let totalBytes = all.reduce((sum, rec) => sum + (rec.size || 0), 0);
+    if (all.length <= MAX_PERSISTED_ITEMS && totalBytes <= MAX_PERSISTED_BYTES) return;
+    all.sort((a, b) => (a.lastAccessed || 0) - (b.lastAccessed || 0));
+    let count = all.length;
+    for (const rec of all) {
+      if (count <= MAX_PERSISTED_ITEMS && totalBytes <= MAX_PERSISTED_BYTES) break;
+      await deleteData(STORES.MEDIA_CACHE, rec.key);
+      totalBytes -= rec.size || 0;
+      count -= 1;
+    }
+  } catch {
+    // ignore cleanup errors
+  } finally {
+    isPruningPersisted = false;
+  }
+};
 
 export const subscribeFileLoaded = (
   listener: (key: string, result: LoadedFileResult) => void
@@ -283,6 +368,42 @@ const runTask = async (task: QueueTask) => {
   if (!isCritical) activeNormalCount++;
 
   try {
+    // Check persistent IndexedDB cache before hitting the network (prevents re-fetching across sessions)
+    const persisted = await readPersistedMediaBlob(task.endpointUrl);
+    if (persisted) {
+      const resolvedType = inferContentType(persisted.contentType, task.contentType, task.fileName);
+      const typedBlob = persisted.blob.type === resolvedType
+        ? persisted.blob
+        : new Blob([persisted.blob], { type: resolvedType });
+      const blobUrl = URL.createObjectURL(typedBlob);
+      blobCache.set(task.key, {
+        blobUrl,
+        contentType: resolvedType,
+        size: typedBlob.size,
+        lastAccessed: Date.now(),
+        scope: task.scope,
+      });
+      evictCacheIfNeeded();
+      notifyProgress(task, 100, typedBlob.size, typedBlob.size);
+
+      const cachedResult: LoadedFileResult = {
+        url: blobUrl,
+        contentType: resolvedType,
+        size: typedBlob.size,
+      };
+      for (const sub of task.subscribers) {
+        sub.resolve(cachedResult);
+      }
+      for (const listener of fileLoadedListeners) {
+        try {
+          listener(task.key, cachedResult);
+        } catch {
+          // ignore listener errors
+        }
+      }
+      return;
+    }
+
     const headers: Record<string, string> = {
       accept: '*/*',
       ...getDeviceSessionHeaders(),
@@ -346,6 +467,8 @@ const runTask = async (task: QueueTask) => {
       scope: task.scope,
     });
     evictCacheIfNeeded();
+    // Save blob persistently in IndexedDB so future sessions reuse it without re-fetching
+    persistMediaBlob(task.endpointUrl, blob, resolvedContentType).catch(() => {});
 
     const result: LoadedFileResult = {
       url: blobUrl,
@@ -578,7 +701,7 @@ export const downloadAuthenticatedFile = async (
   document.body.removeChild(a);
 };
 
-export const clearFileCache = () => {
+export const clearFileCache = (clearPersistent = false) => {
   for (const [, task] of pendingTasks.entries()) {
     task.abortController.abort();
   }
@@ -595,4 +718,7 @@ export const clearFileCache = () => {
   activeNormalCount = 0;
   activeTotalCount = 0;
   activeMediaScope = null;
+  if (clearPersistent) {
+    clearStore(STORES.MEDIA_CACHE).catch(() => {});
+  }
 };
