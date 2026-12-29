@@ -13,7 +13,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   api, createDirectChat, createGroupChat, getChatById, getMyChats, 
   removeParticipant, addParticipants, sendMessage, editMessage, 
-  getChatMessages, deleteMessage, getUnreadCount, getUserDetails,
+  getChatMessages, deleteMessage, getUserDetails,
   getStoredAppNamesList, updateGroupChat, deleteChat,
   sendTypingStatus, joinChatRoom, getAttachmentFilePointer,
   startCall, endCall, getCallLogs, acceptCall, rejectCall,
@@ -32,17 +32,24 @@ import {
   logLK,
   MappedLiveKitParticipant,
   parseIdentityToPersonId,
+  parsePersonIdFromMetadata,
   requestCallMediaPermissions,
   selectParticipantPrimaryTracks,
+  switchLiveKitCamera,
   tryStartRoomAudio,
 } from '../utils/livekitCall';
 import { LiveKitTrackVideo, useRemoteVoiceModulationBars } from '../components/LiveKitMedia';
+import {
+  GroupAudioCallView,
+  GroupCallParticipantTileData,
+  GroupVideoCallView,
+} from '../components/GroupCallGrid';
 import { AuthImage, AuthVideo, useAuthFile } from '../components/AuthMedia';
 import { WhatsAppVideoPlayer } from '../components/WhatsAppVideoPlayer';
 import { WhatsAppVoiceNote } from '../components/WhatsAppVoiceNote';
 import { WhatsAppAttachmentSheet } from '../components/WhatsAppAttachmentSheet';
 import { WhatsAppCameraModal } from '../components/WhatsAppCameraModal';
-import { LinkPreviewCard, extractFirstUrl, extractAllUrls } from '../components/LinkPreviewCard';
+import { LinkPreviewCard, extractFirstUrl, extractAllUrls, isOnlyLinksText } from '../components/LinkPreviewCard';
 import {
   WhatsAppLockedRecordingPanel,
   WhatsAppSlideCancelBar,
@@ -94,7 +101,9 @@ import {
 } from '../utils/signalr';
 import { 
   playNotificationSound, pauseAllAudio, setCurrentlyPlaying,
-  startRinging, stopRinging, playCallConnectSound, playCallDisconnectSound
+  startRinging, stopRinging, startOutgoingRingback, stopOutgoingRingback,
+  startReconnectingSound, stopReconnectingSound,
+  playCallConnectSound, playCallDisconnectSound
 } from '../utils/audio';
 import Cropper from 'react-easy-crop';
 import { triggerHaptic } from '../utils/haptics';
@@ -1325,6 +1334,17 @@ export default function Chats({
   const idleResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remoteAudioStreamCacheRef = useRef<{ [personId: number]: { key: string; stream: MediaStream } }>({});
   const [liveKitConnectionState, setLiveKitConnectionState] = useState<ConnectionState>(ConnectionState.Disconnected);
+  const [liveKitPoorConnection, setLiveKitPoorConnection] = useState(false);
+  const [liveKitRemoteMetaByPersonId, setLiveKitRemoteMetaByPersonId] = useState<{
+    [personId: number]: { identity: string; name?: string };
+  }>({});
+  const [areCallControlsVisible, setAreCallControlsVisible] = useState(true);
+  const callControlsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
+  const cameraFacingModeRef = useRef<'user' | 'environment'>('user');
+  const [isHoldingCameraBtn, setIsHoldingCameraBtn] = useState(false);
+  const cameraLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cameraLongPressTriggeredRef = useRef(false);
   const [isAudioPlaybackBlocked, setIsAudioPlaybackBlocked] = useState(false);
   const localStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -1338,11 +1358,17 @@ export default function Chats({
     return Number(t) === 2 || String(t || '').toLowerCase() === 'video';
   };
 
-  const resolveLiveKitPersonId = (identity: string, participantName?: string): number => {
+  const resolveLiveKitPersonId = (
+    identity: string,
+    participantName?: string,
+    metadata?: string
+  ): number => {
     const myId = Number(currentUserIdRef.current || 0);
     const localLkIdentity = liveKitRoomRef.current?.localParticipant?.identity;
     const normalizedIdentity = String(identity || '').trim().toLowerCase();
     const normalizedName = String(participantName || '').trim().toLowerCase();
+    const isGenericLabel = (val: string) =>
+      !val || /^(participant|user|guest)[\s_-]*\d*$/i.test(val.trim());
 
     if (
       localLkIdentity &&
@@ -1358,11 +1384,18 @@ export default function Chats({
     const matchingChat = callChatId
       ? localChatListRef.current.find((c) => Number(c.id) === Number(callChatId))
       : undefined;
+    const chatParticipants = matchingChat?.participants || [];
     const isGroup = matchingChat
       ? Boolean(matchingChat.isGroup)
       : Boolean(activeCallRef.current?.isGroup || activeCallRef.current?.IsGroup);
 
-    // In 1-on-1 calls, every non-local remote LiveKit participant maps directly to the single recipient
+    // 1. Metadata JSON personId (most authoritative if backend attaches it)
+    const metaPersonId = parsePersonIdFromMetadata(metadata);
+    if (metaPersonId && metaPersonId !== myId) {
+      return metaPersonId;
+    }
+
+    // 2. In 1-on-1 calls, every non-local remote LiveKit participant maps directly to the single recipient
     if (!isGroup) {
       const remotePartner = callParticipants.find(
         (p: any) => Number(p.personId || p.PersonId || p.id || p.Id || 0) !== myId
@@ -1372,7 +1405,7 @@ export default function Chats({
       );
       if (partnerId) return partnerId;
 
-      const chatPartner = matchingChat?.participants?.find(
+      const chatPartner = chatParticipants.find(
         (p: any) => Number(p.personId || p.PersonId || p.id || p.Id || 0) !== myId
       );
       const chatPartnerId = Number(
@@ -1386,37 +1419,145 @@ export default function Chats({
       if (callerId && callerId !== myId) return callerId;
     }
 
+    // 3. Exact identity or exact name match against call participants
     for (const p of callParticipants) {
       const pId = Number(p.personId || p.PersonId || p.id || p.Id || 0);
-      if (!pId) continue;
-      if (p.identity && String(p.identity).trim().toLowerCase() === normalizedIdentity) {
+      if (!pId || pId === myId) continue;
+      if (p.identity && normalizedIdentity && String(p.identity).trim().toLowerCase() === normalizedIdentity) {
         return pId;
       }
-      const pName = String(p.name || p.Name || '').trim().toLowerCase();
-      if (normalizedName && pName && pName === normalizedName) {
+      const personDetails = availablePersonsRef.current.find((ap) => Number(ap.id || ap.Id) === pId);
+      const pName = String(p.name || p.Name || personDetails?.name || personDetails?.Name || '')
+        .trim()
+        .toLowerCase();
+      if (normalizedName && !isGenericLabel(normalizedName) && pName && pName === normalizedName) {
         return pId;
       }
     }
 
-    if (normalizedName) {
+    // 4. Exact name match against chat room participants
+    if (normalizedName && !isGenericLabel(normalizedName)) {
+      for (const cp of chatParticipants) {
+        const cpId = Number(cp.personId || cp.PersonId || cp.id || cp.Id || 0);
+        if (!cpId || cpId === myId) continue;
+        const personDetails = availablePersonsRef.current.find((ap) => Number(ap.id || ap.Id) === cpId);
+        const cpName = String(cp.name || cp.Name || personDetails?.name || personDetails?.Name || '')
+          .trim()
+          .toLowerCase();
+        if (cpName && cpName === normalizedName) return cpId;
+      }
+
+      // 5. Unique partial/first-name match inside call/chat roster
+      const rosterCandidates = callParticipants.length > 0 ? callParticipants : chatParticipants;
+      const partialMatches = rosterCandidates.filter((p: any) => {
+        const pId = Number(p.personId || p.PersonId || p.id || p.Id || 0);
+        if (!pId || pId === myId) return false;
+        const personDetails = availablePersonsRef.current.find((ap) => Number(ap.id || ap.Id) === pId);
+        const fullName = String(p.name || p.Name || personDetails?.name || personDetails?.Name || '')
+          .trim()
+          .toLowerCase();
+        if (!fullName || isGenericLabel(fullName)) return false;
+        return fullName.includes(normalizedName) || normalizedName.includes(fullName.split(/\s+/)[0]);
+      });
+      if (partialMatches.length === 1) {
+        const mp = partialMatches[0];
+        const mpId = Number(mp.personId || mp.PersonId || mp.id || mp.Id || 0);
+        if (mpId) return mpId;
+      }
+
+      // 6. Exact match across all known persons
       const matchedPerson = availablePersonsRef.current.find((ap) => {
         const apName = String(ap.name || ap.Name || '').trim().toLowerCase();
         return apName && apName === normalizedName;
       });
       if (matchedPerson) {
         const apId = Number(matchedPerson.id || matchedPerson.Id || 0);
-        if (apId) return apId;
+        if (apId && apId !== myId) return apId;
       }
     }
 
-    // Only parse trailing numbers when the identity is not a generic label like "Participant 1"
+    // 7. Numeric ID embedded in identity (skipping generic labels like "Participant 1")
     if (!/^participant[\s_-]*\d+$/i.test(normalizedIdentity)) {
       const numericFromIdentity = parseIdentityToPersonId(identity);
-      if (numericFromIdentity) return numericFromIdentity;
+      if (numericFromIdentity && numericFromIdentity !== myId) return numericFromIdentity;
     }
 
     return getStablePersonIdForIdentity(identity);
   };
+
+  // Drive outgoing ringback sound while waiting for recipient to answer
+  useEffect(() => {
+    if (callState === 'ringing_outgoing') {
+      startOutgoingRingback();
+    } else {
+      stopOutgoingRingback();
+    }
+    return () => {
+      stopOutgoingRingback();
+    };
+  }, [callState]);
+
+  // Drive WhatsApp-style soft reconnecting tone during call connection issues (all audio & video calls)
+  useEffect(() => {
+    const isReconn =
+      liveKitConnectionState === ConnectionState.Reconnecting ||
+      liveKitConnectionState === ConnectionState.SignalReconnecting;
+    if (callState === 'connected' && (isReconn || liveKitPoorConnection)) {
+      startReconnectingSound();
+    } else {
+      stopReconnectingSound();
+    }
+    return () => {
+      stopReconnectingSound();
+    };
+  }, [callState, liveKitConnectionState, liveKitPoorConnection]);
+
+  // 10-second auto-hide timer for call controls & group tile strip (all audio & video calls)
+  const scheduleCallControlsAutoHide = () => {
+    if (callControlsHideTimerRef.current) {
+      clearTimeout(callControlsHideTimerRef.current);
+      callControlsHideTimerRef.current = null;
+    }
+    if (callStateRef.current === 'connected') {
+      callControlsHideTimerRef.current = setTimeout(() => {
+        setAreCallControlsVisible(false);
+        callControlsHideTimerRef.current = null;
+      }, 10000);
+    }
+  };
+
+  const handleCallSurfaceTap = () => {
+    if (callStateRef.current !== 'connected') return;
+    setAreCallControlsVisible((prev) => {
+      if (!prev) {
+        scheduleCallControlsAutoHide();
+        return true;
+      }
+      // Keep visible and refresh 10s countdown when user taps active call screen
+      scheduleCallControlsAutoHide();
+      return true;
+    });
+  };
+
+  useEffect(() => {
+    if (callState === 'connected') {
+      setAreCallControlsVisible(true);
+      scheduleCallControlsAutoHide();
+    } else {
+      if (callControlsHideTimerRef.current) {
+        clearTimeout(callControlsHideTimerRef.current);
+        callControlsHideTimerRef.current = null;
+      }
+      setAreCallControlsVisible(true);
+    }
+    return () => {
+      if (callControlsHideTimerRef.current) {
+        clearTimeout(callControlsHideTimerRef.current);
+        callControlsHideTimerRef.current = null;
+      }
+    };
+  }, [callState]);
+
 
   // Compute live 1-on-1 recipient voice modulation bars from received LiveKit audio track
   const directVoiceCallChatId = activeCall?.chatId || activeCall?.ChatId;
@@ -1986,6 +2127,17 @@ export default function Chats({
           existingList[idx] = next;
           changed = true;
         } else if (authoritativeIsGroup) {
+          const isSyntheticId = Number(personId) >= 900000 && Number(personId) < 1000000;
+          const isGenericName = /^(participant|user|guest)[\s_-]*\d*$/i.test(String(patch.name || '').trim());
+          const hasUnmatchedRealParticipant = existingList.some((p: any) => {
+            const epId = Number(p.personId || p.PersonId || p.id || p.Id || 0);
+            if (!epId || epId === myId || (epId >= 900000 && epId < 1000000)) return false;
+            return !p.identity;
+          });
+          // Skip pushing phantom "Participant 1" / hashed rows when a real call participant awaits track correlation
+          if ((isSyntheticId || isGenericName) && hasUnmatchedRealParticipant) {
+            return;
+          }
           // Never push extra LiveKit participant rows into a 1-on-1 call
           existingList.push({
             personId,
@@ -2269,6 +2421,14 @@ export default function Chats({
             onConnectionStateChanged: (state) => {
               if (!isSessionActive()) return;
               setLiveKitConnectionState(state);
+              if (state === ConnectionState.Connected || state === ConnectionState.Disconnected) {
+                setLiveKitPoorConnection(false);
+              }
+            },
+            onConnectionQualityChanged: (quality, isLocal) => {
+              if (!isSessionActive() || !isLocal) return;
+              const q = String(quality || '').toLowerCase();
+              setLiveKitPoorConnection(q === 'poor' || q === 'lost');
             },
             onLocalStreamChanged: (stream, tracks) => {
               if (!isSessionActive()) return;
@@ -2290,6 +2450,11 @@ export default function Chats({
             onRemoteParticipantUpdated: (mapped) => {
               if (!isSessionActive()) return;
               const pid = mapped.personId || resolveLiveKitPersonId(mapped.identity, mapped.name);
+              setLiveKitRemoteMetaByPersonId((prev) => {
+                const cur = prev[pid];
+                if (cur && cur.identity === mapped.identity && cur.name === mapped.name) return prev;
+                return { ...prev, [pid]: { identity: mapped.identity, name: mapped.name } };
+              });
               setRemoteVideoTracks((prev) =>
                 prev[pid] === mapped.videoTrack ? prev : { ...prev, [pid]: mapped.videoTrack }
               );
@@ -2329,6 +2494,12 @@ export default function Chats({
             onRemoteParticipantRemoved: (personId) => {
               if (!isSessionActive()) return;
               delete remoteAudioStreamCacheRef.current[personId];
+              setLiveKitRemoteMetaByPersonId((prev) => {
+                if (!(personId in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[personId];
+                return copy;
+              });
               if (remoteAudioRefs.current[personId]) {
                 try {
                   remoteAudioRefs.current[personId]!.pause();
@@ -2549,6 +2720,15 @@ export default function Chats({
     syncParticipantsInFlightRef.current = {};
     setRemoteAudioLevels({});
     setLiveKitConnectionState(ConnectionState.Disconnected);
+    setLiveKitPoorConnection(false);
+    setLiveKitRemoteMetaByPersonId({});
+    setCameraFacingMode('user');
+    cameraFacingModeRef.current = 'user';
+    setIsHoldingCameraBtn(false);
+    if (cameraLongPressTimerRef.current) {
+      clearTimeout(cameraLongPressTimerRef.current);
+      cameraLongPressTimerRef.current = null;
+    }
     setIsAudioPlaybackBlocked(false);
     setIsMuted(false);
     setIsSpeakerMuted(false);
@@ -2620,6 +2800,15 @@ export default function Chats({
     syncParticipantsInFlightRef.current = {};
     setRemoteAudioLevels({});
     setLiveKitConnectionState(ConnectionState.Disconnected);
+    setLiveKitPoorConnection(false);
+    setLiveKitRemoteMetaByPersonId({});
+    setCameraFacingMode('user');
+    cameraFacingModeRef.current = 'user';
+    setIsHoldingCameraBtn(false);
+    if (cameraLongPressTimerRef.current) {
+      clearTimeout(cameraLongPressTimerRef.current);
+      cameraLongPressTimerRef.current = null;
+    }
     setIsAudioPlaybackBlocked(false);
     setIsMuted(false);
     setIsSpeakerMuted(false);
@@ -2949,6 +3138,81 @@ export default function Chats({
       });
     } catch (err) {
       logLK('warn', 'Failed to toggle camera', { error: (err as any)?.message || String(err) });
+    }
+  };
+
+  const handleSwitchCamera = async () => {
+    if (!activeCall) return;
+    const nextFacing: 'user' | 'environment' =
+      cameraFacingModeRef.current === 'user' ? 'environment' : 'user';
+    try {
+      const room = liveKitRoomRef.current;
+      if (!room || room.state !== ConnectionState.Connected) {
+        setCameraFacingMode(nextFacing);
+        cameraFacingModeRef.current = nextFacing;
+        triggerToast(nextFacing === 'environment' ? 'Switched to rear camera' : 'Switched to front camera');
+        return;
+      }
+
+      const result = await switchLiveKitCamera(room, nextFacing);
+      if (result.success) {
+        setCameraFacingMode(nextFacing);
+        cameraFacingModeRef.current = nextFacing;
+        setIsCameraEnabled(true);
+        const lkStream = buildStreamFromParticipant(room.localParticipant);
+        const primaryLocal = selectParticipantPrimaryTracks(room.localParticipant);
+        localStreamRef.current = lkStream;
+        setLocalStream(lkStream);
+        setLocalVideoTrack(primaryLocal.videoTrack);
+        if (localVideoRef.current && !primaryLocal.videoTrack) {
+          localVideoRef.current.srcObject = lkStream;
+          if (lkStream) localVideoRef.current.play().catch(() => {});
+        }
+        triggerToast(nextFacing === 'environment' ? 'Switched to rear camera' : 'Switched to front camera');
+
+        const currentUid = getCurrentPersonId();
+        await invokeCallHub("ToggleCallItems", {
+          callId: Number(activeCall.id || activeCall.Id),
+          chatId: parseInt(activeCall.chatId || activeCall.ChatId),
+          personId: currentUid,
+          isMuted: isMutedRef.current,
+          isCameraEnabled: true,
+          isSharing: isScreenSharingRef.current,
+          CallId: Number(activeCall.id || activeCall.Id),
+          ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
+          PersonId: currentUid,
+          IsMuted: isMutedRef.current,
+          IsCameraEnabled: true,
+          IsSharing: isScreenSharingRef.current,
+        }).catch(() => {});
+      } else if (result.error) {
+        triggerToast(`Could not switch camera: ${result.error}`);
+      }
+    } catch (err) {
+      logLK('warn', 'Failed to switch camera', { error: (err as any)?.message || String(err) });
+    }
+  };
+
+  const handleCameraBtnPointerDown = () => {
+    cameraLongPressTriggeredRef.current = false;
+    setIsHoldingCameraBtn(true);
+    if (cameraLongPressTimerRef.current) {
+      clearTimeout(cameraLongPressTimerRef.current);
+    }
+    cameraLongPressTimerRef.current = setTimeout(() => {
+      cameraLongPressTimerRef.current = null;
+      cameraLongPressTriggeredRef.current = true;
+      setIsHoldingCameraBtn(false);
+      triggerHaptic('medium');
+      void handleSwitchCamera();
+    }, 1000);
+  };
+
+  const cancelCameraBtnLongPress = () => {
+    setIsHoldingCameraBtn(false);
+    if (cameraLongPressTimerRef.current) {
+      clearTimeout(cameraLongPressTimerRef.current);
+      cameraLongPressTimerRef.current = null;
     }
   };
 
@@ -3396,6 +3660,57 @@ export default function Chats({
     : resolvedActiveTheme.wallpaperColor
     ? { backgroundColor: resolvedActiveTheme.wallpaperColor }
     : {};
+
+  // Resolve chat theme wallpaper specifically for the active call (supports both group and 1-on-1 calls, even when viewing another chat)
+  const activeCallChatId = activeCall?.chatId || activeCall?.ChatId || activeChat?.id || null;
+  const resolvedCallTheme = useMemo(() => {
+    return resolveChatTheme(activeCallChatId);
+  }, [activeCallChatId, chatThemeRevision]);
+
+  const [callWallpaperUrl, setCallWallpaperUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (
+      resolvedCallTheme.wallpaperType === 'image' &&
+      resolvedCallTheme.wallpaperImageId &&
+      !resolvedCallTheme.wallpaperImageId.startsWith('preset_wp_')
+    ) {
+      getWallpaperImage(resolvedCallTheme.wallpaperImageId).then((url) => {
+        if (alive) setCallWallpaperUrl(url);
+      });
+    } else {
+      setCallWallpaperUrl(null);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [resolvedCallTheme.wallpaperType, resolvedCallTheme.wallpaperImageId]);
+
+  const callPresavedWp =
+    resolvedCallTheme.wallpaperType === 'image'
+      ? getPresavedWallpaperById(resolvedCallTheme.wallpaperImageId)
+      : null;
+  const callChatBgStyle: React.CSSProperties = callPresavedWp
+    ? {
+        background: callPresavedWp.background,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+      }
+    : resolvedCallTheme.wallpaperType === 'image' && callWallpaperUrl
+    ? {
+        backgroundImage: `url("${callWallpaperUrl}")`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+      }
+    : resolvedCallTheme.wallpaperType === 'gradient' && resolvedCallTheme.wallpaperColor
+    ? { background: resolvedCallTheme.wallpaperColor }
+    : resolvedCallTheme.wallpaperColor
+    ? { backgroundColor: resolvedCallTheme.wallpaperColor }
+    : { backgroundColor: isAppDark ? '#0B141A' : '#EFEAE2' };
+  const rawCallAccent = (resolvedCallTheme.sentBubbleColor || chatThemeColor || '#00A884').trim();
+  const callAccentColor = ['#111827', '#27272A', '#000000', '#0B141A'].includes(rawCallAccent.toUpperCase())
+    ? '#25D366'
+    : rawCallAccent;
 
   const activeCallRef = useRef<any | null>(null);
   useEffect(() => {
@@ -5330,16 +5645,7 @@ export default function Chats({
               return updated;
             }
 
-            let serverUnread = Number(c.unread || 0);
-            try {
-              const res = await getUnreadCount(parseInt(c.id));
-              const parsed = typeof res === 'number' ? res : (res?.unreadCount ?? res?.count ?? res?.data ?? res?.Data ?? 0);
-              if (typeof parsed === 'number' && !isNaN(parsed)) {
-                serverUnread = parsed;
-              }
-            } catch (err) {
-              console.warn(`Unread check failed for chat ${c.id}:`, err);
-            }
+            const serverUnread = Number(c.unread || 0);
 
             let resolvedUnread = serverUnread;
             const currentUid = Number(currentUserIdRef.current || getCurrentPersonId());
@@ -5890,9 +6196,15 @@ export default function Chats({
     if (id && lastOpenedChatIdRef.current !== id) {
       lastOpenedChatIdRef.current = id;
       shouldSnapToBottomRef.current = true;
+      setShowScrollButton(false);
+      const el = scrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
     } else if (!id) {
       lastOpenedChatIdRef.current = null;
       shouldSnapToBottomRef.current = false;
+      setShowScrollButton(false);
     }
   }, [activeChat?.id]);
 
@@ -5907,15 +6219,44 @@ export default function Chats({
     const rafId = window.requestAnimationFrame(snap);
     const t1 = window.setTimeout(snap, 60);
     const t2 = window.setTimeout(snap, 180);
-    const t3 = window.setTimeout(() => {
+    const t3 = window.setTimeout(snap, 420);
+    const t4 = window.setTimeout(snap, 850);
+    const t5 = window.setTimeout(() => {
       snap();
+      if (!isMessagesLoading) {
+        shouldSnapToBottomRef.current = false;
+      }
+    }, 1400);
+
+    // Keep pinned to bottom as images/previews/layout finish settling right after opening
+    let resizeObserver: ResizeObserver | null = null;
+    const container = scrollRef.current;
+    const contentEl = container?.firstElementChild as HTMLElement | null;
+    if (contentEl && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        if (shouldSnapToBottomRef.current) {
+          snap();
+        }
+      });
+      resizeObserver.observe(contentEl);
+    }
+
+    const cancelSnap = () => {
       shouldSnapToBottomRef.current = false;
-    }, 360);
+    };
+    container?.addEventListener('wheel', cancelSnap, { passive: true });
+    container?.addEventListener('touchmove', cancelSnap, { passive: true });
+
     return () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.clearTimeout(t3);
+      window.clearTimeout(t4);
+      window.clearTimeout(t5);
+      resizeObserver?.disconnect();
+      container?.removeEventListener('wheel', cancelSnap);
+      container?.removeEventListener('touchmove', cancelSnap);
     };
   }, [activeChat?.id, messages.length, callLogs.length, isMessagesLoading]);
 
@@ -9324,8 +9665,9 @@ export default function Chats({
                                   msg.text && (() => {
                                     const allLinks = extractAllUrls(msg.text);
                                     if (allLinks.length > 0) {
+                                      const onlyLinks = isOnlyLinksText(msg.text);
                                       return (
-                                        <div className="flex flex-col overflow-hidden rounded-[13px]">
+                                        <div className="relative flex flex-col overflow-hidden rounded-[13px]">
                                           <div className="flex flex-col gap-1">
                                             {allLinks.map((linkUrl, linkIdx) => (
                                               <div key={`${linkUrl}-${linkIdx}`}>
@@ -9337,25 +9679,32 @@ export default function Chats({
                                               </div>
                                             ))}
                                           </div>
-                                          <div className="relative px-2.5 pt-1.5 pb-1">
-                                            <p
-                                              style={{ color: msgBubbleTextColor }}
-                                              className="text-[14px] leading-[1.38] break-words font-normal whitespace-pre-wrap"
-                                            >
-                                              {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
-                                              <span
-                                                className={`inline-block align-bottom ${msg.isMe ? 'w-[70px]' : 'w-[54px]'} h-[1em] pointer-events-none select-none`}
-                                                aria-hidden="true"
-                                              />
-                                            </p>
-                                            <div
-                                              style={{ color: msgBubbleMutedColor }}
-                                              className="absolute bottom-[4px] right-[10px] flex items-center gap-1 select-none shrink-0 pointer-events-none"
-                                            >
+                                          {onlyLinks ? (
+                                            <div className="flex items-center justify-end gap-1 px-2.5 py-1 select-none shrink-0 pointer-events-none" style={{ color: msgBubbleMutedColor }}>
                                               <p className="text-[10.5px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
                                               {renderTickIcon(false)}
                                             </div>
-                                          </div>
+                                          ) : (
+                                            <div className="relative px-2.5 pt-1.5 pb-1">
+                                              <p
+                                                style={{ color: msgBubbleTextColor }}
+                                                className="text-[14px] leading-[1.38] break-words font-normal whitespace-pre-wrap"
+                                              >
+                                                {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
+                                                <span
+                                                  className={`inline-block align-bottom ${msg.isMe ? 'w-[70px]' : 'w-[54px]'} h-[1em] pointer-events-none select-none`}
+                                                  aria-hidden="true"
+                                                />
+                                              </p>
+                                              <div
+                                                style={{ color: msgBubbleMutedColor }}
+                                                className="absolute bottom-[4px] right-[10px] flex items-center gap-1 select-none shrink-0 pointer-events-none"
+                                              >
+                                                <p className="text-[10.5px] leading-none font-medium tabular-nums shrink-0 whitespace-nowrap">{msg.time}</p>
+                                                {renderTickIcon(false)}
+                                              </div>
+                                            </div>
+                                          )}
                                         </div>
                                       );
                                     }
@@ -9430,13 +9779,14 @@ export default function Chats({
             </div>
 
             {showScrollButton && (
-              <button 
+              <button
+                type="button"
                 onClick={scrollToBottom}
-                className="absolute bottom-24 right-6 w-11 h-11 flex flex-col items-center justify-center bg-white dark:bg-zinc-800 rounded-full shadow-lg z-30 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-all border border-zinc-200 dark:border-zinc-700 animate-bounce cursor-pointer hover:scale-105 active:scale-95"
+                aria-label="Scroll to bottom"
+                title="Scroll to bottom"
+                className="absolute bottom-[78px] right-4 w-10 h-10 flex items-center justify-center bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md rounded-full shadow-[0_2px_8px_rgba(11,20,26,0.22)] z-30 text-[#54656F] dark:text-[#AEBAC1] hover:bg-zinc-50 dark:hover:bg-[#2A3942] transition-colors border border-black/[0.06] dark:border-white/[0.08] cursor-pointer active:scale-95"
               >
-                <ChevronDown size={14} className="-mb-2.5 text-emerald-500 shrink-0" />
-                <ChevronDown size={14} className="-mb-2.5 text-emerald-500 opacity-75 shrink-0" />
-                <ChevronDown size={14} className="text-emerald-500 opacity-50 shrink-0" />
+                <ChevronDown size={22} strokeWidth={2.2} />
               </button>
             )}
 
@@ -9777,8 +10127,8 @@ export default function Chats({
                   multiple
                 />
                 
-                {/* WhatsApp Rounded Pill Message Input */}
-                <div className="flex-1 bg-[#FFFFFF] dark:bg-[#11171B] border border-black/5 dark:border-white/10 shadow-[0_1px_2px_rgba(0,0,0,0.2)] overflow-hidden flex items-end relative rounded-[26px] min-h-[46px] px-2 box-border">
+                {/* WhatsApp Rounded Pill Message Input (70% transparent frosted glass) */}
+                <div className="flex-1 bg-white/30 dark:bg-[#11171B]/30 backdrop-blur-xl backdrop-saturate-150 border border-white/40 dark:border-white/15 shadow-[0_2px_10px_rgba(0,0,0,0.12)] overflow-hidden flex items-end relative rounded-[26px] min-h-[46px] px-2 box-border">
                 {isRecording ? (
                   <WhatsAppSlideCancelBar
                     dragOffsetX={micDragOffsetX}
@@ -10925,6 +11275,7 @@ export default function Chats({
                 ) : (
                   overlayMsg.type === 'text' && overlayMsg.text && (() => {
                     const allLinks = extractAllUrls(overlayMsg.text);
+                    const onlyLinks = isOnlyLinksText(overlayMsg.text);
                     return (
                       <div className="flex flex-col">
                         {allLinks.map((linkUrl, linkIdx) => (
@@ -10935,12 +11286,14 @@ export default function Chats({
                             />
                           </div>
                         ))}
-                        <p
-                          style={{ color: overlayBubbleTextColor }}
-                          className="text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap"
-                        >
-                          {renderMessageTextWithLinks(overlayMsg.text, overlayBubbleIsLight)}
-                        </p>
+                        {!onlyLinks && (
+                          <p
+                            style={{ color: overlayBubbleTextColor }}
+                            className="text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap"
+                          >
+                            {renderMessageTextWithLinks(overlayMsg.text, overlayBubbleIsLight)}
+                          </p>
+                        )}
                       </div>
                     );
                   })()
@@ -11444,15 +11797,242 @@ export default function Chats({
           );
           const isVideoMode = isVideoCallType || isScreenSharing || hasAnyRemoteVideo || isOtherSharing;
           const isFullScreenOneToOneVideo = callState === 'connected' && !isGroupCall && isVideoMode;
+          const showChatThemeBackdrop = !isVideoMode;
           const isReconnecting =
             liveKitConnectionState === ConnectionState.Reconnecting ||
-            liveKitConnectionState === ConnectionState.SignalReconnecting;
+            liveKitConnectionState === ConnectionState.SignalReconnecting ||
+            liveKitPoorConnection;
+
+          // Build deduplicated participant tile data with smart track-to-user correlation
+          const groupTileParticipants: GroupCallParticipantTileData[] = (() => {
+            if (!isGroupCall) return [];
+            const myId = Number(currentUserId);
+            const isSyntheticId = (id: number) => id >= 900000 && id < 1000000;
+            const isGenericLabel = (val?: string) =>
+              !val || /^(participant|user|guest)[\s_-]*\d*$/i.test(String(val).trim());
+
+            const rawParticipants: any[] = activeCall.participants || [];
+            const trackKeySet = new Set<number>([
+              ...Object.keys(remoteStreams).map(Number),
+              ...Object.keys(remoteVideoTracks).map(Number),
+              ...Object.keys(remoteAudioTracks).map(Number),
+            ]);
+            const allTrackKeys = Array.from(trackKeySet).filter((k) => k > 0 && k !== myId);
+
+            // Split real roster entries from synthetic/phantom entries
+            const rosterById = new Map<number, any>();
+            for (const rawP of rawParticipants) {
+              const pId = Number(rawP.personId || rawP.PersonId || rawP.id || rawP.Id || 0);
+              if (!pId || pId === myId || rosterById.has(pId)) continue;
+              const pStatus = rawP.status !== undefined ? rawP.status : rawP.Status;
+              const hasDirectTrack = trackKeySet.has(pId);
+              if (pStatus === 1 || pStatus === 'Connected' || hasDirectTrack) {
+                rosterById.set(pId, rawP);
+              }
+            }
+
+            const realRosterIds = Array.from(rosterById.keys()).filter((id) => !isSyntheticId(id));
+            // Assign trackKey -> rosterPersonId
+            const assignedTrackKeys = new Set<number>();
+            const trackKeyForRosterId = new Map<number, number>();
+
+            // Pass 1: Direct exact personId match
+            for (const rid of realRosterIds) {
+              if (trackKeySet.has(rid)) {
+                trackKeyForRosterId.set(rid, rid);
+                assignedTrackKeys.add(rid);
+              }
+            }
+
+            // Unmatched live tracks & unmatched real roster members
+            const unmatchedTracks = allTrackKeys.filter((k) => !assignedTrackKeys.has(k));
+            const unmatchedRoster = realRosterIds.filter((rid) => !trackKeyForRosterId.has(rid));
+
+            // Pass 2: Match by LiveKit metadata identity/name similarity
+            for (const tk of [...unmatchedTracks]) {
+              const meta = liveKitRemoteMetaByPersonId[tk];
+              const tkName = String(meta?.name || rosterById.get(tk)?.name || rosterById.get(tk)?.Name || '').trim().toLowerCase();
+              const tkIdent = String(meta?.identity || rosterById.get(tk)?.identity || '').trim().toLowerCase();
+
+              const matchedIdx = unmatchedRoster.findIndex((rid) => {
+                const rawP = rosterById.get(rid);
+                const personDetails = availablePersons.find((ap) => Number(ap.id || ap.Id) === rid);
+                const fullName = String(
+                  personDetails?.name || personDetails?.Name || rawP?.name || rawP?.Name || ''
+                ).trim().toLowerCase();
+                const storedIdent = String(rawP?.identity || '').trim().toLowerCase();
+                if (tkIdent && storedIdent && tkIdent === storedIdent) return true;
+                if (tkName && !isGenericLabel(tkName) && fullName && !isGenericLabel(fullName)) {
+                  return fullName === tkName || fullName.includes(tkName) || tkName.includes(fullName.split(/\s+/)[0]);
+                }
+                return false;
+              });
+
+              if (matchedIdx >= 0) {
+                const targetRid = unmatchedRoster.splice(matchedIdx, 1)[0];
+                trackKeyForRosterId.set(targetRid, tk);
+                assignedTrackKeys.add(tk);
+                const removeTkIdx = unmatchedTracks.indexOf(tk);
+                if (removeTkIdx >= 0) unmatchedTracks.splice(removeTkIdx, 1);
+              }
+            }
+
+            // Pass 3: Pair generic labels ("Participant 1", "Participant 2") deterministically with unmatched connected roster entries
+            const sortedUnmatchedTracks = [...unmatchedTracks].sort((a, b) => {
+              const labelA = String(liveKitRemoteMetaByPersonId[a]?.name || liveKitRemoteMetaByPersonId[a]?.identity || '');
+              const labelB = String(liveKitRemoteMetaByPersonId[b]?.name || liveKitRemoteMetaByPersonId[b]?.identity || '');
+              const numA = labelA.match(/(\d+)/)?.[1];
+              const numB = labelB.match(/(\d+)/)?.[1];
+              if (numA && numB) return Number(numA) - Number(numB);
+              return a - b;
+            });
+            for (const tk of sortedUnmatchedTracks) {
+              if (unmatchedRoster.length === 0) break;
+              const targetRid = unmatchedRoster.shift()!;
+              trackKeyForRosterId.set(targetRid, tk);
+              assignedTrackKeys.add(tk);
+            }
+
+            const list: GroupCallParticipantTileData[] = [];
+
+            // Push all real roster participants with their correlated tracks
+            for (const rid of realRosterIds) {
+              const rawP = rosterById.get(rid);
+              const tk = trackKeyForRosterId.get(rid);
+              const pStatus = rawP?.status !== undefined ? rawP.status : rawP?.Status;
+              const vTrack = tk !== undefined ? (remoteVideoTracks[tk] ?? null) : null;
+              const aTrack = tk !== undefined ? (remoteAudioTracks[tk] ?? null) : null;
+              const rStream = tk !== undefined ? remoteStreams[tk] : undefined;
+              const rLevels = tk !== undefined ? remoteAudioLevels[tk] : undefined;
+              const hasLiveTrack = Boolean(vTrack || aTrack || rStream);
+
+              const personDetails = availablePersons.find((ap) => Number(ap.id || ap.Id) === rid);
+              const pName =
+                personDetails?.name || personDetails?.Name || rawP?.name || rawP?.Name || `User ${rid}`;
+              const pImg =
+                personDetails?.imageUrl ||
+                personDetails?.ImageUrl ||
+                rawP?.profileImageUrl ||
+                rawP?.ProfileImageUrl;
+              const isParticipantMuted = Boolean(
+                rawP?.isMuted !== undefined ? rawP.isMuted : rawP?.IsMuted
+              );
+              const isParticipantCameraEnabled =
+                rawP?.isCameraEnabled !== undefined
+                  ? Boolean(rawP.isCameraEnabled)
+                  : rawP?.IsCameraEnabled !== undefined
+                  ? Boolean(rawP.IsCameraEnabled)
+                  : true;
+              const statusText =
+                pStatus === 0 || pStatus === 'Ringing'
+                  ? 'Calling...'
+                  : hasLiveTrack
+                  ? 'Joined'
+                  : 'Connecting...';
+
+              list.push({
+                personId: rid,
+                name: pName,
+                imageUrl: pImg,
+                isMe: false,
+                statusText,
+                isConnected: true,
+                isMuted: isParticipantMuted,
+                isCameraEnabled: Boolean(vTrack) || isParticipantCameraEnabled,
+                videoTrack: vTrack,
+                audioTrack: aTrack,
+                stream: rStream,
+                fallbackAudioLevels: rLevels,
+              });
+            }
+
+            // Include any leftover live tracks that truly couldn't be correlated to any roster member
+            for (const tk of allTrackKeys) {
+              if (assignedTrackKeys.has(tk)) continue;
+              const meta = liveKitRemoteMetaByPersonId[tk];
+              const rawP = rosterById.get(tk);
+              const personDetails = availablePersons.find((ap) => Number(ap.id || ap.Id) === tk);
+              const pName =
+                personDetails?.name ||
+                personDetails?.Name ||
+                meta?.name ||
+                rawP?.name ||
+                rawP?.Name ||
+                `Participant ${list.length + 1}`;
+              const pImg =
+                personDetails?.imageUrl ||
+                personDetails?.ImageUrl ||
+                rawP?.profileImageUrl ||
+                rawP?.ProfileImageUrl;
+              list.push({
+                personId: tk,
+                name: pName,
+                imageUrl: pImg,
+                isMe: false,
+                statusText: 'Joined',
+                isConnected: true,
+                isMuted: false,
+                isCameraEnabled: Boolean(remoteVideoTracks[tk]),
+                videoTrack: remoteVideoTracks[tk] ?? null,
+                audioTrack: remoteAudioTracks[tk] ?? null,
+                stream: remoteStreams[tk],
+                fallbackAudioLevels: remoteAudioLevels[tk],
+              });
+            }
+
+            // Include local user tile for group video calls (never for audio calls)
+            if (isVideoMode) {
+              const myPerson = availablePersons.find(
+                (ap) => Number(ap.id || ap.Id) === myId
+              );
+              const myImg =
+                myPerson?.imageUrl ||
+                myPerson?.ImageUrl ||
+                myPerson?.profileImageUrl ||
+                myPerson?.ProfileImageUrl ||
+                localStorage.getItem('profile_image_url') ||
+                '';
+              list.push({
+                personId: myId || -1,
+                name: 'You',
+                imageUrl: myImg,
+                isMe: true,
+                statusText: isCameraEnabled ? 'Camera On' : 'Camera Off',
+                isConnected: true,
+                isMuted,
+                isCameraEnabled,
+                videoTrack: localVideoTrack,
+                audioTrack: null,
+                stream: localStream ?? undefined,
+                localAnalyserData: audioAnalyserData,
+              });
+            }
+
+            return list;
+          })();
+          const localRenderedInGroupGrid = isGroupCall && isVideoMode;
+          const callGroupChat = matchingCallChat || localChatList.find((c) => Number(c.id) === Number(callChatId));
+          const callGroupName =
+            callGroupChat?.name ||
+            callGroupChat?.Name ||
+            activeCall.groupName ||
+            activeCall.GroupName ||
+            activeCall.chatName ||
+            activeCall.ChatName ||
+            'Secure Group Call';
+          const callGroupImg =
+            callGroupChat?.imageUrl ||
+            callGroupChat?.ImageUrl ||
+            activeCall.imageUrl ||
+            activeCall.ImageUrl ||
+            '';
 
           return (
           <motion.div
             initial={{ opacity: 0, scale: 1.05 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
+            onClick={handleCallSurfaceTap}
             className="fixed inset-0 z-[250] bg-zinc-950 text-white flex flex-col justify-between overflow-hidden select-none"
           >
             {/* Minimize button */}
@@ -11467,17 +12047,40 @@ export default function Chats({
               <ChevronDown size={18} />
             </button>
 
-            {/* Elegant dark calling backdrop gradient */}
-            {!isFullScreenOneToOneVideo && (
+            {/* Chat theme wallpaper backdrop for ALL audio calls (group & non-group), dark gradient for video calls */}
+            {showChatThemeBackdrop ? (
+              <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden" style={callChatBgStyle}>
+                {resolvedCallTheme.showDoodle && (
+                  <div
+                    className="absolute inset-0 opacity-[0.28] dark:opacity-[0.12] dark:invert pointer-events-none"
+                    style={{
+                      backgroundImage: DOODLE_BG_DATA_URL,
+                      backgroundSize: '200px',
+                    }}
+                  />
+                )}
+                {resolvedCallTheme.wallpaperDim > 0 && (
+                  <div
+                    className="absolute inset-0 bg-black pointer-events-none"
+                    style={{ opacity: resolvedCallTheme.wallpaperDim }}
+                  />
+                )}
+                {/* Adaptive vignette scrim preserves chat theme colors while ensuring crisp call controls & text contrast */}
+                <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/30 to-black/65 pointer-events-none" />
+              </div>
+            ) : !isFullScreenOneToOneVideo ? (
               <div className="absolute inset-0 z-0 bg-gradient-to-b from-zinc-900/60 via-zinc-950 to-black pointer-events-none" />
-            )}
+            ) : null}
             
             {/* Secure end-to-end encryption tag / reconnecting indicator */}
             <div className="absolute top-4 left-0 right-0 flex justify-center z-[260] pointer-events-none">
               {isReconnecting ? (
                 <span className="bg-amber-950/75 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-amber-300 flex items-center gap-1.5 border border-amber-500/40">
                   <LoaderCircle size={12} className="animate-spin" />
-                  Reconnecting...
+                  {liveKitConnectionState === ConnectionState.Reconnecting ||
+                  liveKitConnectionState === ConnectionState.SignalReconnecting
+                    ? 'Reconnecting...'
+                    : 'Poor connection...'}
                 </span>
               ) : (
                 <span className="bg-black/40 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-400 flex items-center gap-1.5 border border-white/10">
@@ -11784,370 +12387,101 @@ export default function Chats({
                   {/* Group Video or Voice Connected Content */}
                   {!isFullScreenOneToOneVideo && (
                     isVideoMode && isGroupCall ? (
-                      <div className="w-full h-full absolute inset-0 z-0 bg-black flex items-center justify-center overflow-hidden rounded-3xl">
-                        <div className="w-full h-full flex flex-col pt-16 pb-28">
-                          {/* Group Name Header */}
-                          <div className="text-center py-4 px-4 bg-transparent border-none flex flex-col items-center shrink-0 z-10">
-                            <div className="w-14 h-14 bg-zinc-800 border border-zinc-700/50 rounded-full flex items-center justify-center shadow-lg overflow-hidden mb-1.5">
-                              {(() => {
-                                const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
-                                const chatImg = chatRoom?.imageUrl || chatRoom?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
-                                const displayName = chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
-                                return chatImg ? (
-                                  <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={24} className="text-indigo-400" />} />
-                                ) : (
-                                  <Users size={24} className="text-indigo-400" />
-                                );
-                              })()}
-                            </div>
-                            <h2 className="text-sm font-black text-white truncate max-w-xs mt-0.5">
-                              {(() => {
-                                const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
-                                return chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
-                              })()}
-                            </h2>
-                            <span className="text-zinc-300 font-mono text-xs mt-1 font-bold">
-                              {formatCallDuration(callDuration)}
-                            </span>
-                          </div>
-                          
-                          <div className="flex-1 grid grid-cols-2 gap-2 p-2 overflow-y-auto">
-                            {(() => {
-                              const listedParticipants = (activeCall.participants || []).filter((p: any) => {
-                                const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                                if (pId === Number(currentUserId)) return false;
-                                const pStatus = p.status !== undefined ? p.status : p.Status;
-                                const hasLiveLkTrack = Boolean(remoteVideoTracks[pId] || remoteStreams[pId]);
-                                return hasLiveLkTrack || pStatus === 1 || pStatus === "Connected";
-                              });
-                              const listedIds = new Set(
-                                listedParticipants.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id))
-                              );
-                              const extraStreamEntries = Object.keys(remoteStreams)
-                                .map((k) => Number(k))
-                                .filter((pid) => pid > 0 && pid !== Number(currentUserId) && !listedIds.has(pid))
-                                .map((pid) => ({
-                                  personId: pid,
-                                  status: 1,
-                                  isMuted: false,
-                                  isCameraEnabled: true,
-                                  isSharing: false,
-                                }));
-
-                              return [...listedParticipants, ...extraStreamEntries].map((p: any) => {
-                                const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                                const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === pId);
-                                const pName = personDetails?.name || personDetails?.Name || p.name || p.Name || `User ${pId}`;
-                                const pVideoTrack = remoteVideoTracks[pId] ?? null;
-                                const rStream = remoteStreams[pId];
-                                const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
-                                const pStatus = p.status !== undefined ? p.status : p.Status;
-                                const isParticipantMuted = p.isMuted !== undefined ? p.isMuted : p.IsMuted;
-                                const isParticipantCameraEnabled = p.isCameraEnabled !== undefined ? p.isCameraEnabled : (p.IsCameraEnabled !== undefined ? p.IsCameraEnabled : true);
-                                const hasRemoteVideoTrack =
-                                  Boolean(pVideoTrack && pVideoTrack.mediaStreamTrack?.readyState !== 'ended') ||
-                                  Boolean(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
-                                const showVideo = hasRemoteVideoTrack;
-
-                                return (
-                                  <div key={pId} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden relative flex items-center justify-center min-h-[160px]">
-                                    {showVideo ? (
-                                      <LiveKitTrackVideo
-                                        track={pVideoTrack}
-                                        fallbackStream={rStream}
-                                        muted={true}
-                                        className="w-full h-full object-cover"
-                                        videoRefCallback={(el) => {
-                                          if (!el) {
-                                            delete remoteVideoRefs.current[pId];
-                                            return;
-                                          }
-                                          remoteVideoRefs.current[pId] = el;
-                                        }}
-                                      />
-                                    ) : (
-                                      <div className="flex flex-col items-center text-center text-zinc-500 gap-2 p-4">
-                                        <div className="w-12 h-12 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden mb-1">
-                                          {pImg ? (
-                                            <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
-                                          ) : (
-                                            pName.charAt(0).toUpperCase()
-                                          )}
-                                        </div>
-                                        <p className="text-[10px] font-bold text-white truncate max-w-[120px]">{pName}</p>
-                                        <span className="text-[8px] uppercase tracking-widest text-zinc-400 font-bold">
-                                          {!isParticipantCameraEnabled ? "Camera Off" : (pStatus === 0 || pStatus === "Ringing" ? "Calling..." : pStatus === 1 || pStatus === "Connected" ? "Connecting video..." : "Offline")}
-                                        </span>
-                                      </div>
-                                    )}
-                                    
-                                    {/* Mic Status Indicator Overlay */}
-                                    <div className="absolute top-2 right-2 z-10 bg-black/60 px-1.5 py-1 rounded-md border border-white/10 flex items-center gap-1.5">
-                                      {isParticipantMuted ? (
-                                        <>
-                                          <MicOff size={10} className="text-rose-400" />
-                                          <span className="text-[8px] font-black uppercase text-rose-400 tracking-wider">Mute</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Mic size={10} className="text-emerald-400" />
-                                          <div className="flex gap-0.5 items-end h-2.5">
-                                            {[1, 2, 3].map((idx) => {
-                                              let hVal = 2;
-                                              if (Number(pId) === Number(currentUserId)) {
-                                                const val = audioAnalyserData[idx % audioAnalyserData.length] || 15;
-                                                hVal = Math.max(2, Math.min(10, val / 6));
-                                              } else {
-                                                const levels = remoteAudioLevels[pId];
-                                                hVal = levels ? (levels[(idx - 1) % levels.length] / 1.6 || 2) : 2;
-                                              }
-                                              return (
-                                                <motion.div
-                                                  key={idx}
-                                                  className="w-0.5 bg-emerald-400 rounded-full"
-                                                  animate={{
-                                                    height: [2, hVal, 2],
-                                                  }}
-                                                  transition={{
-                                                    duration: 0.15,
-                                                    ease: "easeInOut"
-                                                  }}
-                                                  style={{ height: 2 }}
-                                                />
-                                              );
-                                            })}
-                                          </div>
-                                        </>
-                                      )}
-                                    </div>
-
-                                    <span className="absolute bottom-2 left-2 bg-black/60 px-2 py-0.5 rounded text-[8px] font-bold text-white tracking-wide">
-                                      {pName}
-                                    </span>
-                                  </div>
-                                );
-                              });
-                            })()}
-                          </div>
-                        </div>
-                      </div>
+                      <GroupVideoCallView
+                        groupName={callGroupName}
+                        groupImageUrl={callGroupImg}
+                        callDurationFormatted={formatCallDuration(callDuration)}
+                        participants={groupTileParticipants}
+                        accentColor={callAccentColor}
+                        controlsVisible={areCallControlsVisible}
+                        mirrorLocalCamera={cameraFacingMode === 'user'}
+                        onRemoteVideoRef={(pId, el) => {
+                          if (!el) {
+                            delete remoteVideoRefs.current[pId];
+                            return;
+                          }
+                          remoteVideoRefs.current[pId] = el;
+                        }}
+                        onLocalVideoRef={(el) => {
+                          localVideoRef.current = el;
+                        }}
+                      />
+                    ) : isGroupCall ? (
+                      <GroupAudioCallView
+                        groupName={callGroupName}
+                        groupImageUrl={callGroupImg}
+                        callDurationFormatted={formatCallDuration(callDuration)}
+                        participants={groupTileParticipants}
+                        accentColor={callAccentColor}
+                      />
                     ) : (
-                      /* Voice Call Layout: Multiple Users Card Grid or Direct Voice Call */
-                      <div className="w-full max-w-md flex flex-col items-center justify-center gap-8 py-10 my-auto">
-                        {isGroupCall ? (
-                          <div className="w-full px-4 flex flex-col items-center gap-6">
-                            <div className="text-center flex flex-col items-center gap-2 bg-transparent border-none">
-                              <div className="w-16 h-16 bg-zinc-800 border border-zinc-700/50 rounded-full flex items-center justify-center shadow-lg overflow-hidden relative mb-1">
-                                {(() => {
-                                  const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
-                                  const chatImg = chatRoom?.imageUrl || chatRoom?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl;
-                                  const displayName = chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
-                                  return chatImg ? (
-                                    <AuthImage src={chatImg} alt={displayName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<Users size={28} className="text-indigo-400" />} />
+                      /* Direct 1-on-1 Voice Call over Chat Theme Wallpaper */
+                      (() => {
+                        const partner = activeCall.participants?.find((p: any) => {
+                          const pId = p.personId || p.PersonId || p.id || p.Id;
+                          return Number(pId) !== Number(currentUserId);
+                        });
+                        const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
+                        const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
+                        const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
+                        const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
+
+                        return (
+                          <div className="w-full max-w-md flex flex-col items-center justify-center gap-6 py-10 my-auto">
+                            {/* Contact Name & Duration directly below END-TO-END ENCRYPTED */}
+                            <div className="fixed top-12 left-16 right-16 z-[260] flex flex-col items-center text-center pointer-events-none select-none">
+                              <div className="flex items-center gap-2 bg-black/45 backdrop-blur-xl px-3.5 py-1.5 rounded-full border border-white/15 shadow-lg max-w-full">
+                                <div className="w-6 h-6 rounded-full overflow-hidden border border-white/25 shrink-0 bg-zinc-800 flex items-center justify-center text-xs font-bold">
+                                  {partnerImg ? (
+                                    <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
                                   ) : (
-                                    <Users size={28} className="text-indigo-400" />
-                                  );
-                                })()}
+                                    <span>{partnerName.charAt(0).toUpperCase()}</span>
+                                  )}
+                                </div>
+                                <h2 className="text-sm sm:text-base font-extrabold tracking-wide text-white truncate max-w-[200px] sm:max-w-[240px] drop-shadow">
+                                  {partnerName}
+                                </h2>
                               </div>
-                              <h2 className="text-xl font-black text-white tracking-tight">
-                                {(() => {
-                                  const chatRoom = localChatList.find(c => Number(c.id) === Number(activeCall.chatId || activeCall.ChatId));
-                                  return chatRoom?.name || chatRoom?.Name || activeCall.groupName || activeCall.GroupName || "Secure Group Call";
-                                })()}
-                              </h2>
-                              <span className="text-zinc-300 font-mono text-xs font-bold mt-0.5">
+                              <span className="text-zinc-200 font-mono text-xs mt-1.5 leading-none drop-shadow-md font-bold tabular-nums">
                                 {formatCallDuration(callDuration)}
                               </span>
                             </div>
 
-                            <div className="w-full grid grid-cols-2 gap-3.5 max-h-[360px] overflow-y-auto pr-1">
-                              {(activeCall.participants || []).filter((p: any) => {
-                                const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                                if (pId === Number(currentUserId)) return false;
-                                const pStatus = p.status !== undefined ? p.status : p.Status;
-                                return pStatus === 1 || pStatus === "Connected";
-                              }).map((p: any) => {
-                                const pId = p.personId || p.PersonId || p.id || p.Id;
-                                const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(pId));
-                                const pName = personDetails?.name || personDetails?.Name || p.name || p.Name || `User ${pId}`;
-                                const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
-                                const pStatus = p.status !== undefined ? p.status : p.Status;
-                                
-                                let statusText = "Ringing";
-                                let statusColor = "bg-amber-500/10 text-amber-400 border-amber-500/20";
-                                
-                                if (pStatus === 0 || pStatus === "Ringing") {
-                                  statusText = "Calling";
-                                  statusColor = "bg-amber-500/10 text-amber-400 border-amber-500/20";
-                                } else if (pStatus === 1 || pStatus === "Connected") {
-                                  statusText = "Joined";
-                                  statusColor = "bg-emerald-500/10 text-emerald-400 border-emerald-500/20";
-                                } else if (pStatus === 2 || pStatus === "Declined" || pStatus === "Rejected") {
-                                  statusText = "Declined";
-                                  statusColor = "bg-rose-500/10 text-rose-400 border-rose-500/20";
-                                } else if (pStatus === 3 || pStatus === "Left") {
-                                  statusText = "Left";
-                                  statusColor = "bg-zinc-500/10 text-zinc-400 border-zinc-500/20";
-                                } else if (pStatus === 4 || pStatus === "Missed") {
-                                  statusText = "Missed";
-                                  statusColor = "bg-orange-500/10 text-orange-400 border-orange-500/20";
-                                }
-
-                                const isParticipantMuted = Number(pId) === Number(currentUserId) 
-                                  ? isMuted 
-                                  : (p.isMuted !== undefined ? p.isMuted : p.IsMuted);
-
-                                return (
-                                  <motion.div 
-                                    key={pId}
-                                    className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-3.5 flex flex-col items-center text-center gap-2.5 relative overflow-hidden backdrop-blur-md"
-                                    whileHover={{ scale: 1.02 }}
-                                  >
-                                    {/* Microphone Status Icon Overlay */}
-                                    <div className="absolute top-2 right-2 z-10">
-                                      {isParticipantMuted ? (
-                                        <span className="p-1 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-400 flex items-center justify-center" title="Muted">
-                                          <MicOff size={10} />
-                                        </span>
-                                      ) : (
-                                        <span className="p-1 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center animate-pulse" title="Active">
-                                          <Mic size={10} />
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    <div className="w-14 h-14 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden relative">
-                                      {pImg ? (
-                                        <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
-                                      ) : (
-                                        pName.charAt(0).toUpperCase()
-                                      )}
-                                      {(pStatus === 1 || pStatus === "Connected") && (
-                                        <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-zinc-900 rounded-full animate-pulse" />
-                                      )}
-                                    </div>
-                                    
-                                    <div className="min-w-0 w-full">
-                                      <p className="text-xs font-bold text-white truncate leading-tight">{pName}</p>
-                                      <span className={`inline-block text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${statusColor} mt-1`}>
-                                        {statusText}
-                                      </span>
-                                    </div>
-
-                                    {/* Audio Wave Animation */}
-                                    {isParticipantMuted ? (
-                                      <div className="flex gap-0.5 items-center justify-center h-4 mt-1 opacity-40">
-                                        <span className="text-[9px] uppercase tracking-wider font-extrabold text-rose-400">Muted</span>
-                                      </div>
-                                    ) : (
-                                      <div className="flex gap-0.5 items-end justify-center h-4 mt-1">
-                                        {[1, 2, 3, 4, 5].map((idx) => {
-                                          let hVal = 4;
-                                          if (Number(pId) === Number(currentUserId)) {
-                                            const val = audioAnalyserData[idx % audioAnalyserData.length] || 15;
-                                            hVal = Math.max(4, Math.min(16, val / 4));
-                                          } else {
-                                            const levels = remoteAudioLevels[pId];
-                                            hVal = levels ? (levels[(idx - 1) % levels.length] || 4) : 4;
-                                          }
-                                          return (
-                                            <motion.div
-                                              key={idx}
-                                              className="w-0.75 bg-emerald-400 rounded-full"
-                                              animate={{
-                                                height: [4, hVal, 4],
-                                              }}
-                                              transition={{
-                                                duration: 0.15,
-                                                ease: "easeInOut"
-                                              }}
-                                              style={{ height: 4 }}
-                                            />
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-                                  </motion.div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex flex-col items-center">
-                            <div className="relative mb-6">
-                              {/* Animated rings reflecting talking activity */}
+                            <div className="relative">
+                              {/* Animated rings reflecting talking activity tinted with chat theme accent */}
                               <motion.div
-                                animate={{ scale: [1, 1.25, 1], opacity: [0.4, 0.1, 0.4] }}
+                                animate={{ scale: [1, 1.25, 1], opacity: [0.45, 0.12, 0.45] }}
                                 transition={{ duration: 2, repeat: Infinity }}
-                                className="absolute inset-0 bg-emerald-500/20 rounded-full"
+                                style={{ backgroundColor: `${callAccentColor}40` }}
+                                className="absolute inset-0 rounded-full"
                               />
                               <motion.div
-                                animate={{ scale: [1, 1.45, 1], opacity: [0.3, 0.05, 0.3] }}
+                                animate={{ scale: [1, 1.45, 1], opacity: [0.35, 0.06, 0.35] }}
                                 transition={{ duration: 2, delay: 0.5, repeat: Infinity }}
-                                className="absolute inset-0 bg-emerald-500/10 rounded-full"
+                                style={{ backgroundColor: `${callAccentColor}25` }}
+                                className="absolute inset-0 rounded-full"
                               />
-                              <div className="w-28 h-28 bg-zinc-800 border border-emerald-500 rounded-full flex items-center justify-center text-4xl font-black shadow-2xl overflow-hidden">
-                                {(() => {
-                                  const partner = activeCall.participants?.find((p: any) => {
-                                    const pId = p.personId || p.PersonId || p.id || p.Id;
-                                    return Number(pId) !== Number(currentUserId);
-                                  });
-                                  const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                                  const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                                  const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
-                                  const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                                  return partnerImg ? (
-                                    <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
-                                  ) : (
-                                    partnerName.charAt(0).toUpperCase()
-                                  );
-                                })()}
+                              <div
+                                style={{ borderColor: callAccentColor }}
+                                className="relative w-32 h-32 sm:w-36 sm:h-36 bg-zinc-900/80 backdrop-blur-md border-2 rounded-full flex items-center justify-center text-5xl font-black shadow-2xl overflow-hidden"
+                              >
+                                {partnerImg ? (
+                                  <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
+                                ) : (
+                                  partnerName.charAt(0).toUpperCase()
+                                )}
                               </div>
                             </div>
-                            <div className="flex items-center gap-2.5 bg-zinc-900/80 backdrop-blur-md px-4 py-1.5 rounded-full border border-white/10 shadow-lg">
-                              <div className="w-6 h-6 rounded-full overflow-hidden border border-white/20 shrink-0 bg-zinc-800 flex items-center justify-center text-xs font-bold">
-                                {(() => {
-                                  const partner = activeCall.participants?.find((p: any) => {
-                                    const pId = p.personId || p.PersonId || p.id || p.Id;
-                                    return Number(pId) !== Number(currentUserId);
-                                  });
-                                  const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                                  const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                                  const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
-                                  const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                                  return partnerImg ? (
-                                    <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
-                                  ) : (
-                                    <span>{partnerName.charAt(0).toUpperCase()}</span>
-                                  );
-                                })()}
-                              </div>
-                              <h2 className="text-lg sm:text-xl font-extrabold tracking-wide text-white truncate max-w-[220px]">
-                                {(() => {
-                                  const partner = activeCall.participants?.find((p: any) => {
-                                    const pId = p.personId || p.PersonId || p.id || p.Id;
-                                    return Number(pId) !== Number(currentUserId);
-                                  });
-                                  const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                                  const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                                  return personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                                })()}
-                              </h2>
-                            </div>
-                            
-                            {/* Elegant duration timer */}
-                            <span className="text-zinc-400 font-mono text-sm mt-1">
-                              {formatCallDuration(callDuration)}
-                            </span>
 
-                            {/* Live Recipient Voice Modulation Bars */}
-                            <div className="flex items-end gap-1.5 h-10 justify-center mt-6" aria-label="Recipient voice activity">
+                            {/* Live Recipient Voice Modulation Bars (strictly contained inside parent div) */}
+                            <div className="flex items-end gap-1.5 h-14 justify-center px-5 py-2.5 rounded-2xl bg-black/35 backdrop-blur-md border border-white/10 overflow-hidden shadow-lg" aria-label="Recipient voice activity">
                               {directVoiceModulationBars.map((barHeight, barIdx) => (
                                 <motion.div
                                   key={barIdx}
-                                  className="w-1 h-10 bg-emerald-500 rounded-full origin-bottom"
+                                  style={{ backgroundColor: callAccentColor }}
+                                  className="w-1.5 h-full rounded-full origin-bottom"
                                   animate={{
-                                    scaleY: Math.max(0.15, Math.min(1, barHeight / 40)),
+                                    scaleY: Math.max(0.16, Math.min(1, barHeight / 40)),
                                     opacity: barHeight > 7 ? 1 : 0.45,
                                   }}
                                   transition={{
@@ -12158,13 +12492,13 @@ export default function Chats({
                               ))}
                             </div>
                           </div>
-                        )}
-                      </div>
+                        );
+                      })()
                     )
                   )}
 
-                  {/* Local Video Picture-in-Picture (Top-Left Overlay) */}
-                  {isCameraEnabled && (localVideoTrack || localStream) && (isVideoCallType || isVideoMode) && (
+                  {/* Local Video Picture-in-Picture (Top-Left Overlay; hidden when local tile is already in the multi-person group grid) */}
+                  {!localRenderedInGroupGrid && isCameraEnabled && (localVideoTrack || localStream) && (isVideoCallType || isVideoMode) && (
                     <motion.div
                       drag
                       dragConstraints={{ left: -16, right: 260, top: -60, bottom: 360 }}
@@ -12174,7 +12508,7 @@ export default function Chats({
                         track={localVideoTrack}
                         fallbackStream={localStream}
                         muted={true}
-                        className="w-full h-full object-cover scale-x-[-1]"
+                        className={`w-full h-full object-cover ${cameraFacingMode === 'user' ? 'scale-x-[-1]' : ''}`}
                         videoRefCallback={(el) => {
                           localVideoRef.current = el;
                         }}
@@ -12203,149 +12537,182 @@ export default function Chats({
 
             </div>
 
-            {/* CONTROLS OVERLAY AREA (Floating rounded dock above video calls) */}
-            <div
-              className={
-                isVideoMode && callState === 'connected'
-                  ? 'fixed bottom-6 left-1/2 -translate-x-1/2 z-[270] flex flex-col items-center gap-3 pointer-events-auto'
-                  : 'relative z-20 p-8 pb-14 flex flex-col items-center gap-6 bg-gradient-to-t from-black/90 via-black/45 to-transparent'
-              }
-            >
-              {callState === 'connected' && isAudioPlaybackBlocked && (
-                <button
-                  onClick={async () => {
-                    await tryStartRoomAudio(liveKitRoomRef.current);
-                    (Object.values(remoteAudioRefs.current) as Array<HTMLAudioElement | null>).forEach((el) => {
-                      if (el) el.play().catch(() => {});
-                    });
-                    setIsAudioPlaybackBlocked(false);
+            {/* CONTROLS OVERLAY AREA (Unified floating dock for ALL connected video/audio group & non-group calls with bottom-up appear, fade-out disappear, and 10s auto-hide) */}
+            <AnimatePresence>
+              {(callState !== 'connected' || areCallControlsVisible) && (
+                <motion.div
+                  key={callState === 'connected' ? 'connected-call-controls' : 'ringing-call-controls'}
+                  initial={callState === 'connected' ? { opacity: 0, y: 44 } : undefined}
+                  animate={callState === 'connected' ? { opacity: 1, y: 0 } : undefined}
+                  exit={callState === 'connected' ? { opacity: 0 } : undefined}
+                  transition={
+                    callState === 'connected'
+                      ? { type: 'spring', stiffness: 360, damping: 32, opacity: { duration: 0.24 } }
+                      : undefined
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (callState === 'connected') scheduleCallControlsAutoHide();
                   }}
-                  className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold tracking-wide shadow-lg border border-emerald-400/50 cursor-pointer"
+                  className={
+                    callState === 'connected'
+                      ? 'fixed bottom-6 left-1/2 -translate-x-1/2 z-[270] flex flex-col items-center gap-3 pointer-events-auto'
+                      : 'relative z-20 p-8 pb-14 flex flex-col items-center gap-6 bg-gradient-to-t from-black/75 via-black/35 to-transparent'
+                  }
                 >
-                  Tap to enable call audio
-                </button>
-              )}
-              
-              <div
-                className={
-                  isVideoMode && callState === 'connected'
-                    ? 'rounded-full bg-zinc-900/75 backdrop-blur-xl border border-white/15 px-5 py-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.5)] flex items-center gap-4 sm:gap-5 justify-center'
-                    : 'flex items-center gap-6 justify-center'
-                }
-              >
-                
-                {/* Outgoing Ringing controls */}
-                {callState === 'ringing_outgoing' && (
-                  <>
+                  {callState === 'connected' && isAudioPlaybackBlocked && (
                     <button
-                      onClick={() => {
-                        const nextVal = !isSpeakerMuted;
-                        setIsSpeakerMuted(nextVal);
-                        triggerToast(nextVal ? "Call Volume Muted" : "Speaker Volume Unmuted");
+                      onClick={async () => {
+                        await tryStartRoomAudio(liveKitRoomRef.current);
+                        (Object.values(remoteAudioRefs.current) as Array<HTMLAudioElement | null>).forEach((el) => {
+                          if (el) el.play().catch(() => {});
+                        });
+                        setIsAudioPlaybackBlocked(false);
                       }}
-                      className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isSpeakerMuted ? 'bg-zinc-600/80 text-white' : 'bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
-                      title={isSpeakerMuted ? "Unmute Speaker" : "Mute Speaker"}
+                      className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold tracking-wide shadow-lg border border-emerald-400/50 cursor-pointer"
                     >
-                      {isSpeakerMuted ? <VolumeX size={20} /> : <Volume2 size={20} />}
+                      Tap to enable call audio
                     </button>
-                    <button
-                      onClick={handleEndCall}
-                      className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95"
-                    >
-                      <Phone size={24} className="rotate-[135deg]" />
-                    </button>
-                    <button
-                      onClick={handleToggleMic}
-                      className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isMuted ? 'bg-zinc-600/80 text-white' : 'bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
-                    >
-                      {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
-                    </button>
-                  </>
-                )}
-
-                {/* Incoming Ringing controls */}
-                {callState === 'ringing_incoming' && (
-                  <div className="flex gap-12">
-                    <button
-                      onClick={handleRejectCall}
-                      className="flex flex-col items-center gap-2"
-                    >
-                      <div className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95">
-                        <Phone size={24} className="rotate-[135deg]" />
-                      </div>
-                      <span className="text-[11px] font-bold lowercase tracking-wider text-rose-500">decline</span>
-                    </button>
-
-                    {Number(activeCall?.callerPersonId || activeCall?.CallerPersonId) !== Number(currentUserId) && (
-                      <button
-                        onClick={handleAcceptCall}
-                        className="flex flex-col items-center gap-2"
-                      >
-                        <div className="p-5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full shadow-2xl transition-all border border-emerald-400 transform hover:scale-110 active:scale-95 animate-bounce">
-                          <Phone size={24} />
-                        </div>
-                        <span className="text-[11px] font-bold lowercase tracking-wider text-emerald-400">accept</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Connected active controls (Share Screen removed) */}
-                {callState === 'connected' && (
-                  <>
-                    {/* Toggle Camera */}
-                    {(isVideoCallType || isCameraEnabled || isVideoMode) && (
-                      <button
-                        onClick={handleToggleCamera}
-                        className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isCameraEnabled ? 'bg-zinc-800/80 hover:bg-zinc-700 text-white' : 'bg-zinc-600/80 text-white'}`}
-                        title={isCameraEnabled ? 'Disable Camera' : 'Enable Camera'}
-                      >
-                        {isCameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}
-                      </button>
-                    )}
-
-                    {/* Toggle Microphone */}
-                    <button
-                      onClick={handleToggleMic}
-                      className={`p-4 rounded-full transition-all border backdrop-blur-md ${isMuted ? 'bg-rose-600 text-white border-rose-500 shadow-[0_0_15px_rgba(225,29,72,0.3)]' : 'border-white/15 bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
-                      title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
-                    >
-                      {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
-                    </button>
-
-                    {/* End Call / Leave Call */}
-                    {(() => {
-                      const initiatorId = Number(activeCall.callerPersonId || activeCall.CallerPersonId);
-                      const isInitiator = initiatorId === Number(currentUserId);
-                      
-                      return (
+                  )}
+                  
+                  <div
+                    className={
+                      callState === 'connected'
+                        ? 'rounded-full bg-black/50 backdrop-blur-2xl border border-white/15 px-5 py-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.45)] flex items-center gap-4 sm:gap-5 justify-center'
+                        : 'flex items-center gap-6 justify-center'
+                    }
+                  >
+                    
+                    {/* Outgoing Ringing controls */}
+                    {callState === 'ringing_outgoing' && (
+                      <>
+                        <button
+                          onClick={() => {
+                            const nextVal = !isSpeakerMuted;
+                            setIsSpeakerMuted(nextVal);
+                            triggerToast(nextVal ? "Call Volume Muted" : "Speaker Volume Unmuted");
+                          }}
+                          className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isSpeakerMuted ? 'bg-zinc-600/80 text-white' : 'bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
+                          title={isSpeakerMuted ? "Unmute Speaker" : "Mute Speaker"}
+                        >
+                          {isSpeakerMuted ? <VolumeX size={20} /> : <Volume2 size={20} />}
+                        </button>
                         <button
                           onClick={handleEndCall}
                           className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95"
-                          title={isInitiator ? "End Call (For All)" : "Leave Call"}
                         >
                           <Phone size={24} className="rotate-[135deg]" />
                         </button>
-                      );
-                    })()}
+                        <button
+                          onClick={handleToggleMic}
+                          className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isMuted ? 'bg-zinc-600/80 text-white' : 'bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
+                        >
+                          {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
+                        </button>
+                      </>
+                    )}
 
-                    {/* Loudspeaker */}
-                    <button
-                      onClick={() => {
-                        const nextVal = !isSpeakerMuted;
-                        setIsSpeakerMuted(nextVal);
-                        triggerToast(nextVal ? "Loudspeaker Off (Muted)" : "Loudspeaker On");
-                      }}
-                      className={`p-4 rounded-full transition-all border backdrop-blur-md ${!isSpeakerMuted ? 'bg-emerald-600/90 border-emerald-400/50 text-white shadow-[0_0_15px_rgba(16,185,129,0.3)]' : 'border-white/15 bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
-                      title={!isSpeakerMuted ? "Disable Loudspeaker" : "Enable Loudspeaker"}
-                    >
-                      {!isSpeakerMuted ? <Volume2 size={20} /> : <VolumeX size={20} />}
-                    </button>
-                  </>
-                )}
+                    {/* Incoming Ringing controls */}
+                    {callState === 'ringing_incoming' && (
+                      <div className="flex gap-12">
+                        <button
+                          onClick={handleRejectCall}
+                          className="flex flex-col items-center gap-2"
+                        >
+                          <div className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95">
+                            <Phone size={24} className="rotate-[135deg]" />
+                          </div>
+                          <span className="text-[11px] font-bold lowercase tracking-wider text-rose-500">decline</span>
+                        </button>
 
-              </div>
-            </div>
+                        {Number(activeCall?.callerPersonId || activeCall?.CallerPersonId) !== Number(currentUserId) && (
+                          <button
+                            onClick={handleAcceptCall}
+                            className="flex flex-col items-center gap-2"
+                          >
+                            <div className="p-5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full shadow-2xl transition-all border border-emerald-400 transform hover:scale-110 active:scale-95 animate-bounce">
+                              <Phone size={24} />
+                            </div>
+                            <span className="text-[11px] font-bold lowercase tracking-wider text-emerald-400">accept</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Connected active controls (unified styling for both groups and non-groups) */}
+                    {callState === 'connected' && (
+                      <>
+                        {/* Toggle Camera (tap) / Switch Front-Rear Camera (hold 1s) — available on both video and audio calls */}
+                        <button
+                          onPointerDown={handleCameraBtnPointerDown}
+                          onPointerUp={cancelCameraBtnLongPress}
+                          onPointerLeave={cancelCameraBtnLongPress}
+                          onPointerCancel={cancelCameraBtnLongPress}
+                          onContextMenu={(e) => e.preventDefault()}
+                          onClick={() => {
+                            if (cameraLongPressTriggeredRef.current) {
+                              cameraLongPressTriggeredRef.current = false;
+                              return;
+                            }
+                            void handleToggleCamera();
+                          }}
+                          className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md select-none touch-none ${
+                            isHoldingCameraBtn
+                              ? 'scale-90 ring-2 ring-white/80 bg-zinc-700/90 text-white'
+                              : isCameraEnabled && (isVideoCallType || isVideoMode)
+                              ? 'bg-zinc-800/80 hover:bg-zinc-700 text-white'
+                              : 'bg-zinc-600/80 hover:bg-zinc-500/80 text-white'
+                          }`}
+                          title={isCameraEnabled && (isVideoCallType || isVideoMode) ? 'Tap to disable camera · Hold 1s to switch camera' : 'Tap to enable camera · Hold 1s to switch camera'}
+                          aria-label={isCameraEnabled && (isVideoCallType || isVideoMode) ? 'Toggle or switch camera' : 'Enable or switch camera'}
+                        >
+                          {isCameraEnabled && (isVideoCallType || isVideoMode) ? <Video size={20} /> : <VideoOff size={20} />}
+                        </button>
+
+                        {/* Toggle Microphone */}
+                        <button
+                          onClick={handleToggleMic}
+                          className={`p-4 rounded-full transition-all border backdrop-blur-md ${isMuted ? 'bg-rose-600 text-white border-rose-500 shadow-[0_0_15px_rgba(225,29,72,0.3)]' : 'border-white/15 bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
+                          title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
+                        >
+                          {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
+                        </button>
+
+                        {/* End Call / Leave Call */}
+                        {(() => {
+                          const initiatorId = Number(activeCall.callerPersonId || activeCall.CallerPersonId);
+                          const isInitiator = initiatorId === Number(currentUserId);
+                          
+                          return (
+                            <button
+                              onClick={handleEndCall}
+                              className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95"
+                              title={isInitiator ? "End Call (For All)" : "Leave Call"}
+                            >
+                              <Phone size={24} className="rotate-[135deg]" />
+                            </button>
+                          );
+                        })()}
+
+                        {/* Loudspeaker */}
+                        <button
+                          onClick={() => {
+                            const nextVal = !isSpeakerMuted;
+                            setIsSpeakerMuted(nextVal);
+                            triggerToast(nextVal ? "Loudspeaker Off (Muted)" : "Loudspeaker On");
+                          }}
+                          className={`p-4 rounded-full transition-all border backdrop-blur-md ${!isSpeakerMuted ? 'bg-emerald-600/90 border-emerald-400/50 text-white shadow-[0_0_15px_rgba(16,185,129,0.3)]' : 'border-white/15 bg-zinc-800/80 hover:bg-zinc-700 text-white'}`}
+                          title={!isSpeakerMuted ? "Disable Loudspeaker" : "Enable Loudspeaker"}
+                        >
+                          {!isSpeakerMuted ? <Volume2 size={20} /> : <VolumeX size={20} />}
+                        </button>
+                      </>
+                    )}
+
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
           </motion.div>
           );

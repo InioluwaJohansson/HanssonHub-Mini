@@ -29,6 +29,13 @@ interface DashboardProps {
   onNavigate?: (view: ViewType) => void;
 }
 
+const CARD_SPRING = {
+  type: 'spring' as const,
+  stiffness: 420,
+  damping: 24,
+  mass: 0.7,
+};
+
 export default function Dashboard({ onNavigate }: DashboardProps) {
   const { logs, fetchLogs } = useLogs();
   const { doors, cameras, actions, externals, utilities, loading, setActions } = useData();
@@ -339,15 +346,20 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
                 key={card.id}
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.3, delay: idx * 0.04 }}
+                whileHover={onNavigate ? { scale: 1.02 } : undefined}
+                whileTap={onNavigate ? { scale: 0.965 } : undefined}
+                transition={{
+                  opacity: { duration: 0.28, delay: idx * 0.04 },
+                  scale: CARD_SPRING,
+                }}
                 onClick={() => {
                   if (onNavigate) {
                     triggerHaptic('medium');
                     onNavigate(card.targetView);
                   }
                 }}
-                className={`w-[86%] shrink-0 snap-start border p-4 flex items-center justify-between rounded-2xl shadow-sm transition-all duration-300 ${
-                  onNavigate ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : ''
+                className={`w-[86%] shrink-0 snap-start border p-4 flex items-center justify-between rounded-2xl shadow-sm transition-shadow duration-200 will-change-transform ${
+                  onNavigate ? 'cursor-pointer hover:shadow-md' : ''
                 } ${card.cardClass}`}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -410,11 +422,14 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
             const isToggling = togglingActionId === actId;
             
             return (
-              <div 
-                key={actId ?? idx} 
-                className={`border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm flex flex-col justify-between gap-3 relative overflow-hidden transition-all duration-200 ${
-                  isActive 
-                    ? 'ring-1 ring-indigo-500/25' 
+              <motion.div
+                key={actId ?? idx}
+                whileHover={{ scale: 1.025 }}
+                whileTap={{ scale: 0.965 }}
+                transition={CARD_SPRING}
+                className={`border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm hover:shadow-md flex flex-col justify-between gap-3 relative overflow-hidden transition-shadow duration-200 will-change-transform ${
+                  isActive
+                    ? 'ring-1 ring-indigo-500/25'
                     : ''
                 }`}
               >
@@ -434,10 +449,14 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
                     {isActive ? 'Active' : 'Inactive'}
                   </span>
                   
-                  <button 
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.08 }}
+                    whileTap={{ scale: 0.9 }}
+                    transition={CARD_SPRING}
                     onClick={() => handleToggleAction(actId)}
                     disabled={isToggling}
-                    className={`p-2 flex items-center justify-center rounded-xl border transition-all ${
+                    className={`p-2 flex items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
                       isActive 
                         ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-100 dark:border-indigo-900/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/60' 
                         : 'bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
@@ -450,23 +469,26 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
                     ) : (
                       <Play size={18} fill="currentColor" />
                     )}
-                  </button>
+                  </motion.button>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
           
           {/* Fallback to show mock templates if fewer than 2 actions exist in the database */}
           {actions.length < 2 && Array.from({ length: 2 - actions.length }).map((_, i) => (
-            <div 
-              key={`mock-${i}`} 
-              className="border border-dashed border-zinc-800 dark:border-zinc-200 p-3.5 bg-zinc-50/50 dark:bg-zinc-900/20 rounded-xl flex flex-col justify-center items-center gap-1.5 py-6"
+            <motion.div
+              key={`mock-${i}`}
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.975 }}
+              transition={CARD_SPRING}
+              className="border border-dashed border-zinc-800 dark:border-zinc-200 p-3.5 bg-zinc-50/50 dark:bg-zinc-900/20 rounded-xl flex flex-col justify-center items-center gap-1.5 py-6 will-change-transform"
             >
               <Play size={18} className="text-zinc-300 dark:text-zinc-700" />
               <p className="text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-widest text-center">
                 Action Spot Available
               </p>
-            </div>
+            </motion.div>
           ))}
         </div>
       </motion.div>
@@ -487,7 +509,12 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
           <div className="flex flex-col gap-3">
             {recentLogs.map((log, index) => (
               <div key={log.Id ?? (log as any).id ?? index} className="flex flex-col">
-                <div className="bg-white dark:bg-zinc-900 p-3 rounded-xl border border-zinc-800 dark:border-zinc-200 shadow-sm hover:shadow-md transition-shadow relative">
+                <motion.div
+                  whileHover={{ scale: 1.015 }}
+                  whileTap={{ scale: 0.98 }}
+                  transition={CARD_SPRING}
+                  className="bg-white dark:bg-zinc-900 p-3 rounded-xl border border-zinc-800 dark:border-zinc-200 shadow-sm hover:shadow-md transition-shadow duration-200 relative will-change-transform"
+                >
                   <div className="flex items-center gap-3 mb-2 pb-2 border-b border-zinc-100 dark:border-zinc-800">
                     {(() => {
                       const imageUrl = log.GetPersonDto?.GetPersonDetailsDto?.ImageUrl || (log as any).getPersonDto?.getPersonDetailsDto?.imageUrl;
@@ -521,7 +548,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
                        {formatRelativeTime(log.TimeOfAction || (log as any).timeOfAction).toLowerCase()}
                      </span>
                   </div>
-                </div>
+                </motion.div>
               </div>
             ))}
           </div>

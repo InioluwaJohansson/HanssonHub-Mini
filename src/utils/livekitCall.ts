@@ -279,6 +279,29 @@ export const parseIdentityToPersonId = (identity?: string | null): number | null
 };
 
 /**
+ * Extracts a numeric person ID from LiveKit participant metadata JSON if present.
+ */
+export const parsePersonIdFromMetadata = (metadata?: string | null): number | null => {
+  if (!metadata) return null;
+  const trimmed = String(metadata).trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    const raw =
+      parsed?.personId ??
+      parsed?.PersonId ??
+      parsed?.userId ??
+      parsed?.UserId ??
+      parsed?.id ??
+      parsed?.Id;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Generates a stable positive fallback numeric key when a LiveKit identity
  * contains no digits, preventing collisions in remoteStreams maps.
  */
@@ -694,6 +717,87 @@ export const ensureLiveKitLocalTracks = (
 };
 
 /**
+ * Switches/rotates the active LiveKit local camera between front ('user') and rear ('environment').
+ * Uses restartTrack for seamless switching when available, falling back to republishing a fresh track.
+ */
+export const switchLiveKitCamera = async (
+  room: Room,
+  targetFacingMode: 'user' | 'environment'
+): Promise<{ success: boolean; facingMode: 'user' | 'environment'; error?: string }> => {
+  try {
+    const camPub = await deduplicateLocalSourcePublications(room, Track.Source.Camera, 'switch-camera');
+    const existingTrack = camPub?.track as any;
+
+    if (existingTrack && typeof existingTrack.restartTrack === 'function') {
+      try {
+        await existingTrack.restartTrack({
+          facingMode: { exact: targetFacingMode },
+          resolution: VideoPresets.h720.resolution,
+        });
+        logLK('info', 'Camera switched via restartTrack (exact)', { targetFacingMode });
+        return { success: true, facingMode: targetFacingMode };
+      } catch {
+        try {
+          await existingTrack.restartTrack({
+            facingMode: targetFacingMode,
+            resolution: VideoPresets.h720.resolution,
+          });
+          logLK('info', 'Camera switched via restartTrack (ideal)', { targetFacingMode });
+          return { success: true, facingMode: targetFacingMode };
+        } catch (restartErr) {
+          logLK('warn', 'restartTrack failed, falling back to videoinput enumeration', {
+            error: describeMediaDeviceError(restartErr),
+          });
+        }
+      }
+    }
+
+    // Fallback: pick another videoinput device if multiple exist (works well on desktop & mobile browsers)
+    let nextDeviceId: string | undefined;
+    if (navigator.mediaDevices?.enumerateDevices) {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+      if (videoInputs.length > 1) {
+        const currentDeviceId = existingTrack?.mediaStreamTrack?.getSettings?.()?.deviceId;
+        const labelHint = targetFacingMode === 'environment' ? /back|rear|environment/i : /front|user|face/i;
+        const hinted = videoInputs.find((d) => d.deviceId !== currentDeviceId && labelHint.test(d.label));
+        const other = hinted || videoInputs.find((d) => d.deviceId !== currentDeviceId);
+        nextDeviceId = other?.deviceId;
+      }
+    }
+
+    if (existingTrack && typeof existingTrack.restartTrack === 'function' && nextDeviceId) {
+      await existingTrack.restartTrack({
+        deviceId: nextDeviceId,
+        resolution: VideoPresets.h720.resolution,
+      });
+      logLK('info', 'Camera switched via restartTrack (deviceId)', { targetFacingMode, nextDeviceId });
+      return { success: true, facingMode: targetFacingMode };
+    }
+
+    // Last fallback: unpublish old camera track and publish a new one with the requested facingMode/deviceId
+    if (camPub?.track) {
+      await room.localParticipant.unpublishTrack(camPub.track, true).catch(() => {});
+    }
+    const newTrack = await createLocalVideoTrack({
+      ...(nextDeviceId ? { deviceId: nextDeviceId } : { facingMode: targetFacingMode }),
+      resolution: VideoPresets.h720.resolution,
+    });
+    await room.localParticipant.publishTrack(newTrack, {
+      source: Track.Source.Camera,
+      simulcast: false,
+      backupCodec: false,
+    });
+    logLK('info', 'Camera switched via fresh publishTrack', { targetFacingMode, nextDeviceId });
+    return { success: true, facingMode: targetFacingMode };
+  } catch (err) {
+    const msg = describeMediaDeviceError(err);
+    logLK('warn', 'Failed to switch camera', { targetFacingMode, error: msg });
+    return { success: false, facingMode: targetFacingMode, error: msg };
+  }
+};
+
+/**
  * Safely sends a small data packet through LiveKit while validating size and logging metadata.
  * Never use this for audio, video, images, files, or large Base64 payloads.
  */
@@ -1038,12 +1142,13 @@ export interface ConnectLiveKitCallbacks {
   onSpeakersChanged?: (levelsByPersonId: Record<number, number[]>) => void;
   onParticipantsSynced?: (participants: LiveKitParticipantDto[]) => void;
   onConnectionStateChanged?: (state: ConnectionState) => void;
+  onConnectionQualityChanged?: (quality: string, isLocal: boolean) => void;
   onAudioPlaybackStatusChanged?: (canPlaybackAudio: boolean) => void;
   onMediaDeviceError?: (errorMessage: string) => void;
   onDisconnected?: (reason?: DisconnectReason) => void;
   isCancelled?: () => boolean;
   getDesiredMediaState?: () => { enableMic: boolean; enableVideo: boolean };
-  resolvePersonId?: (identity: string, name?: string) => number;
+  resolvePersonId?: (identity: string, name?: string, metadata?: string) => number;
 }
 
 export interface ConnectLiveKitOptions {
@@ -1150,17 +1255,20 @@ export const connectLiveKitCallRoom = async (
   let lastSpeakerKey = '';
 
   const isActive = () => !callbacks.isCancelled?.();
-  const resolveId = (identity: string, name?: string) =>
-    callbacks.resolvePersonId?.(identity, name || knownNameMap[identity]) ??
+  const resolveId = (identity: string, name?: string, metadata?: string) =>
+    callbacks.resolvePersonId?.(identity, name || knownNameMap[identity], metadata) ??
+    parsePersonIdFromMetadata(metadata) ??
     getStablePersonIdForIdentity(identity);
 
   const emitRemoteUpdate = (participant: RemoteParticipant, eventName: string) => {
     if (!isActive()) return;
-    const pid = resolveId(participant.identity, participant.name);
+    const pid = resolveId(participant.identity, participant.name, participant.metadata);
     const mapped = mapLiveKitParticipant(participant, false, knownNameMap, pid);
     logLK('info', `Remote participant update (${eventName})`, {
       roomName: room.name,
       remoteIdentity: participant.identity,
+      name: participant.name,
+      metadata: participant.metadata,
       personId: mapped.personId,
       hasSubscribedAudio: mapped.hasSubscribedAudio,
       hasSubscribedVideo: mapped.hasSubscribedVideo,
@@ -1283,12 +1391,16 @@ export const connectLiveKitCallRoom = async (
   });
 
   room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+    const isLocal = participant instanceof LocalParticipant;
     logLK('info', 'RoomEvent.ConnectionQualityChanged', {
       roomName: room.name,
       identity: participant.identity,
-      isLocal: participant instanceof LocalParticipant,
+      isLocal,
       quality,
     });
+    if (isActive()) {
+      callbacks.onConnectionQualityChanged?.(String(quality), isLocal);
+    }
   });
 
   // Participant events
@@ -1310,7 +1422,7 @@ export const connectLiveKitCallRoom = async (
   });
 
   room.on(RoomEvent.ParticipantDisconnected, (participant, reason) => {
-    const pid = resolveId(participant.identity, participant.name);
+    const pid = resolveId(participant.identity, participant.name, participant.metadata);
     logLK('info', 'RoomEvent.ParticipantDisconnected', {
       roomName: room.name,
       remoteIdentity: participant.identity,

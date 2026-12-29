@@ -1006,11 +1006,6 @@ export const deleteMessage = async (messageId: number) => {
   return response.data;
 };
 
-export const getUnreadCount = async (chatId: number) => {
-  const response = await api.get(`/Message/GetUnreadCount?chatId=${chatId}`);
-  return response.data;
-};
-
 export const updateGroupChat = async (chatId: number, name?: string, description?: string, imageFile?: File | null) => {
   let imageUrl = "";
   if (imageFile) {

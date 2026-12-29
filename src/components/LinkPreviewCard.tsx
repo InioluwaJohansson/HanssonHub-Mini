@@ -91,6 +91,16 @@ export const extractFirstUrl = (text?: string | null): string | null => {
   return all[0] || null;
 };
 
+export const isOnlyLinksText = (text?: string | null): boolean => {
+  if (!text) return false;
+  const links = extractAllUrls(text);
+  if (links.length === 0) return false;
+  const stripped = text
+    .replace(URL_REGEX_GLOBAL, '')
+    .replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+  return stripped.length === 0;
+};
+
 const readCache = (): Record<string, LinkPreviewData> => {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
