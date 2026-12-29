@@ -6,7 +6,7 @@ import {
   CirclePlus, LoaderCircle, Trash2, Edit2, Info, Plus, UserMinus,
   Reply, Forward, Copy, Check, Lock, Calendar, AlertCircle, Repeat,
   FileText, Download, Image, ChevronDown, Clock, Maximize2,
-  Phone, Video, PhoneOff, MicOff, VideoOff, Camera, ArrowDownLeft, ArrowUpRight, Volume2, VolumeX, PhoneCall, Monitor,
+  Phone, Video, PhoneOff, PhoneMissed, MicOff, VideoOff, Camera, ArrowDownLeft, ArrowUpRight, Volume2, VolumeX, PhoneCall, Monitor,
   Pin, PinOff, MoreVertical, Palette, RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -168,21 +168,47 @@ function VoicePlayer({
 
 const getDescriptiveLastMessage = (msg: any): string => {
   if (!msg) return "";
-  const content = msg.content || msg.Content;
-  if (content && content.trim() !== "") {
-    return content;
-  }
-  
-  const attachments = msg.attachments || msg.Attachments || [];
+  const rawContent = String(msg.content ?? msg.Content ?? msg.text ?? "").trim();
+  const attachments = Array.isArray(msg.attachments)
+    ? msg.attachments
+    : (Array.isArray(msg.Attachments) ? msg.Attachments : []);
+
+  const rawType = msg.type !== undefined ? msg.type : msg.Type;
+  const normType = typeof rawType === 'string' ? rawType.toLowerCase() : rawType;
+  const isVoiceType = normType === 'audio' || normType === MessageType.Audio;
+  const isImgType = normType === 'image' || normType === MessageType.Image;
+  const isVidType = normType === 'video' || normType === MessageType.Video;
+  const isFileType = normType === 'file' || normType === MessageType.File;
+
+  const isPlaceholderCaption =
+    !rawContent ||
+    rawContent.toLowerCase() === 'voice note' ||
+    rawContent === '📷 Image' ||
+    rawContent === '🎥 Video' ||
+    rawContent === '🎤 Voice Note' ||
+    rawContent === '📎 File' ||
+    rawContent === '📎 Attachment';
+
   if (attachments.length === 0) {
-    const type = msg.type !== undefined ? msg.type : msg.Type;
-    if (type === 'audio' || type === MessageType.Audio) return "🎤 Voice Note";
-    if (type === 'image' || type === MessageType.Image) return "📷 Image";
-    if (type === 'video' || type === MessageType.Video) return "🎥 Video";
+    const fallbackCount = Number(
+      msg.attachmentsCount ?? msg.AttachmentsCount ?? msg.mediaCount ?? msg.MediaCount ?? 0
+    ) || 1;
+    if (isImgType) {
+      const summary = `📷 ${fallbackCount} image${fallbackCount === 1 ? '' : 's'}`;
+      return !isPlaceholderCaption ? `${summary} · ${rawContent}` : summary;
+    }
+    if (isVidType) {
+      const summary = `🎥 ${fallbackCount} video${fallbackCount === 1 ? '' : 's'}`;
+      return !isPlaceholderCaption ? `${summary} · ${rawContent}` : summary;
+    }
+    if (isVoiceType) {
+      return !isPlaceholderCaption ? `🎤 Voice Note · ${rawContent}` : "🎤 Voice Note";
+    }
+    if (rawContent) return rawContent;
+    if (isFileType) return "📎 1 file";
     return "No messages yet";
   }
 
-  // Count types
   let imgCount = 0;
   let vidCount = 0;
   let audCount = 0;
@@ -190,14 +216,27 @@ const getDescriptiveLastMessage = (msg: any): string => {
   let firstFileName = "";
 
   attachments.forEach((att: any) => {
-    const type = att.type !== undefined ? att.type : att.Type;
-    const contentType = (att.contentType || att.ContentType || "").toLowerCase();
-    const fileName = att.fileName || att.FileName || "";
+    const attType = att?.type !== undefined ? att.type : att?.Type;
+    const normAttType = typeof attType === 'string' ? attType.toLowerCase() : attType;
+    const contentType = String(att?.contentType || att?.ContentType || "").toLowerCase();
+    const fileName = String(att?.fileName || att?.FileName || att?.name || "");
     const fileNameLower = fileName.toLowerCase();
-    
-    const isImg = type === MessageType.Image || type === 'image' || contentType.includes('image') || fileNameLower.match(/\.(jpg|jpeg|png|gif|webp|svg|bmp)$/);
-    const isVid = type === MessageType.Video || type === 'video' || contentType.includes('video') || fileNameLower.match(/\.(mp4|webm|ogg|mov|avi|mkv)$/);
-    const isAud = type === MessageType.Audio || type === 'audio' || contentType.includes('audio') || fileNameLower.match(/\.(mp3|wav|ogg|m4a|aac|flac)$/);
+
+    const isImg =
+      normAttType === MessageType.Image ||
+      normAttType === 'image' ||
+      contentType.includes('image') ||
+      /\.(jpg|jpeg|png|gif|webp|svg|bmp|heic|heif|avif)$/.test(fileNameLower);
+    const isVid =
+      normAttType === MessageType.Video ||
+      normAttType === 'video' ||
+      contentType.includes('video') ||
+      /\.(mp4|webm|ogg|mov|avi|mkv|m4v|3gp)$/.test(fileNameLower);
+    const isAud =
+      normAttType === MessageType.Audio ||
+      normAttType === 'audio' ||
+      contentType.includes('audio') ||
+      /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/.test(fileNameLower);
 
     if (isImg) {
       imgCount++;
@@ -207,47 +246,35 @@ const getDescriptiveLastMessage = (msg: any): string => {
       audCount++;
     } else {
       fileCount++;
-      if (!firstFileName) {
+      if (!firstFileName && fileName) {
         firstFileName = fileName;
       }
     }
   });
 
-  // If there's only 1 attachment in total
-  if (attachments.length === 1) {
-    if (imgCount === 1) return "📷 Image";
-    if (vidCount === 1) return "🎥 Video";
-    if (audCount === 1) return "🎤 Voice Note";
-    const name = attachments[0].fileName || attachments[0].FileName || firstFileName || "File";
-    return `📎 ${name}`;
-  }
-
-  // If there are multiple attachments
-  if (imgCount > 0 && vidCount === 0 && audCount === 0 && fileCount === 0) {
-    return `📷 ${imgCount} images`;
-  }
-  if (vidCount > 0 && imgCount === 0 && audCount === 0 && fileCount === 0) {
-    return `🎥 ${vidCount} videos`;
-  }
-  if (audCount > 0 && imgCount === 0 && vidCount === 0 && fileCount === 0) {
-    return `🎤 ${audCount} voice notes`;
-  }
-  if (fileCount > 0 && imgCount === 0 && vidCount === 0 && audCount === 0) {
-    return `📎 (${fileCount} files)`;
-  }
-
-  // Mixed attachments, prioritize listing or summary
-  const total = attachments.length;
-  if (vidCount > 0) {
-    return `🎥 ${vidCount} video${vidCount > 1 ? 's' : ''}`;
-  }
+  const parts: string[] = [];
   if (imgCount > 0) {
-    return `📷 ${imgCount} image${imgCount > 1 ? 's' : ''}`;
+    parts.push(`📷 ${imgCount} image${imgCount === 1 ? '' : 's'}`);
+  }
+  if (vidCount > 0) {
+    parts.push(`🎥 ${vidCount} video${vidCount === 1 ? '' : 's'}`);
+  }
+  if (audCount > 0) {
+    parts.push(audCount === 1 ? "🎤 Voice Note" : `🎤 ${audCount} voice notes`);
   }
   if (fileCount > 0) {
-    return `📎 ${fileCount} file${fileCount > 1 ? 's' : ''}`;
+    if (parts.length === 0 && fileCount === 1 && firstFileName) {
+      parts.push(`📎 ${firstFileName}`);
+    } else {
+      parts.push(`📎 ${fileCount} file${fileCount === 1 ? '' : 's'}`);
+    }
   }
-  return `📎 ${total} files`;
+
+  const summary = parts.length > 0
+    ? parts.join(', ')
+    : `📎 ${attachments.length} file${attachments.length === 1 ? '' : 's'}`;
+
+  return !isPlaceholderCaption ? `${summary} · ${rawContent}` : summary;
 };
 
 const formatLastMessageTime = (dateInput?: string | Date | number, fallbackTime?: string): string => {
@@ -4176,6 +4203,25 @@ export default function Chats({
         setMessages(prev => {
           const next = prev.filter(m => m.id !== msgIdStr);
           saveData(STORES.MESSAGES, { chatId: currentActive.id, list: next }).catch(() => {});
+
+          const latest = next[next.length - 1];
+          const nextSummary = latest ? (getDescriptiveLastMessage(latest) || latest.text || 'No messages yet') : 'No messages yet';
+          const nextSentAt = latest?.sentAt || latest?.SentAt;
+          const nextSenderId = latest?.senderPersonId || latest?.SenderPersonId || (latest?.isMe ? currentUserIdRef.current : 0);
+
+          setLocalChatList(prevList => prevList.map(c => {
+            if (String(c.id) !== chatIdStr) return c;
+            const updatedChat = {
+              ...c,
+              lastMessage: nextSummary,
+              time: nextSentAt ? formatLastMessageTime(nextSentAt, c.time) : c.time,
+              lastMessageSentAt: nextSentAt || c.lastMessageSentAt,
+              lastMessageSenderId: nextSenderId || 0,
+            };
+            saveData(STORES.CHATS, updatedChat).catch(() => {});
+            return updatedChat;
+          }));
+
           return next;
         });
       }
@@ -5774,6 +5820,37 @@ export default function Chats({
     return { updated: false, list: queuedForRoom.map(queuedMessageToDisplay) };
   };
 
+  const syncChatListPreviewFromMessages = (roomId: string, list: any[]) => {
+    if (!Array.isArray(list) || list.length === 0) return;
+    const latest = list[list.length - 1];
+    if (!latest) return;
+    const descriptive = getDescriptiveLastMessage(latest);
+    if (!descriptive || descriptive === 'No messages yet') return;
+    const latestSentAt = latest.sentAt || latest.SentAt;
+    const latestSenderId = latest.senderPersonId || latest.SenderPersonId || (latest.isMe ? currentUserIdRef.current : 0);
+
+    setLocalChatList((prevList) => {
+      let changed = false;
+      const nextList = prevList.map((c) => {
+        if (String(c.id) !== String(roomId)) return c;
+        if (c.lastMessage === descriptive && (!latestSentAt || c.lastMessageSentAt === latestSentAt)) {
+          return c;
+        }
+        changed = true;
+        const updated = {
+          ...c,
+          lastMessage: descriptive,
+          time: latestSentAt ? formatLastMessageTime(latestSentAt, c.time) : c.time,
+          lastMessageSentAt: latestSentAt || c.lastMessageSentAt,
+          lastMessageSenderId: latestSenderId || c.lastMessageSenderId,
+        };
+        saveData(STORES.CHATS, updated).catch(() => {});
+        return updated;
+      });
+      return changed ? nextList : prevList;
+    });
+  };
+
   // Preload chat histories in the background without blocking the active chat
   const preloadChatsHistoryRef = useRef<(rooms: any[]) => Promise<void>>(async () => {});
   preloadChatsHistoryRef.current = async (rooms: any[]) => {
@@ -5794,7 +5871,10 @@ export default function Chats({
         try {
           const cachedRecord: any = await getData(STORES.MESSAGES, roomId);
           const cachedList = Array.isArray(cachedRecord?.list) ? cachedRecord.list : [];
-          await syncChatHistoryWithTailCheck(roomId, cachedList, room.lastMessageSentAt);
+          const synced = await syncChatHistoryWithTailCheck(roomId, cachedList, room.lastMessageSentAt);
+          if (synced.list.length > 0) {
+            syncChatListPreviewFromMessages(roomId, synced.list);
+          }
         } catch {
           // quietly skip failed room preload; will retry on open
         }
@@ -5877,6 +5957,9 @@ export default function Chats({
     try {
       const chatSummary = localChatListRef.current.find((c) => String(c.id) === String(roomId));
       const result = await syncChatHistoryWithTailCheck(roomId, cachedList, chatSummary?.lastMessageSentAt);
+      if (result.list.length > 0) {
+        syncChatListPreviewFromMessages(roomId, result.list);
+      }
       if (result.updated || !hasCache) {
         setMessages(result.list);
         prefetchChatMedia(result.list, roomId);
@@ -6381,7 +6464,14 @@ export default function Chats({
               if (c.id === activeChat.id) {
                 updatedItem = {
                   ...c,
-                  lastMessage: getDescriptiveLastMessage(extracted.raw) || attachmentCaption,
+                  lastMessage: getDescriptiveLastMessage({
+                    ...(extracted.raw || {}),
+                    content: extracted.content ?? attachmentCaption,
+                    type: extracted.type ?? body.type,
+                    attachments: (extracted.attachments && extracted.attachments.length > 0)
+                      ? extracted.attachments
+                      : attachmentsToSend,
+                  }) || attachmentCaption,
                   time: formatLastMessageTime(extracted.sentAt),
                   lastMessageSenderId: currentUserId || 0,
                   lastMessageSentAt: extracted.sentAt
@@ -7199,7 +7289,14 @@ export default function Chats({
           if (String(c.id) === String(item.chatId)) {
             updatedItem = {
               ...c,
-              lastMessage: getDescriptiveLastMessage(extracted.raw) || item.content,
+              lastMessage: getDescriptiveLastMessage({
+                ...(extracted.raw || {}),
+                content: extracted.content ?? item.content,
+                type: extracted.type ?? item.type,
+                attachments: (extracted.attachments && extracted.attachments.length > 0)
+                  ? extracted.attachments
+                  : item.attachments,
+              }) || item.content,
               time: formatLastMessageTime(extracted.sentAt),
               lastMessageSenderId: currentUserId || 0,
               lastMessageSentAt: extracted.sentAt
@@ -7437,7 +7534,14 @@ export default function Chats({
             if (c.id === targetChatId) {
               updatedItem = {
                 ...c,
-                lastMessage: getDescriptiveLastMessage(extracted.raw) || messageToForward.text,
+                lastMessage: getDescriptiveLastMessage({
+                  ...(extracted.raw || {}),
+                  content: extracted.content ?? messageToForward.text,
+                  type: extracted.type ?? msgTypeNum,
+                  attachments: (extracted.attachments && extracted.attachments.length > 0)
+                    ? extracted.attachments
+                    : apiAttachments,
+                }) || messageToForward.text,
                 time: formatLastMessageTime(extracted.sentAt),
                 lastMessageSenderId: currentUserId || 0,
                 lastMessageSentAt: extracted.sentAt
@@ -7868,6 +7972,111 @@ export default function Chats({
                     </div>
                   );
                 }
+                const resolveLatestCallForChat = (chat: any) => {
+                  const partnerObj = !chat.isGroup
+                    ? chat.participants?.find((p: any) => Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId))
+                    : null;
+                  const partnerId = partnerObj
+                    ? Number(partnerObj.personId || partnerObj.PersonId || partnerObj.id || partnerObj.Id)
+                    : Number(chat.personId || chat.PartnerId || chat.partnerId || 0);
+
+                  let latestCall: any = null;
+                  let latestCallTs = 0;
+
+                  for (const log of callLogs || []) {
+                    if (!log) continue;
+                    const logChatId = log.chatId ?? log.ChatId;
+                    let matches = false;
+                    if (logChatId !== undefined && logChatId !== null && String(logChatId) !== '0' && String(logChatId) === String(chat.id)) {
+                      matches = true;
+                    } else if (!chat.isGroup && !log.isGroup && partnerId > 0) {
+                      const callerId = Number(log.callerPersonId || log.CallerPersonId || 0);
+                      const hasPartner = Array.isArray(log.participants) && log.participants.some(
+                        (p: any) => Number(p.personId || p.PersonId || p.id || p.Id) === partnerId
+                      );
+                      if (callerId === partnerId || hasPartner) {
+                        matches = true;
+                      }
+                    }
+                    if (!matches) continue;
+
+                    const endedMs = log.endedAt || log.EndedAt ? (parseServerDate(log.endedAt || log.EndedAt).getTime() || 0) : 0;
+                    const startedMs = log.startedAt || log.StartedAt ? (parseServerDate(log.startedAt || log.StartedAt).getTime() || 0) : 0;
+                    const ts = Math.max(endedMs, startedMs);
+                    if (!latestCall || ts >= latestCallTs) {
+                      latestCall = log;
+                      latestCallTs = ts;
+                    }
+                  }
+
+                  const rawLastMsg = String(chat.lastMessage || '').trim();
+                  const isPlaceholderMsg = !rawLastMsg || rawLastMsg === 'No messages yet' || rawLastMsg === 'Created chat';
+                  const msgTs = isPlaceholderMsg ? 0 : (parseServerDate(chat.lastMessageSentAt || 0).getTime() || 0);
+                  const useCall = Boolean(latestCall) && (latestCallTs > msgTs || isPlaceholderMsg || msgTs === 0);
+
+                  if (!useCall || !latestCall) {
+                    return {
+                      showCall: false as const,
+                      effectiveSentAt: chat.lastMessageSentAt,
+                      effectiveTimeMs: parseServerDate(chat.lastMessageSentAt || 0).getTime() || 0,
+                      callInfo: null,
+                    };
+                  }
+
+                  const callerId = Number(latestCall.callerPersonId || latestCall.CallerPersonId || 0);
+                  const isMe = callerId > 0 ? callerId === Number(currentUserId) : !(latestCall.isIncoming || latestCall.IsIncoming);
+                  const isVideo = latestCall.type === 2 || latestCall.Type === 2 || String(latestCall.type || latestCall.Type || '').toLowerCase() === 'video';
+                  const rawStatus = latestCall.status !== undefined ? latestCall.status : latestCall.Status;
+                  const isEnded = rawStatus === 3 || rawStatus === 'Ended' || Boolean(latestCall.endedAt || latestCall.EndedAt);
+                  const isMissedStatus = rawStatus === 4 || rawStatus === 'Missed';
+                  const isRejectedStatus = rawStatus === 5 || rawStatus === 'Rejected';
+                  const isOngoing = !isEnded && !isMissedStatus && !isRejectedStatus && (
+                    rawStatus === 0 || rawStatus === 1 || rawStatus === 2 ||
+                    rawStatus === 'Initiated' || rawStatus === 'Ringing' || rawStatus === 'Connected' || rawStatus === 'Active'
+                  );
+
+                  let label = isVideo ? 'Video call' : 'Voice call';
+                  let tone: 'missed' | 'ongoing' | 'normal' = 'normal';
+
+                  if (rawStatus === 2 || rawStatus === 'Connected' || rawStatus === 'Active') {
+                    label = isVideo ? 'Ongoing video call' : 'Ongoing voice call';
+                    tone = 'ongoing';
+                  } else if (isOngoing) {
+                    label = isVideo ? 'Ringing video call' : 'Ringing voice call';
+                    tone = 'ongoing';
+                  } else if (isMissedStatus || (latestCall.isMissed && !isRejectedStatus)) {
+                    label = !isMe
+                      ? (isVideo ? 'Missed video call' : 'Missed voice call')
+                      : (isVideo ? 'No answer · Video call' : 'No answer · Voice call');
+                    tone = !isMe ? 'missed' : 'normal';
+                  } else if (isRejectedStatus) {
+                    label = isVideo ? 'Declined video call' : 'Declined voice call';
+                    tone = !isMe ? 'missed' : 'normal';
+                  } else {
+                    const durSec = Number(latestCall.duration || 0);
+                    label = durSec > 0 ? `${isVideo ? 'Video call' : 'Voice call'} · ${formatCallDuration(durSec)}` : (isVideo ? 'Video call' : 'Voice call');
+                  }
+
+                  const callSentAt = latestCall.endedAt || latestCall.EndedAt || latestCall.startedAt || latestCall.StartedAt || chat.lastMessageSentAt;
+                  return {
+                    showCall: true as const,
+                    effectiveSentAt: callSentAt,
+                    effectiveTimeMs: latestCallTs,
+                    callInfo: {
+                      label,
+                      tone,
+                      isVideo,
+                      isMissed: tone === 'missed',
+                      callerId,
+                    },
+                  };
+                };
+
+                const chatPreviewMap = new Map<string, ReturnType<typeof resolveLatestCallForChat>>();
+                for (const chat of localChatList) {
+                  chatPreviewMap.set(String(chat.id), resolveLatestCallForChat(chat));
+                }
+
                 const filteredChats = [...localChatList]
                   .filter((chat) => {
                     if (chatFilter === 'unread') {
@@ -7886,7 +8095,9 @@ export default function Chats({
                     if (aPinned && !bPinned) return -1;
                     if (!aPinned && bPinned) return 1;
                     if (aPinned && bPinned) return aPinIdx - bPinIdx;
-                    return parseServerDate(b.lastMessageSentAt || 0).getTime() - parseServerDate(a.lastMessageSentAt || 0).getTime();
+                    const aTime = chatPreviewMap.get(String(a.id))?.effectiveTimeMs ?? (parseServerDate(a.lastMessageSentAt || 0).getTime() || 0);
+                    const bTime = chatPreviewMap.get(String(b.id))?.effectiveTimeMs ?? (parseServerDate(b.lastMessageSentAt || 0).getTime() || 0);
+                    return bTime - aTime;
                   });
 
                 if (filteredChats.length === 0) {
@@ -7905,6 +8116,7 @@ export default function Chats({
 
                 return filteredChats.map((chat, idx) => {
                   const isPinned = pinnedChatIds.includes(String(chat.id));
+                  const preview = chatPreviewMap.get(String(chat.id)) || resolveLatestCallForChat(chat);
                   return (
                   <motion.div 
                     layout
@@ -8010,7 +8222,7 @@ export default function Chats({
                           })()}
                         </h3>
                         <span className={`text-[10px] shrink-0 ${(chat.unread > 0 && chat.lastMessageSenderId !== currentUserId) ? 'text-green-600 font-bold' : 'text-zinc-400'}`}>
-                          {formatLastMessageTime(chat.lastMessageSentAt, chat.time)}
+                          {formatLastMessageTime(preview.effectiveSentAt, chat.time)}
                         </span>
                       </div>
                       <div className="flex justify-between items-center">
@@ -8024,6 +8236,32 @@ export default function Chats({
                                }
                                return !chat.isGroup ? <span className="italic">Typing...</span> : `${typing.map(t=>t.name).join(', ')} typing...`;
                             })()}
+                          </p>
+                        ) : preview.showCall && preview.callInfo ? (
+                          <p className={`text-xs truncate pr-2 flex items-center gap-1.5 ${
+                            preview.callInfo.tone === 'missed'
+                              ? 'text-rose-500 font-medium'
+                              : preview.callInfo.tone === 'ongoing'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : 'text-zinc-600 dark:text-zinc-400'
+                          }`}>
+                            {preview.callInfo.isMissed ? (
+                              <PhoneMissed size={13} className="shrink-0" />
+                            ) : preview.callInfo.isVideo ? (
+                              <Video size={13} className="shrink-0" />
+                            ) : (
+                              <Phone size={13} className="shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {chat.isGroup && preview.callInfo.callerId > 0 ? (
+                                <span className="font-semibold text-zinc-500">{(() => {
+                                  if (preview.callInfo.callerId === currentUserId) return "You";
+                                  const sender = availablePersons.find(p => (p.id || p.Id) === preview.callInfo!.callerId);
+                                  return sender?.name || sender?.Name || `User #${preview.callInfo!.callerId}`;
+                                })().split(' ')[0]}: </span>
+                              ) : null}
+                              {preview.callInfo.label}
+                            </span>
                           </p>
                         ) : (
                           <p className="text-xs text-zinc-600 truncate pr-2 dark:text-zinc-400">
@@ -8486,6 +8724,10 @@ export default function Chats({
 
                       const callCaller = availablePersons.find((ap: any) => Number(ap.id || ap.Id) === callerId);
                       const callerName = isMe ? 'You' : (callCaller?.name || callCaller?.Name || activeChat.name);
+                      const myPerson = availablePersons.find((ap: any) => Number(ap.id || ap.Id) === Number(currentUserId));
+                      const myImg = myPerson?.imageUrl || myPerson?.ImageUrl || myPerson?.profileImageUrl || myPerson?.ProfileImageUrl || localStorage.getItem('profile_image_url') || '';
+                      const partnerImg = activeChat.imageUrl || activeChat.ImageUrl || activeChat.partnerImageUrl || callCaller?.imageUrl || callCaller?.ImageUrl || callCaller?.profileImageUrl || callCaller?.ProfileImageUrl || '';
+                      const callerImg = isMe ? myImg : (callCaller?.imageUrl || callCaller?.ImageUrl || callCaller?.profileImageUrl || callCaller?.ProfileImageUrl || partnerImg);
 
                       return {
                         id: `call-${log.id || log.Id || log.callId || log.CallId || idx}`,
@@ -8502,6 +8744,7 @@ export default function Chats({
                         callTitle,
                         senderName: callerName,
                         senderPersonId: callerId,
+                        senderImageUrl: callerImg,
                         text: `${callTitle} ${callerName} ${formatCallDuration(log.duration || 0)}`,
                       };
                     });
@@ -8605,11 +8848,29 @@ export default function Chats({
                                   : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
                               }`}
                             >
-                              {!isMe && activeChat.isGroup && (
-                                <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1.5 leading-tight">
+                              {/* User image next to their name in the call card */}
+                              <div className="flex items-center gap-1.5 mb-1.5 min-w-0">
+                                <div className="w-4.5 h-4.5 rounded-full overflow-hidden border border-black/10 dark:border-white/15 shrink-0 bg-zinc-200 dark:bg-zinc-700 flex items-center justify-center text-[9px] font-bold">
+                                  {item.senderImageUrl ? (
+                                    <AuthImage
+                                      src={item.senderImageUrl}
+                                      alt={item.senderName}
+                                      className="w-full h-full object-cover"
+                                      priority={FilePriority.LOW}
+                                      fallback={<span>{item.senderName.charAt(0).toUpperCase()}</span>}
+                                    />
+                                  ) : (
+                                    <span>{item.senderName.charAt(0).toUpperCase()}</span>
+                                  )}
+                                </div>
+                                <p className={`text-[11px] font-bold leading-tight truncate ${
+                                  isMe
+                                    ? (sentBubbleIsLight ? 'text-[#111B21]/90' : 'text-white/95')
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}>
                                   {item.senderName}
                                 </p>
-                              )}
+                              </div>
                               <div className="flex items-center gap-3">
                                 <div
                                   className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
@@ -11295,13 +11556,22 @@ export default function Chats({
                     <div className="absolute top-0 left-0 right-0 h-36 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none" />
                   </div>
 
-                  {/* Centered Partner Header + Timer (above top-left local PiP overlay) */}
+                  {/* Centered Partner Header Card with User Image + Timer (above top-left local PiP overlay) */}
                   <div className="absolute top-12 left-16 right-16 z-[260] flex items-center justify-center pointer-events-none select-none">
                     <div className="flex flex-col items-center text-center">
-                      <h2 className="text-base sm:text-lg font-black text-white leading-tight drop-shadow-md tracking-tight truncate max-w-[220px] sm:max-w-xs">
-                        {pName}
-                      </h2>
-                      <span className="text-zinc-200 font-mono text-xs mt-0.5 leading-none drop-shadow-md font-bold tabular-nums">
+                      <div className="flex items-center gap-2 bg-black/50 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/15 shadow-lg">
+                        <div className="w-6 h-6 rounded-full overflow-hidden border border-white/30 shrink-0 bg-zinc-800 flex items-center justify-center text-[10px] font-bold">
+                          {pImg ? (
+                            <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                          ) : (
+                            <span>{pName.charAt(0).toUpperCase()}</span>
+                          )}
+                        </div>
+                        <h2 className="text-sm sm:text-base font-black text-white leading-tight drop-shadow-md tracking-tight truncate max-w-[180px] sm:max-w-xs">
+                          {pName}
+                        </h2>
+                      </div>
+                      <span className="text-zinc-200 font-mono text-xs mt-1.5 leading-none drop-shadow-md font-bold tabular-nums">
                         {formatCallDuration(callDuration)}
                       </span>
                     </div>
@@ -11834,17 +12104,36 @@ export default function Chats({
                                 })()}
                               </div>
                             </div>
-                            <h2 className="text-xl font-extrabold tracking-wide text-white">
-                              {(() => {
-                                const partner = activeCall.participants?.find((p: any) => {
-                                  const pId = p.personId || p.PersonId || p.id || p.Id;
-                                  return Number(pId) !== Number(currentUserId);
-                                });
-                                const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
-                                const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-                                return personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
-                              })()}
-                            </h2>
+                            <div className="flex items-center gap-2.5 bg-zinc-900/80 backdrop-blur-md px-4 py-1.5 rounded-full border border-white/10 shadow-lg">
+                              <div className="w-6 h-6 rounded-full overflow-hidden border border-white/20 shrink-0 bg-zinc-800 flex items-center justify-center text-xs font-bold">
+                                {(() => {
+                                  const partner = activeCall.participants?.find((p: any) => {
+                                    const pId = p.personId || p.PersonId || p.id || p.Id;
+                                    return Number(pId) !== Number(currentUserId);
+                                  });
+                                  const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
+                                  const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
+                                  const partnerImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl;
+                                  const partnerName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
+                                  return partnerImg ? (
+                                    <AuthImage src={partnerImg} alt={partnerName} className="w-full h-full object-cover" priority={FilePriority.NORMAL} fallback={<span>{partnerName.charAt(0).toUpperCase()}</span>} />
+                                  ) : (
+                                    <span>{partnerName.charAt(0).toUpperCase()}</span>
+                                  );
+                                })()}
+                              </div>
+                              <h2 className="text-lg sm:text-xl font-extrabold tracking-wide text-white truncate max-w-[220px]">
+                                {(() => {
+                                  const partner = activeCall.participants?.find((p: any) => {
+                                    const pId = p.personId || p.PersonId || p.id || p.Id;
+                                    return Number(pId) !== Number(currentUserId);
+                                  });
+                                  const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
+                                  const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
+                                  return personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
+                                })()}
+                              </h2>
+                            </div>
                             
                             {/* Elegant duration timer */}
                             <span className="text-zinc-400 font-mono text-sm mt-1">
@@ -11890,9 +12179,22 @@ export default function Chats({
                           localVideoRef.current = el;
                         }}
                       />
-                      <span className="absolute bottom-1.5 left-1.5 bg-black/60 px-1.5 py-0.5 rounded text-[8px] font-bold text-white tracking-wide">
-                        You
-                      </span>
+                      <div className="absolute bottom-1.5 left-1.5 bg-black/60 px-1.5 py-0.5 rounded-full flex items-center gap-1 border border-white/15">
+                        <div className="w-3.5 h-3.5 rounded-full overflow-hidden shrink-0 bg-zinc-700 flex items-center justify-center text-[7px] font-bold">
+                          {(() => {
+                            const myPerson = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(currentUserId));
+                            const myImg = myPerson?.imageUrl || myPerson?.ImageUrl || myPerson?.profileImageUrl || myPerson?.ProfileImageUrl || localStorage.getItem('profile_image_url') || '';
+                            return myImg ? (
+                              <AuthImage src={myImg} alt="You" className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>Y</span>} />
+                            ) : (
+                              <span>Y</span>
+                            );
+                          })()}
+                        </div>
+                        <span className="text-[8px] font-bold text-white tracking-wide">
+                          You
+                        </span>
+                      </div>
                     </motion.div>
                   )}
 
@@ -12058,8 +12360,10 @@ export default function Chats({
           ? Boolean(foundChat.isGroup)
           : Boolean(activeCall.isGroup || activeCall.IsGroup);
         let bannerChatName = '';
+        let bannerChatImg = '';
         if (isGroupCall) {
           bannerChatName = foundChat?.name || activeCall.chatName || activeCall.ChatName || activeCall.groupName || activeCall.GroupName || 'Secure Group';
+          bannerChatImg = foundChat?.imageUrl || foundChat?.ImageUrl || activeCall.imageUrl || activeCall.ImageUrl || '';
         } else {
           const partner = activeCall.participants?.find((p: any) => {
             const pId = p.personId || p.PersonId || p.id || p.Id;
@@ -12068,6 +12372,7 @@ export default function Chats({
           const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
           const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
           bannerChatName = foundChat?.name || personDetails?.name || personDetails?.Name || activeChat?.name || 'Secure Contact';
+          bannerChatImg = activeCall.imageUrl || activeCall.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl || foundChat?.imageUrl || foundChat?.ImageUrl || '';
         }
 
         const bannerElement = (
@@ -12091,6 +12396,11 @@ export default function Chats({
               ) : (
                 <Phone size={14} className="shrink-0 text-white/95" />
               )}
+              {bannerChatImg ? (
+                <div className="w-5 h-5 rounded-full overflow-hidden border border-white/30 shrink-0 bg-zinc-800 flex items-center justify-center text-[9px] font-bold">
+                  <AuthImage src={bannerChatImg} alt={bannerChatName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{bannerChatName.charAt(0).toUpperCase()}</span>} />
+                </div>
+              ) : null}
               <span className="text-xs font-bold truncate">{bannerChatName}</span>
             </div>
 

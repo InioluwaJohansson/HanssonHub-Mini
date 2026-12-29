@@ -858,20 +858,110 @@ export default function App() {
     }
   };
 
+  const justSwipedRef = useRef(false);
+  const swipeStartTimeRef = useRef(0);
+  const isSwipeCandidateRef = useRef(false);
+  const touchStartTargetRef = useRef<EventTarget | null>(null);
+
+  const markSwiped = () => {
+    justSwipedRef.current = true;
+    window.setTimeout(() => {
+      justSwipedRef.current = false;
+    }, 280);
+  };
+
+  const isSwipeIgnoredTarget = (target: any): boolean => {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(
+      target.closest(
+        'input, textarea, select, [role="slider"], [role="scrollbar"], .overflow-x-auto, .overflow-x-scroll, .snap-x, [data-no-page-swipe], canvas, .cropper'
+      )
+    );
+  };
+
+  const getNavigationMenuPages = (): ViewType[] => {
+    const userDetails = getUserDetails();
+    const userRole = String(
+      userDetails?.RoleName ||
+        userDetails?.roleName ||
+        userDetails?.role ||
+        userDetails?.Role ||
+        ''
+    );
+    const canViewLogs =
+      userRole.toLowerCase() === 'owner' || userRole.toLowerCase() === 'wife';
+
+    return [
+      'dashboard',
+      'facilities',
+      'chats',
+      ...(canViewLogs ? ['logs' as ViewType] : []),
+      'settings',
+    ];
+  };
+
+  const [previousView, setPreviousView] = useState<ViewType | null>(null);
+
+  const changeViewWithTransition = (newView: ViewType) => {
+    if (newView === currentView) return;
+    const viewsOrder: ViewType[] = ['dashboard', 'facilities', 'cameras', 'doors', 'actions', 'externals', 'utilities', 'chats', 'logs', 'settings'];
+    const currentIndex = viewsOrder.indexOf(currentView);
+    const newIndex = viewsOrder.indexOf(newView);
+    const dir = newIndex > currentIndex ? 1 : -1;
+    setTransitionDir(dir);
+    setPreviousView(currentView);
+    setCurrentView(newView);
+    localStorage.setItem('current_view', newView);
+  };
+
+  const attemptPageSwipe = (direction: 'next' | 'prev') => {
+    const navPages = getNavigationMenuPages();
+    const currentIdx = navPages.indexOf(currentView);
+    if (currentIdx === -1) {
+      // Subpage active (e.g. doors, actions, cameras), do not trigger main nav page swipe
+      return;
+    }
+
+    if (direction === 'next' && currentIdx < navPages.length - 1) {
+      markSwiped();
+      triggerHaptic('light');
+      changeViewWithTransition(navPages[currentIdx + 1]);
+    } else if (direction === 'prev' && currentIdx > 0) {
+      markSwiped();
+      triggerHaptic('light');
+      changeViewWithTransition(navPages[currentIdx - 1]);
+    }
+  };
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (canStartPullAtTarget(e.target)) {
-      touchStartY.current = e.touches[0].clientY;
-      touchStartX.current = e.touches[0].clientX;
-    } else {
+    if (!e.touches || e.touches.length === 0) return;
+    const touch = e.touches[0];
+    const target = e.target;
+
+    touchStartY.current = touch.clientY;
+    touchStartX.current = touch.clientX;
+    swipeStartTimeRef.current = Date.now();
+    touchStartTargetRef.current = target;
+    isSwipeCandidateRef.current = !isSwipeIgnoredTarget(target);
+
+    if (!canStartPullAtTarget(target)) {
       touchStartY.current = 0;
-      touchStartX.current = 0;
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
+    if (!e.touches || e.touches.length === 0) return;
+    const touch = e.touches[0];
+    const deltaY = touch.clientY - (touchStartY.current || touch.clientY);
+    const deltaX = touch.clientX - touchStartX.current;
+
+    // Invalidate horizontal swipe candidate if gesture is predominantly vertical
+    if (Math.abs(deltaY) > Math.abs(deltaX) * 1.3 && Math.abs(deltaY) > 14) {
+      isSwipeCandidateRef.current = false;
+    }
+
+    // Pull-to-refresh logic
     if (touchStartY.current > 0 && !isPulling && !navHidden) {
-      const deltaY = e.touches[0].clientY - touchStartY.current;
-      const deltaX = e.touches[0].clientX - touchStartX.current;
       if (Math.abs(deltaX) > Math.abs(deltaY) * 1.1 && Math.abs(deltaX) > 10) {
         touchStartY.current = 0;
         pullDistanceRef.current = 0;
@@ -889,29 +979,66 @@ export default function App() {
     }
   };
 
-  const handleTouchEnd = () => {
+  const handleTouchEnd = (e: React.TouchEvent) => {
     if (pullDistanceRef.current >= 50 && !isPulling && !navHidden) {
       executePullRefresh();
     }
     pullDistanceRef.current = 0;
     setPullDistance(0);
+
+    const changedTouch = e.changedTouches?.[0];
+    if (
+      isSwipeCandidateRef.current &&
+      !navHidden &&
+      appState === 'app' &&
+      changedTouch &&
+      touchStartX.current > 0
+    ) {
+      const deltaX = changedTouch.clientX - touchStartX.current;
+      const deltaY = changedTouch.clientY - (touchStartY.current || changedTouch.clientY);
+      const elapsed = Date.now() - swipeStartTimeRef.current;
+
+      if (
+        Math.abs(deltaX) >= 50 &&
+        Math.abs(deltaX) > Math.abs(deltaY) * 1.25 &&
+        elapsed < 800
+      ) {
+        attemptPageSwipe(deltaX < 0 ? 'next' : 'prev');
+      }
+    }
+
+    isSwipeCandidateRef.current = false;
     touchStartY.current = 0;
     touchStartX.current = 0;
+    swipeStartTimeRef.current = 0;
+    touchStartTargetRef.current = null;
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
-    if (canStartPullAtTarget(e.target)) {
-      isMousePullingRef.current = true;
-      touchStartY.current = e.clientY;
-      touchStartX.current = e.clientX;
+    const target = e.target;
+    isMousePullingRef.current = true;
+    touchStartY.current = e.clientY;
+    touchStartX.current = e.clientX;
+    swipeStartTimeRef.current = Date.now();
+    touchStartTargetRef.current = target;
+    isSwipeCandidateRef.current = !isSwipeIgnoredTarget(target);
+
+    if (!canStartPullAtTarget(target)) {
+      touchStartY.current = 0;
     }
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isMousePullingRef.current || isPulling || navHidden) return;
-    const deltaY = e.clientY - touchStartY.current;
+    if (!isMousePullingRef.current) return;
+    const deltaY = e.clientY - (touchStartY.current || e.clientY);
     const deltaX = e.clientX - touchStartX.current;
+
+    if (Math.abs(deltaY) > Math.abs(deltaX) * 1.3 && Math.abs(deltaY) > 15) {
+      isSwipeCandidateRef.current = false;
+    }
+
+    if (isPulling || navHidden || touchStartY.current === 0) return;
     if (Math.abs(deltaX) > Math.abs(deltaY) * 1.1 && Math.abs(deltaX) > 10) {
       isMousePullingRef.current = false;
       pullDistanceRef.current = 0;
@@ -925,34 +1052,45 @@ export default function App() {
     }
   };
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (e: React.MouseEvent) => {
     if (!isMousePullingRef.current) return;
     isMousePullingRef.current = false;
+
     if (pullDistanceRef.current >= 50 && !isPulling && !navHidden) {
       executePullRefresh();
     }
     pullDistanceRef.current = 0;
     setPullDistance(0);
+
+    if (
+      isSwipeCandidateRef.current &&
+      !navHidden &&
+      appState === 'app' &&
+      touchStartX.current > 0
+    ) {
+      const deltaX = e.clientX - touchStartX.current;
+      const deltaY = e.clientY - (touchStartY.current || e.clientY);
+      const elapsed = Date.now() - swipeStartTimeRef.current;
+
+      if (
+        Math.abs(deltaX) >= 70 &&
+        Math.abs(deltaX) > Math.abs(deltaY) * 1.3 &&
+        elapsed < 800
+      ) {
+        attemptPageSwipe(deltaX < 0 ? 'next' : 'prev');
+      }
+    }
+
+    isSwipeCandidateRef.current = false;
     touchStartY.current = 0;
     touchStartX.current = 0;
+    swipeStartTimeRef.current = 0;
+    touchStartTargetRef.current = null;
   };
 
   const setAppStateWithTransition = (newState: AppState, direction: number) => {
     setTransitionDir(direction);
     setAppState(newState);
-  };
-
-  const [previousView, setPreviousView] = useState<ViewType | null>(null);
-
-  const changeViewWithTransition = (newView: ViewType) => {
-    if (newView === currentView) return;
-    const viewsOrder: ViewType[] = ['dashboard', 'facilities', 'cameras', 'doors', 'actions', 'externals', 'utilities', 'chats', 'logs', 'settings'];
-    const currentIndex = viewsOrder.indexOf(currentView);
-    const newIndex = viewsOrder.indexOf(newView);
-    const dir = newIndex > currentIndex ? 1 : -1;
-    setTransitionDir(dir);
-    setPreviousView(currentView);
-    setCurrentView(newView);
   };
 
   const fetchAllPostLoginData = useCallback(async (isRetryAfterRefresh = false) => {
@@ -1382,6 +1520,12 @@ export default function App() {
                 onMouseMove={handleMouseMove}
                 onMouseUp={handleMouseUp}
                 onMouseLeave={handleMouseUp}
+                onClickCapture={(e) => {
+                  if (justSwipedRef.current) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                  }
+                }}
                 className={`flex-1 flex flex-col overflow-x-hidden relative w-full touch-pan-y ios-bounce overscroll-y-contain ${
                   ['chats', 'logs', 'settings', 'actions', 'externals', 'utilities'].includes(currentView) ? 'overflow-y-hidden' : 'overflow-y-auto'
                 }`}
