@@ -20,6 +20,7 @@ import {
   getLiveCallParticipants, LiveKitParticipantDto,
   getServerTime, parseServerDate, extractServerMessageData
 } from '../utils/api';
+import { getCurrentDeviceCallSessionIds } from '../utils/deviceInfo';
 import { ConnectionState, DisconnectReason, Room, Track } from 'livekit-client';
 import {
   buildStreamFromParticipant,
@@ -1044,6 +1045,49 @@ export default function Chats({
     }
   };
 
+  const invokeCallDeviceHandler = async (
+    chatId: number | string | undefined | null,
+    callId: number | string | undefined | null
+  ) => {
+    const numericCallId = Number(callId || 0);
+    if (!numericCallId || numericCallId <= 0) return;
+    const token = localStorage.getItem('auth_token') || '';
+    if (!token) return;
+
+    const { sessionId, browserId } = getCurrentDeviceCallSessionIds();
+    const personId = getCurrentPersonId();
+    const numericChatId = Number(
+      chatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId || 0
+    );
+
+    const deviceCallHandler = {
+      id: 0,
+      sessionId,
+      browserId,
+      personId,
+      chatId: numericChatId,
+      callId: numericCallId,
+    };
+
+    try {
+      if (String(homeSecurityHubConnection.state) !== 'Connected') {
+        await startHomeSecurityHub();
+      }
+      if (String(homeSecurityHubConnection.state) === 'Connected') {
+        await homeSecurityHubConnection.invoke('CallDeviceHandler', deviceCallHandler, token);
+        console.log('[SignalR] Invoked CallDeviceHandler:', {
+          callId: numericCallId,
+          chatId: numericChatId,
+          personId,
+          sessionId,
+          browserId,
+        });
+      }
+    } catch (err) {
+      console.warn('[SignalR] Failed to invoke CallDeviceHandler:', err);
+    }
+  };
+
   const enrichCallDto = (dto: any, existingCall?: any) => {
     if (!dto) return dto;
     const cid = dto.chatId || dto.ChatId;
@@ -1247,6 +1291,7 @@ export default function Chats({
   const lastDisconnectPromiseRef = useRef<Promise<void> | null>(null);
   const signalRConfirmedCallIdsRef = useRef<Set<number>>(new Set());
   const endedCallIdsRef = useRef<Set<number>>(new Set());
+  const otherDeviceHandledCallIdsRef = useRef<Set<number>>(new Set());
   const acceptInProgressCallIdRef = useRef<number | null>(null);
   const awaitingLiveKitStartRef = useRef<{ callId: number; enableVideo: boolean } | null>(null);
   const syncParticipantsInFlightRef = useRef<{ [callId: number]: Promise<void> | undefined }>({});
@@ -1668,6 +1713,7 @@ export default function Chats({
         idleResetTimerRef.current = null;
       }
       endedCallIdsRef.current.delete(numericCallId);
+      otherDeviceHandledCallIdsRef.current.delete(numericCallId);
       const callChatId = log.chatId || log.ChatId;
       const isVideoCall = isVideoCallFlag(log);
       const currentUid = getCurrentPersonId();
@@ -1676,6 +1722,8 @@ export default function Chats({
       
       await acceptCall(numericCallId)
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
+
+      void invokeCallDeviceHandler(callChatId, numericCallId);
 
       if (onNavigateToChats) {
         onNavigateToChats();
@@ -2050,8 +2098,8 @@ export default function Chats({
   const markCallConfirmedBySignalR = (callDto: any, allowTriggerLiveKit = true) => {
     const confirmedId = Number(callDto?.id || callDto?.Id || 0);
     if (!confirmedId || confirmedId <= 0) return;
-    if (endedCallIdsRef.current.has(confirmedId)) {
-      logLK('info', 'Ignoring SignalR confirmation for already-ended callId', { callId: confirmedId });
+    if (endedCallIdsRef.current.has(confirmedId) || otherDeviceHandledCallIdsRef.current.has(confirmedId)) {
+      logLK('info', 'Ignoring SignalR confirmation for ended or other-device callId', { callId: confirmedId });
       return;
     }
     signalRConfirmedCallIdsRef.current.add(confirmedId);
@@ -2131,8 +2179,8 @@ export default function Chats({
   const joinLiveKitForCall = async (callObj: any, enableVideo: boolean): Promise<boolean> => {
     const callId = Number(callObj?.id || callObj?.Id || 0);
     if (!callId || callId <= 0) return false;
-    if (endedCallIdsRef.current.has(callId)) {
-      logLK('info', 'Skipping LiveKit join for already-ended callId', { callId });
+    if (endedCallIdsRef.current.has(callId) || otherDeviceHandledCallIdsRef.current.has(callId)) {
+      logLK('info', 'Skipping LiveKit join for ended or other-device callId', { callId });
       return false;
     }
 
@@ -2487,6 +2535,73 @@ export default function Chats({
     }, 1500);
   };
 
+  const dismissCallHandledByOtherDevice = (callId: number, chatId?: number) => {
+    if (callId > 0) {
+      otherDeviceHandledCallIdsRef.current.add(callId);
+      signalRConfirmedCallIdsRef.current.delete(callId);
+      if (awaitingLiveKitStartRef.current?.callId === callId) {
+        awaitingLiveKitStartRef.current = null;
+      }
+      if (acceptInProgressCallIdRef.current === callId) {
+        acceptInProgressCallIdRef.current = null;
+      }
+    }
+
+    const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+    const activeChatId = Number(activeCallRef.current?.chatId || activeCallRef.current?.ChatId || 0);
+    const isMatchingActive =
+      (callId > 0 && (activeId === callId || liveKitCallIdRef.current === callId)) ||
+      (callId <= 0 && Boolean(chatId) && activeChatId === Number(chatId));
+
+    if (!isMatchingActive) {
+      return;
+    }
+
+    stopRinging();
+
+    setLocalStream(prev => {
+      if (prev) {
+        prev.getTracks().forEach(track => {
+          try { track.stop(); } catch (e) {}
+        });
+      }
+      return null;
+    });
+
+    cleanupCallMediaResources();
+
+    if (callTimerRef.current) {
+      clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+    if (analyserIntervalRef.current) {
+      clearInterval(analyserIntervalRef.current);
+      analyserIntervalRef.current = null;
+    }
+    if (idleResetTimerRef.current) {
+      clearTimeout(idleResetTimerRef.current);
+      idleResetTimerRef.current = null;
+    }
+
+    setActiveCall(null);
+    setIncomingCall(null);
+    setCallDuration(0);
+    setLocalVideoTrack(null);
+    setRemoteStreams({});
+    setRemoteVideoTracks({});
+    setRemoteAudioTracks({});
+    syncParticipantsInFlightRef.current = {};
+    setRemoteAudioLevels({});
+    setLiveKitConnectionState(ConnectionState.Disconnected);
+    setIsAudioPlaybackBlocked(false);
+    setIsMuted(false);
+    setIsSpeakerMuted(false);
+    setIsCameraEnabled(true);
+    setIsScreenSharing(false);
+    setIsCallMinimized(false);
+    setCallState('idle');
+  };
+
   useEffect(() => {
     const handleBrowserUnload = () => {
       if (activeCallRef.current || liveKitRoomRef.current || localStreamRef.current) {
@@ -2522,8 +2637,12 @@ export default function Chats({
       if (callData) {
         const callId = Number(callData.id || callData.Id || 0);
         endedCallIdsRef.current.delete(callId);
+        otherDeviceHandledCallIdsRef.current.delete(callId);
         setActiveCall(callData);
         setCallState('ringing_outgoing');
+        if (callId > 0) {
+          void invokeCallDeviceHandler(callData.chatId || callData.ChatId || targetChat.id, callId);
+        }
         if (callId > 0 && signalRConfirmedCallIdsRef.current.has(callId)) {
           void joinLiveKitForCall(callData, isVideoCall);
         } else if (callId > 0) {
@@ -2550,6 +2669,7 @@ export default function Chats({
     if (!activeCall) return;
     const callId = activeCall.id || activeCall.Id;
     const numericCallId = Number(callId);
+    if (numericCallId > 0 && otherDeviceHandledCallIdsRef.current.has(numericCallId)) return;
     if (acceptInProgressCallIdRef.current === numericCallId) return;
     acceptInProgressCallIdRef.current = numericCallId;
     try {
@@ -2567,6 +2687,8 @@ export default function Chats({
       
       await acceptCall(numericCallId)
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
+
+      void invokeCallDeviceHandler(callChatId, numericCallId);
 
       // Automatically transition to chats view on call acceptance
       if (onNavigateToChats) {
@@ -4398,12 +4520,14 @@ export default function Chats({
         handleMessagesRead(payload);
       } else if (eventName === "MessageDeleted") {
         handleMessageDeleted(payload);
+      } else if (eventName === "DeviceCallHandler") {
+        handleDeviceCallHandler(payload);
       } else if (eventName === "IncomingCall") {
         const callDto = payload;
         console.log("[SignalR Event: UpdateChat] IncomingCall received:", callDto);
         if (callDto) {
           const incomingId = Number(callDto.id || callDto.Id || 0);
-          if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+          if (incomingId > 0 && (endedCallIdsRef.current.has(incomingId) || otherDeviceHandledCallIdsRef.current.has(incomingId))) {
             updateCallInLogs(callDto);
             return;
           }
@@ -4437,7 +4561,7 @@ export default function Chats({
           const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
           const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
           const incomingId = Number(callDto.id || callDto.Id || 0);
-          if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+          if (incomingId > 0 && (endedCallIdsRef.current.has(incomingId) || otherDeviceHandledCallIdsRef.current.has(incomingId))) {
             updateCallInLogs(callDto);
             return;
           }
@@ -4496,7 +4620,7 @@ export default function Chats({
         logLK('info', `SignalR ${eventName} received`, { callId: callDto?.id || callDto?.Id });
         if (callDto) {
           const incomingId = Number(callDto.id || callDto.Id || 0);
-          if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+          if (incomingId > 0 && (endedCallIdsRef.current.has(incomingId) || otherDeviceHandledCallIdsRef.current.has(incomingId))) {
             updateCallInLogs(callDto);
             return;
           }
@@ -4593,12 +4717,48 @@ export default function Chats({
         handleMessageDeleted(payload);
       }
     };
+    const handleDeviceCallHandler = (payload: any) => {
+      console.log("[HOME_SIGNALR_EVENT: DeviceCallHandler]", payload);
+      const dto = extractPayload(payload);
+      if (!dto || typeof dto !== 'object') return;
+
+      const callId = Number(dto.callId ?? dto.CallId ?? 0);
+      const chatId = Number(dto.chatId ?? dto.ChatId ?? 0);
+      const personId = Number(dto.personId ?? dto.PersonId ?? 0);
+      const incomingSessionId = String(dto.sessionId ?? dto.SessionId ?? '').trim();
+      const incomingBrowserId = String(dto.browserId ?? dto.BrowserId ?? '').trim();
+
+      const myPersonId = getCurrentPersonId();
+      if (personId > 0 && myPersonId > 0 && personId !== myPersonId) {
+        return;
+      }
+
+      const { sessionId: currentSessionId, browserId: currentBrowserId } = getCurrentDeviceCallSessionIds();
+      const isMatchingDeviceSession =
+        Boolean(incomingSessionId) &&
+        Boolean(incomingBrowserId) &&
+        incomingSessionId === currentSessionId &&
+        incomingBrowserId === currentBrowserId;
+
+      if (!isMatchingDeviceSession) {
+        logLK('info', 'DeviceCallHandler session/browser mismatch — not handling call on this device', {
+          callId,
+          chatId,
+          incomingSessionId,
+          incomingBrowserId,
+          currentSessionId,
+          currentBrowserId,
+        });
+        dismissCallHandledByOtherDevice(callId, chatId);
+      }
+    };
+
     const handleIncomingCallDirect = (payload: any) => {
       console.log("[HOME_SIGNALR_EVENT: IncomingCall Direct]", payload);
       const callDto = extractPayload(payload);
       if (!callDto) return;
       const incomingId = Number(callDto.id || callDto.Id || 0);
-      if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+      if (incomingId > 0 && (endedCallIdsRef.current.has(incomingId) || otherDeviceHandledCallIdsRef.current.has(incomingId))) {
         updateCallInLogs(callDto);
         return;
       }
@@ -4633,7 +4793,7 @@ export default function Chats({
       const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
       const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
       const incomingId = Number(callDto.id || callDto.Id || 0);
-      if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+      if (incomingId > 0 && (endedCallIdsRef.current.has(incomingId) || otherDeviceHandledCallIdsRef.current.has(incomingId))) {
         updateCallInLogs(callDto);
         return;
       }
@@ -4894,6 +5054,8 @@ export default function Chats({
     homeSecurityHubConnection.on("UserOnline", handleUserOnlineWrapped);
     homeSecurityHubConnection.on("ToggleCallItems", handleToggleCallItemsWrapped);
     homeSecurityHubConnection.on("CallItemsToggled", handleToggleCallItemsWrapped);
+    homeSecurityHubConnection.on("DeviceCallHandler", handleDeviceCallHandler);
+    homeSecurityHubConnection.on("deviceCallHandler", handleDeviceCallHandler);
 
     return () => {
       homeSecurityHubConnection.off("MessageSent", handleMessageSentWrapped);
@@ -4921,6 +5083,8 @@ export default function Chats({
       homeSecurityHubConnection.off("UserOnline", handleUserOnlineWrapped);
       homeSecurityHubConnection.off("ToggleCallItems", handleToggleCallItemsWrapped);
       homeSecurityHubConnection.off("CallItemsToggled", handleToggleCallItemsWrapped);
+      homeSecurityHubConnection.off("DeviceCallHandler", handleDeviceCallHandler);
+      homeSecurityHubConnection.off("deviceCallHandler", handleDeviceCallHandler);
       cleanupActiveCall();
     };
   }, []);

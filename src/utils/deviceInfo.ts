@@ -147,3 +147,171 @@ export const getDeviceSessionHeaders = (): Record<string, string> => {
   // IPAddress and CountryCode are intentionally left null (omitted from HTTP headers)
   return headers;
 };
+
+const DEVICE_SESSION_ID_KEY = 'device_session_id';
+const BROWSER_ID_KEY = 'browser_id';
+
+const generateClientUuid = (): string => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fallback below
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+export const decodeJwtPayload = (token?: string | null): Record<string, any> | null => {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length < 2) return null;
+  try {
+    let base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (base64.length % 4 !== 0) {
+      base64 += '=';
+    }
+    const json = atob(base64);
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const extractDeviceSessionIdsFromPayload = (
+  payload: any
+): { sessionId?: string; browserId?: string } => {
+  if (!payload || typeof payload !== 'object') return {};
+
+  const candidates = [
+    payload,
+    payload.data,
+    payload.Data,
+    payload.result,
+    payload.Result,
+    payload.deviceSession,
+    payload.DeviceSession,
+    payload.session,
+    payload.Session,
+    payload.user,
+    payload.User,
+    payload.person,
+    payload.Person,
+    payload.data?.deviceSession,
+    payload.Data?.DeviceSession,
+    payload.result?.deviceSession,
+    payload.Result?.DeviceSession,
+  ];
+
+  let sessionId: string | undefined;
+  let browserId: string | undefined;
+
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    if (!sessionId) {
+      const rawSid =
+        c.sessionId ??
+        c.SessionId ??
+        c.session_id ??
+        c.deviceSessionId ??
+        c.DeviceSessionId ??
+        c.sid ??
+        c.Sid;
+      if (rawSid !== undefined && rawSid !== null && String(rawSid).trim()) {
+        sessionId = String(rawSid).trim();
+      }
+    }
+    if (!browserId) {
+      const rawBid =
+        c.browserId ??
+        c.BrowserId ??
+        c.browser_id ??
+        c.BrowserID;
+      if (rawBid !== undefined && rawBid !== null && String(rawBid).trim()) {
+        browserId = String(rawBid).trim();
+      }
+    }
+  }
+
+  return { sessionId, browserId };
+};
+
+export const saveCurrentDeviceSessionIds = (ids: {
+  sessionId?: string | null;
+  browserId?: string | null;
+}) => {
+  try {
+    if (ids.sessionId && String(ids.sessionId).trim()) {
+      localStorage.setItem(DEVICE_SESSION_ID_KEY, String(ids.sessionId).trim());
+    }
+    if (ids.browserId && String(ids.browserId).trim()) {
+      localStorage.setItem(BROWSER_ID_KEY, String(ids.browserId).trim());
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const clearCurrentDeviceSessionIds = () => {
+  try {
+    localStorage.removeItem(DEVICE_SESSION_ID_KEY);
+    localStorage.removeItem(BROWSER_ID_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const getCurrentDeviceCallSessionIds = (): {
+  sessionId: string;
+  browserId: string;
+} => {
+  let sessionId = '';
+  let browserId = '';
+
+  try {
+    const token = localStorage.getItem('auth_token');
+    const claims = decodeJwtPayload(token);
+    if (claims) {
+      const fromJwt = extractDeviceSessionIdsFromPayload(claims);
+      if (fromJwt.sessionId) sessionId = fromJwt.sessionId;
+      if (fromJwt.browserId) browserId = fromJwt.browserId;
+    }
+
+    if (!sessionId || !browserId) {
+      const rawUser = localStorage.getItem('user_details');
+      if (rawUser) {
+        try {
+          const parsedUser = JSON.parse(rawUser);
+          const fromUser = extractDeviceSessionIdsFromPayload(parsedUser);
+          if (!sessionId && fromUser.sessionId) sessionId = fromUser.sessionId;
+          if (!browserId && fromUser.browserId) browserId = fromUser.browserId;
+        } catch {
+          // ignore parse error
+        }
+      }
+    }
+
+    if (!sessionId) {
+      sessionId = (localStorage.getItem(DEVICE_SESSION_ID_KEY) || '').trim();
+    }
+    if (!browserId) {
+      browserId = (localStorage.getItem(BROWSER_ID_KEY) || '').trim();
+    }
+
+    if (!sessionId) {
+      sessionId = generateClientUuid();
+      localStorage.setItem(DEVICE_SESSION_ID_KEY, sessionId);
+    }
+    if (!browserId) {
+      browserId = generateClientUuid();
+      localStorage.setItem(BROWSER_ID_KEY, browserId);
+    }
+  } catch {
+    if (!sessionId) sessionId = generateClientUuid();
+    if (!browserId) browserId = generateClientUuid();
+  }
+
+  return { sessionId, browserId };
+};
+

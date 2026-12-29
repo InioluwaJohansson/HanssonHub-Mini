@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Eye, EyeOff, User, Lock, LogIn, LoaderCircle, Fingerprint } from 'lucide-react';
 import ShieldHLogo from './ShieldHLogo';
 import { loginUser, saveToken, saveLastTokenRefreshTime, saveUserDetails, getAppNamesIdList, saveAppNamesList } from '../utils/api';
+import { extractDeviceSessionIdsFromPayload, saveCurrentDeviceSessionIds } from '../utils/deviceInfo';
 import {
   isBiometricAvailable,
   isBiometricDisabled,
@@ -160,6 +161,8 @@ export default function Login({
             userDetails.userName = username;
           }
           saveUserDetails(userDetails);
+          saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(response));
+          saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(userDetails));
 
           // Fetch App names immediately after login
           try {

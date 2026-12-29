@@ -1,5 +1,7 @@
+import { useState, useEffect } from 'react';
 import { LayoutDashboard, Building2, MessageCircle, FileText } from 'lucide-react';
 import { getUserDetails, getStoredAppNamesList } from '../utils/api';
+import { getGlobalChatTheme, isColorLight } from '../utils/chatPreferences';
 import { triggerHaptic } from '../utils/haptics';
 import { AuthImage } from './AuthMedia';
 import { FilePriority } from '../utils/fileLoader';
@@ -23,6 +25,7 @@ type NavItemProps = {
   onClick: () => void;
   activeColorClass: string;
   activeBgClass: string;
+  activeHexColor?: string;
 };
 
 function NavItem({
@@ -32,7 +35,10 @@ function NavItem({
   onClick,
   activeColorClass,
   activeBgClass,
+  activeHexColor,
 }: NavItemProps) {
+  const useCustomColor = Boolean(active && activeHexColor);
+
   return (
     <button
       type="button"
@@ -40,21 +46,57 @@ function NavItem({
         triggerHaptic('light');
         onClick();
       }}
-      className={`flex flex-col items-center justify-center flex-1 min-w-[44px] min-h-[44px] h-full gap-0.5 transition-all duration-200 active:scale-95 cursor-pointer ${
+      title={label}
+      aria-label={label}
+      style={useCustomColor ? { color: activeHexColor } : undefined}
+      className={`flex items-center justify-center flex-1 min-w-[44px] min-h-[44px] h-full transition-all duration-200 active:scale-95 cursor-pointer ${
         active
-          ? activeColorClass
+          ? useCustomColor
+            ? ''
+            : activeColorClass
           : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
       }`}
     >
-      <div className={`p-1.5 rounded-full transition-colors ${active ? activeBgClass : ''}`}>
-        <Icon size={18} strokeWidth={active ? 2.5 : 2} />
+      <div
+        style={
+          useCustomColor
+            ? { backgroundColor: `color-mix(in srgb, ${activeHexColor} 16%, transparent)` }
+            : undefined
+        }
+        className={`p-2 rounded-full transition-colors ${
+          active && !useCustomColor ? activeBgClass : ''
+        }`}
+      >
+        <Icon size={20} strokeWidth={active ? 2.5 : 2} />
       </div>
-      <span className="text-[8px] font-bold uppercase tracking-wider leading-none whitespace-nowrap">
-        {label}
-      </span>
     </button>
   );
 }
+
+const resolveActiveChatNavColor = (): string => {
+  try {
+    const theme = getGlobalChatTheme();
+    const candidate = (
+      theme?.sentBubbleColor ||
+      localStorage.getItem('chat_theme_color') ||
+      '#00A884'
+    ).trim();
+    const isDark = document.documentElement.classList.contains('dark');
+    // Keep pure white/near-white legible on light dock background
+    if (!isDark && (candidate.toUpperCase() === '#FFFFFF' || candidate.toUpperCase() === '#F3F4F6')) {
+      return '#00A884';
+    }
+    if (isDark && (candidate.toUpperCase() === '#111827' || candidate.toUpperCase() === '#27272A')) {
+      return '#E4E4E7';
+    }
+    if (!isDark && isColorLight(candidate) && candidate.toUpperCase() === '#D9FDD3') {
+      return '#16A34A';
+    }
+    return candidate || '#00A884';
+  } catch {
+    return '#00A884';
+  }
+};
 
 export function BottomNav({
   currentView,
@@ -63,6 +105,20 @@ export function BottomNav({
   currentView: ViewType;
   setView: (v: ViewType) => void;
 }) {
+  const [chatThemeColor, setChatThemeColor] = useState<string>(() => resolveActiveChatNavColor());
+
+  useEffect(() => {
+    const syncColor = () => setChatThemeColor(resolveActiveChatNavColor());
+    window.addEventListener('chat_theme_updated', syncColor);
+    window.addEventListener('storage', syncColor);
+    window.addEventListener('theme_sync_changed', syncColor);
+    return () => {
+      window.removeEventListener('chat_theme_updated', syncColor);
+      window.removeEventListener('storage', syncColor);
+      window.removeEventListener('theme_sync_changed', syncColor);
+    };
+  }, []);
+
   const userDetails = getUserDetails();
   const userRole = String(
     userDetails?.RoleName ||
@@ -150,6 +206,7 @@ export function BottomNav({
           label="Chats"
           activeColorClass="text-emerald-600 dark:text-emerald-400"
           activeBgClass="bg-emerald-500/15"
+          activeHexColor={chatThemeColor}
           active={currentView === 'chats'}
           onClick={() => setView('chats')}
         />
@@ -171,34 +228,31 @@ export function BottomNav({
           }}
           title="Profile & Settings"
           aria-label="Open Settings"
-          className={`flex flex-col items-center justify-center flex-1 min-w-[44px] min-h-[44px] h-full gap-0.5 transition-all duration-200 active:scale-95 cursor-pointer ${
-            currentView === 'settings'
-              ? 'text-zinc-900 dark:text-white'
-              : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
-          }`}
+          className="flex items-center justify-center flex-1 min-w-[44px] min-h-[44px] h-full transition-all duration-200 active:scale-95 cursor-pointer"
         >
-          <div
-            className={`w-7 h-7 rounded-full bg-[#3b82f6] text-white overflow-hidden flex items-center justify-center transition-all ${
-              currentView === 'settings'
-                ? 'ring-2 ring-zinc-900 dark:ring-white ring-offset-1 ring-offset-white dark:ring-offset-zinc-900'
-                : 'border border-black/25 dark:border-white/25'
-            }`}
-          >
-            {image ? (
-              <AuthImage
-                src={image}
-                priority={FilePriority.NORMAL}
-                alt={name}
-                className="w-full h-full object-cover"
-                fallback={initialsFallback}
-              />
-            ) : (
-              initialsFallback
-            )}
+          <div className="relative inline-flex items-center justify-center">
+            <div
+              className={`w-7 h-7 rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border-2 border-black dark:border-white overflow-hidden flex items-center justify-center transition-transform ${
+                currentView === 'settings' ? 'scale-105 shadow-sm' : ''
+              }`}
+            >
+              {image ? (
+                <AuthImage
+                  src={image}
+                  priority={FilePriority.NORMAL}
+                  alt={name}
+                  className="w-full h-full object-cover"
+                  fallback={initialsFallback}
+                />
+              ) : (
+                initialsFallback
+              )}
+            </div>
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-red-600 pointer-events-none"
+            />
           </div>
-          <span className="text-[8px] font-bold uppercase tracking-wider leading-none whitespace-nowrap">
-            Profile
-          </span>
         </button>
       </nav>
     </div>

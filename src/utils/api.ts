@@ -1,5 +1,10 @@
 import axios from 'axios';
-import { getDeviceSessionHeaders } from './deviceInfo';
+import {
+  getDeviceSessionHeaders,
+  decodeJwtPayload,
+  extractDeviceSessionIdsFromPayload,
+  saveCurrentDeviceSessionIds,
+} from './deviceInfo';
 import { filterViewableEntities } from './accessControl';
 
 const filterResponseEntities = (payload: any) => {
@@ -75,6 +80,10 @@ export const isTokenRefreshDue = (intervalMs: number = TOKEN_REFRESH_INTERVAL_MS
 
 export const saveToken = (token: string) => {
   localStorage.setItem('auth_token', token);
+  const claims = decodeJwtPayload(token);
+  if (claims) {
+    saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(claims));
+  }
   emitAuthCredentialsUpdated();
 };
 
@@ -775,12 +784,14 @@ export const refreshAndStoreLoginToken = async (
 
       saveToken(parsed.token);
       saveLastTokenRefreshTime();
+      saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(res));
 
       let mergedUserDetails: any;
       if (parsed.userDetails && typeof parsed.userDetails === 'object') {
         const existing = getUserDetails() || {};
         mergedUserDetails = { ...existing, ...parsed.userDetails };
         saveUserDetails(mergedUserDetails);
+        saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(mergedUserDetails));
       }
 
       return {

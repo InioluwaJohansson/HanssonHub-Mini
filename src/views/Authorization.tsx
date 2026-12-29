@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { ShieldAlert, LoaderCircle, KeyRound, Delete, CheckCircle } from 'lucide-react';
 import { verifyAuthCode, saveToken, saveUserDetails, getUserDetails } from '../utils/api';
+import { extractDeviceSessionIdsFromPayload, saveCurrentDeviceSessionIds } from '../utils/deviceInfo';
 import { resolveCurrentUserProfile, getBiometricUserProfile } from '../utils/biometrics';
 import { AuthImage } from '../components/AuthMedia';
 import { FilePriority } from '../utils/fileLoader';
@@ -67,11 +68,13 @@ export default function Authorization({ onSuccess, onFailMax }: { onSuccess: () 
               if (newToken) {
                 saveToken(newToken);
               }
+              saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(res));
               const userDetails = res?.data ?? res?.Data ?? res?.result ?? res?.Result;
               if (userDetails && typeof userDetails === 'object' && !('token' in userDetails || 'Token' in userDetails)) {
                 const storedDetails = localStorage.getItem('user_details');
                 const merged = storedDetails ? { ...JSON.parse(storedDetails), ...userDetails } : userDetails;
                 saveUserDetails(merged);
+                saveCurrentDeviceSessionIds(extractDeviceSessionIdsFromPayload(merged));
               }
               setSuccess(true);
               setTimeout(() => onSuccess(), 1000);

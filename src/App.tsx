@@ -37,6 +37,7 @@ import {
   getUserDetails,
   getAppNamesIdList,
 } from './utils/api';
+import { clearCurrentDeviceSessionIds } from './utils/deviceInfo';
 import {
   isBiometricEnabled,
   getBiometricStoredToken,
@@ -1149,7 +1150,7 @@ export default function App() {
     stopAllSounds();
     delete (window as any).__callLogsFetchedOnce;
     resetJoinedChats();
-    localStorage.removeItem('browser_id');
+    clearCurrentDeviceSessionIds();
     localStorage.removeItem('owner_device_sessions');
     clearAllStores().catch(err => console.warn("Failed to clear DB on auth fail:", err));
     localStorage.removeItem('auth_verified');
@@ -1188,7 +1189,7 @@ export default function App() {
       resetJoinedChats();
       homeSecurityHubConnection.stop().catch(() => {});
       clearAllStores().catch(err => console.warn("Failed to clear DB on logout:", err));
-      localStorage.removeItem('browser_id');
+      clearCurrentDeviceSessionIds();
       localStorage.removeItem('owner_device_sessions');
       localStorage.removeItem('auth_verified');
       localStorage.removeItem('app_state');
