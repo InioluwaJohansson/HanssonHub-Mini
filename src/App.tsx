@@ -15,7 +15,7 @@ import Externals from './views/Externals';
 import Utilities from './views/Utilities';
 import Chats from './views/Chats';
 import Settings from './views/Settings';
-import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections } from './utils/signalr';
+import { startHomeSecurityHub, homeSecurityHubConnection, rebuildHubConnections, resetJoinedChats } from './utils/signalr';
 import { LoaderCircle, Lock, Unlock, DoorOpen, DoorClosed, Play, Radio, BellRing, MessageSquare, Gauge, ShieldAlert, CheckCircle2, X, MapPinOff, RefreshCw, Laptop, Smartphone } from 'lucide-react';
 import {
   AUTH_SESSION_EXPIRED_EVENT,
@@ -1148,6 +1148,7 @@ export default function App() {
     clearLogs();
     stopAllSounds();
     delete (window as any).__callLogsFetchedOnce;
+    resetJoinedChats();
     localStorage.removeItem('browser_id');
     localStorage.removeItem('owner_device_sessions');
     clearAllStores().catch(err => console.warn("Failed to clear DB on auth fail:", err));
@@ -1184,6 +1185,7 @@ export default function App() {
       stopAllSounds();
       clearFileCache();
       delete (window as any).__callLogsFetchedOnce;
+      resetJoinedChats();
       homeSecurityHubConnection.stop().catch(() => {});
       clearAllStores().catch(err => console.warn("Failed to clear DB on logout:", err));
       localStorage.removeItem('browser_id');
@@ -1456,7 +1458,9 @@ export default function App() {
                 />
               </main>
               
-              {!navHidden && <BottomNav currentView={currentView} setView={changeViewWithTransition} />}
+              {!navHidden && (['dashboard', 'facilities', 'chats', 'logs'] as ViewType[]).includes(currentView) && (
+                <BottomNav currentView={currentView} setView={changeViewWithTransition} />
+              )}
             </motion.div>
           )}
         </AnimatePresence>

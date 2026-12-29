@@ -1,0 +1,97 @@
+install livekit-client
+ this is an example still using the current ui and map out users on the call and the tracks too.
+```typescript
+import { Room, RoomEvent } from "livekit-client";
+
+export interface LiveKitTokenResponse {
+  serverUrl: string;
+  participantToken: string;
+  roomName: string;
+  identity: string;
+  expiresAtUtc: string;
+}
+
+export async function joinHanssonHubCall(
+  apiBaseUrl: string,
+  hanssonHubJwt: string,
+  callId: number
+) {
+  const response = await fetch(
+    `${apiBaseUrl}/Home_Security/LiveKit/${callId}/token`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${hanssonHubJwt}`,
+        "Content-Type": "application/json"
+      }
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Could not obtain LiveKit token (${response.status})`);
+  }
+
+  const credentials: LiveKitTokenResponse = await response.json();
+  const room = new Room();
+
+  room.on(RoomEvent.ParticipantConnected, participant => {
+    console.log("Participant joined:", participant.identity);
+  });
+
+  room.on(RoomEvent.ParticipantDisconnected, participant => {
+    console.log("Participant left:", participant.identity);
+  });
+
+  room.on(RoomEvent.Disconnected, reason => {
+    console.log("LiveKit disconnected:", reason);
+  });
+
+  await room.connect(
+    credentials.serverUrl,
+    credentials.participantToken
+  );
+
+  return { room, credentials };
+}
+```
+
+
+For a basic local media test after joining:
+
+```typescript
+await room.localParticipant.setMicrophoneEnabled(true);
+await room.localParticipant.setCameraEnabled(true); // based on the call type
+```
+
+Subscribe to `RoomEvent.TrackSubscribed` and attach the received `track` to your video/audio elements according to the UI already present in each application. Do not replace your existing call UI just to add LiveKit.\
+//to get participants on an already started, accepted or joined call
+curl -X 'GET' \
+  'https://kv5zhpcr-7190.uks1.devtunnels.ms/Home_Security/Live/Participants?callId=1' \
+  -H 'accept: */*' to get call participants via livekit returns list of LiveKitParticipantDto
+        {
+            Identity = participant.Identity,
+            Name = participant.Name
+        } 
+// for user accepting a call
+curl -X 'POST' \
+  'https://kv5zhpcr-7190.uks1.devtunnels.ms/Home_Security/Live/EnsureRoom?callId=1' \
+  -H 'accept: */*' \
+  -d '' to ensure the callroom exists after joing a call returns new
+        {
+            callId,
+            roomName = _liveKitService.GetRoomName(callId), //actual room name
+            createdOrAlreadyExists = true
+        }
+
+used to get call token for the user after starting, accepting or joining a call.
+curl -X 'POST' \
+  'https://kv5zhpcr-7190.uks1.devtunnels.ms/Home_Security/Live/Token?callId=1' \
+  -H 'accept: */*' \
+  -d '' gets the user token for joining a live call returns new LiveKitTokenResponseDto
+        {
+            ServerUrl = _settings.Url,
+            ParticipantToken = token,
+            RoomName = roomName,
+            Identity = identity,
+            ExpiresAtUtc = DateTime.UtcNow.AddMinutes(Math.Clamp(_settings.TokenTtlMinutes, 5, 60))
+        }

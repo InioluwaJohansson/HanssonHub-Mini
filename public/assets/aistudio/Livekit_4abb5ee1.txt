@@ -1,0 +1,207 @@
+I need you to investigate, fix, and implement the necessary frontend changes to resolve an audio/video communication problem in my HanssonHub application.
+
+IMPORTANT: Work with my existing React project. Do not rebuild the calling feature or replace its architecture. Inspect the existing code before making changes.
+
+PROJECT ARCHITECTURE:
+- Frontend: React.
+- Backend: ASP.NET Core Web API.
+- Authentication: JWT Bearer.
+- Real-time events: SignalR.
+- Audio/video: LiveKit Cloud.
+- Two React applications share the same LiveKit Cloud project.
+- Both applications access my ASP.NET backend through a VS Code Dev Tunnel.
+- LiveKit media must connect directly to LiveKit Cloud, not through the ASP.NET Dev Tunnel.
+
+My backend already handles:
+- StartCall
+- AcceptCall
+- RejectCall
+- CancelCall
+- EndCall
+- Call participants and statuses
+- SignalR notifications
+- LiveKit room management
+- LiveKit participant token generation
+
+Do not replace these backend responsibilities.
+
+CURRENT ERRORS:
+
+DataChannel error on lossy:
+OperationError: User-Initiated Abort
+errorDetail: sctp-failure
+
+publisher data channel 'DATA_TRACK_LOSSY' closed unexpectedly
+
+DataChannel error on reliable:
+OperationError: User-Initiated Abort
+errorDetail: sctp-failure
+
+publisher data channel 'RELIABLE' closed unexpectedly
+
+could not createOffer with closed peer connection
+
+Participants sometimes appear to join the room, but audio and video are not exchanged.
+
+TASK 1: INSPECT THE EXISTING CODE
+
+Locate and inspect:
+- LiveKit initialization.
+- new Room() usage.
+- room.connect().
+- Microphone and camera initialization.
+- Local track publishing.
+- Remote track subscription.
+- Remote audio playback.
+- Remote video rendering.
+- SignalR call event handlers.
+- StartCall and AcceptCall handlers.
+- RejectCall, CancelCall and EndCall handlers.
+- React component mounting and unmounting.
+- All usages of publishData() and LiveKit data channels.
+
+Identify duplicate room creation, duplicate connections, premature disconnections, stale room references, React Strict Mode issues, incorrect event cleanup and oversized data-channel messages.
+
+Do not assume room.connect() automatically publishes microphone and camera tracks.
+
+TASK 2: FIX WEBRTC CONNECTIVITY
+
+Implement a reliable LiveKit connection lifecycle.
+
+- Connect directly to the configured LiveKit Cloud URL.
+- Authenticate using the participant token obtained from my existing ASP.NET backend.
+- Never expose LiveKit API secrets in frontend code.
+- Maintain only one managed Room instance per active call session.
+- Prevent duplicate connections.
+- Handle connecting, connected, reconnecting and disconnected states.
+- Handle unexpected disconnections.
+- Implement appropriate reconnection handling.
+- Ensure React rerenders do not disconnect an active room.
+- Properly clean up event listeners and media resources when a call ends.
+
+Investigate ICE connectivity and network failures.
+
+Use LiveKit's configured ICE/TURN infrastructure. Do not invent STUN or TURN servers.
+
+Implement an optional diagnostic mode using:
+
+rtcConfig: {
+    iceTransportPolicy: "relay"
+}
+
+This must be configurable for testing and must not be forced permanently on every user.
+
+TASK 3: FIX MICROPHONE AND CAMERA PUBLISHING
+
+When a participant joins an active call:
+
+- Request microphone permission.
+- Request camera permission when video is enabled.
+- Publish the microphone track.
+- Publish the camera track when video is enabled.
+- Handle denied permissions.
+- Handle missing microphones or cameras.
+- Handle disconnected devices.
+- Support microphone mute/unmute.
+- Support camera enable/disable.
+- Allow joining with microphone or camera disabled.
+- Handle track republishing after genuine reconnection.
+
+Use supported LiveKit SDK APIs, including:
+
+await room.localParticipant.setMicrophoneEnabled(true);
+await room.localParticipant.setCameraEnabled(true);
+
+Verify that the tracks are actually published.
+
+TASK 4: FIX REMOTE AUDIO AND VIDEO
+
+Implement reliable handling of:
+
+- TrackSubscribed
+- TrackUnsubscribed
+- TrackPublished
+- TrackUnpublished
+- ParticipantConnected
+- ParticipantDisconnected
+
+Ensure:
+- Remote audio is attached and audible.
+- Remote video is displayed in the correct participant video element.
+- Media elements are removed when tracks are unpublished.
+- Audio elements are detached when participants disconnect.
+- Multiple participants can be displayed independently.
+- Browser autoplay restrictions are handled using user interaction and room.startAudio() where necessary.
+- Repeated track events do not create duplicate media elements.
+
+TASK 5: FIX SCTP AND DATA CHANNEL ERRORS
+
+Investigate all usages of:
+
+publishData()
+
+Requirements:
+- Never send audio, video, images, files or large Base64 payloads through LiveKit data channels.
+- Use LiveKit media tracks for live audio/video.
+- Use existing ASP.NET file APIs for file transfers.
+- Keep data-channel messages small.
+- Validate payload sizes.
+- Handle data-channel failures without unnecessarily destroying a healthy media connection.
+- Do not silently suppress SCTP errors.
+
+My application already uses SignalR for application-level call events. Preserve this architecture.
+
+TASK 6: PRESERVE SIGNALR
+
+SignalR must continue handling:
+- Incoming calls.
+- Call accepted notifications.
+- Call rejected notifications.
+- Call cancelled notifications.
+- Call ended notifications.
+- Application-level participant events.
+
+LiveKit must handle:
+- Microphone audio.
+- Camera video.
+- Remote media tracks.
+- Media connections and reconnections.
+
+Do not replace SignalR with LiveKit data channels.
+
+Use the existing backend token-generation endpoint and JWT authentication mechanism. Do not invent new endpoints.
+
+TASK 7: IMPLEMENT PROPER CLEANUP
+
+When a user ends a call:
+
+1. Stop local microphone and camera tracks.
+2. Detach remote media tracks.
+3. Remove LiveKit event listeners.
+4. Disconnect the LiveKit room.
+5. Release media resources.
+6. Clear the active room reference.
+7. Allow subsequent calls to establish a fresh connection.
+
+When a participant merely leaves, do not end the call for everyone else.
+
+Do not disconnect LiveKit because an unrelated React component rerenders or a temporary SignalR event occurs.
+
+TASK 8: ADD DEVELOPMENT DIAGNOSTICS
+
+Log:
+- LiveKit connection state.
+- Room name.
+- Local participant identity.
+- Remote participant identities.
+- Local microphone publication.
+- Local camera publication.
+- Remote audio subscription.
+- Remote video subscription.
+- ICE connection state.
+- Reconnection attempts.
+- Disconnection reasons.
+- Track publication and subscription errors.
+- Data-channel errors.
+
+Never log JWTs, LiveKit participant tokens or API secrets.

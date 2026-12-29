@@ -17,8 +17,25 @@ import {
   getStoredAppNamesList, updateGroupChat, deleteChat,
   sendTypingStatus, joinChatRoom, getAttachmentFilePointer,
   startCall, endCall, getCallLogs, acceptCall, rejectCall,
+  getLiveCallParticipants, LiveKitParticipantDto,
   getServerTime, parseServerDate, extractServerMessageData
 } from '../utils/api';
+import { ConnectionState, DisconnectReason, Room, Track } from 'livekit-client';
+import {
+  buildStreamFromParticipant,
+  connectLiveKitCallRoom,
+  disconnectLiveKitRoom,
+  ensureLiveKitLocalTracks,
+  getParticipantMediaState,
+  getStablePersonIdForIdentity,
+  logLK,
+  MappedLiveKitParticipant,
+  parseIdentityToPersonId,
+  requestCallMediaPermissions,
+  selectParticipantPrimaryTracks,
+  tryStartRoomAudio,
+} from '../utils/livekitCall';
+import { LiveKitTrackVideo, useRemoteVoiceModulationBars } from '../components/LiveKitMedia';
 import { AuthImage, AuthVideo, useAuthFile } from '../components/AuthMedia';
 import { WhatsAppVideoPlayer } from '../components/WhatsAppVideoPlayer';
 import { WhatsAppVoiceNote } from '../components/WhatsAppVoiceNote';
@@ -65,7 +82,15 @@ import {
   removeQueuedMessage,
   QueuedOutgoingMessage,
 } from '../utils/chatOutbox';
-import { homeSecurityHubConnection, startHomeSecurityHub } from '../utils/signalr';
+import {
+  homeSecurityHubConnection,
+  startHomeSecurityHub,
+  hasJoinedSignalRChat,
+  joinSignalRChatOnce,
+  markChatUnjoined,
+  shouldCallJoinChatRest,
+  unmarkJoinChatRest,
+} from '../utils/signalr';
 import { 
   playNotificationSound, pauseAllAudio, setCurrentlyPlaying,
   startRinging, stopRinging, playCallConnectSound, playCallDisconnectSound
@@ -1001,19 +1026,10 @@ export default function Chats({
   const ensureChatGroupJoined = async (chatId: number | string | undefined | null) => {
     const parsedId = Number(chatId);
     if (!parsedId || isNaN(parsedId)) return;
-    try {
-      if (String(homeSecurityHubConnection.state) !== 'Connected') {
-        await startHomeSecurityHub();
-      }
-      if (String(homeSecurityHubConnection.state) === 'Connected') {
-        await homeSecurityHubConnection.invoke("JoinChat", parsedId);
-      }
-    } catch (err) {
-      console.warn(`[SignalR] Failed to ensure JoinChat for chatId=${parsedId}:`, err);
-    }
+    await joinSignalRChatOnce(parsedId);
   };
 
-  const invokeCallHub = async (methodName: 'Offer' | 'Answer' | 'IceCandidate' | 'ToggleCallItems', dto: any) => {
+  const invokeCallHub = async (methodName: 'ToggleCallItems', dto: any) => {
     const token = localStorage.getItem('auth_token') || '';
     if (!token) return;
     try {
@@ -1031,14 +1047,16 @@ export default function Chats({
   const enrichCallDto = (dto: any, existingCall?: any) => {
     if (!dto) return dto;
     const cid = dto.chatId || dto.ChatId;
-    let isGroup = dto.isGroup || dto.IsGroup || existingCall?.isGroup || existingCall?.IsGroup || false;
     let groupName = dto.chatName || dto.ChatName || dto.groupName || dto.GroupName;
     let imageUrl = dto.imageUrl || dto.ImageUrl;
 
     const chatList = localChatListRef.current && localChatListRef.current.length > 0 ? localChatListRef.current : localChatList;
     const foundChat = cid ? chatList.find(c => String(c.id) === String(cid)) : null;
+    let isGroup = foundChat
+      ? Boolean(foundChat.isGroup || foundChat.IsGroup)
+      : Boolean(dto.isGroup || dto.IsGroup || existingCall?.isGroup || existingCall?.IsGroup);
+
     if (foundChat) {
-      isGroup = isGroup || foundChat.isGroup || foundChat.IsGroup || false;
       if (!groupName) {
         groupName = foundChat.name || foundChat.Name;
       }
@@ -1047,10 +1065,27 @@ export default function Chats({
       }
     }
 
-    // Also infer group call if participants count (excluding ourselves or total) > 2
+    // Only infer group call from participant count when chat room metadata isn't available
     let incomingParticipants = dto.participants || dto.Participants || [];
-    if (incomingParticipants.length > 2) {
+    if (!foundChat && incomingParticipants.length > 2) {
       isGroup = true;
+    }
+
+    // For non-group (1-on-1) calls, strip out synthetic placeholder entries so only real chat users remain
+    if (!isGroup && incomingParticipants.length > 2) {
+      const chatMemberIds = new Set(
+        (foundChat?.participants || foundChat?.Participants || []).map((cp: any) =>
+          Number(cp.personId || cp.PersonId || cp.id || cp.Id || 0)
+        )
+      );
+      if (chatMemberIds.size > 0) {
+        const filtered = incomingParticipants.filter((p: any) =>
+          chatMemberIds.has(Number(p.personId || p.PersonId || p.id || p.Id || 0))
+        );
+        if (filtered.length > 0) {
+          incomingParticipants = filtered;
+        }
+      }
     }
 
     // If it's a group call, ensure ALL group chat participants are present in the call participants list
@@ -1184,7 +1219,10 @@ export default function Chats({
   };
 
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [localVideoTrack, setLocalVideoTrack] = useState<Track | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<{ [personId: number]: MediaStream }>({});
+  const [remoteVideoTracks, setRemoteVideoTracks] = useState<{ [personId: number]: Track | null }>({});
+  const [remoteAudioTracks, setRemoteAudioTracks] = useState<{ [personId: number]: Track | null }>({});
   const [callDuration, setCallDuration] = useState(0);
   const [authVerified, setAuthVerified] = useState<boolean>(false);
   useEffect(() => {
@@ -1202,28 +1240,170 @@ export default function Chats({
   const [showCameraPermissionModal, setShowCameraPermissionModal] = useState(false);
   const [pendingCallType, setPendingCallType] = useState<number | null>(null);
 
-  // Extensible ICE/STUN configuration (add TURN entries here later as needed)
-  const RTC_CONFIGURATION: RTCConfiguration = {
-    iceServers: [
-      {
-        urls: "stun:stun.l.google.com:19302"
-      }
-    ]
-  };
-
-  const peerConnectionsRef = useRef<{ [personId: number]: RTCPeerConnection }>({});
+  const liveKitRoomRef = useRef<Room | null>(null);
+  const liveKitCallIdRef = useRef<number | null>(null);
+  const liveKitSessionIdRef = useRef<number>(0);
+  const liveKitConnectingRef = useRef<Promise<Room | null> | null>(null);
+  const lastDisconnectPromiseRef = useRef<Promise<void> | null>(null);
+  const signalRConfirmedCallIdsRef = useRef<Set<number>>(new Set());
+  const endedCallIdsRef = useRef<Set<number>>(new Set());
+  const acceptInProgressCallIdRef = useRef<number | null>(null);
+  const awaitingLiveKitStartRef = useRef<{ callId: number; enableVideo: boolean } | null>(null);
+  const syncParticipantsInFlightRef = useRef<{ [callId: number]: Promise<void> | undefined }>({});
+  const idleResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteAudioStreamCacheRef = useRef<{ [personId: number]: { key: string; stream: MediaStream } }>({});
+  const [liveKitConnectionState, setLiveKitConnectionState] = useState<ConnectionState>(ConnectionState.Disconnected);
+  const [isAudioPlaybackBlocked, setIsAudioPlaybackBlocked] = useState(false);
   const localStreamRef = useRef<MediaStream | null>(null);
-  const localStreamPromiseRef = useRef<Promise<MediaStream | null> | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const originalVideoTrackRef = useRef<MediaStreamTrack | null>(null);
-  const iceCandidateQueueRef = useRef<{ [personId: number]: RTCIceCandidateInit[] }>({});
-  const pendingOffersRef = useRef<{ [personId: number]: any }>({});
-  const makingOfferRef = useRef<{ [personId: number]: boolean }>({});
-  const localAudioCtxRef = useRef<AudioContext | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRefs = useRef<{ [personId: number]: HTMLVideoElement | null }>({});
+  const remoteAudioRefs = useRef<{ [personId: number]: HTMLAudioElement | null }>({});
   const callTimerRef = useRef<any>(null);
   const analyserIntervalRef = useRef<any>(null);
+
+  const isVideoCallFlag = (callObj: any): boolean => {
+    const t = callObj?.type ?? callObj?.Type;
+    return Number(t) === 2 || String(t || '').toLowerCase() === 'video';
+  };
+
+  const resolveLiveKitPersonId = (identity: string, participantName?: string): number => {
+    const myId = Number(currentUserIdRef.current || 0);
+    const localLkIdentity = liveKitRoomRef.current?.localParticipant?.identity;
+    const normalizedIdentity = String(identity || '').trim().toLowerCase();
+    const normalizedName = String(participantName || '').trim().toLowerCase();
+
+    if (
+      localLkIdentity &&
+      normalizedIdentity &&
+      normalizedIdentity === String(localLkIdentity).trim().toLowerCase() &&
+      myId > 0
+    ) {
+      return myId;
+    }
+
+    const callParticipants = activeCallRef.current?.participants || activeCallRef.current?.Participants || [];
+    const callChatId = activeCallRef.current?.chatId || activeCallRef.current?.ChatId;
+    const matchingChat = callChatId
+      ? localChatListRef.current.find((c) => Number(c.id) === Number(callChatId))
+      : undefined;
+    const isGroup = matchingChat
+      ? Boolean(matchingChat.isGroup)
+      : Boolean(activeCallRef.current?.isGroup || activeCallRef.current?.IsGroup);
+
+    // In 1-on-1 calls, every non-local remote LiveKit participant maps directly to the single recipient
+    if (!isGroup) {
+      const remotePartner = callParticipants.find(
+        (p: any) => Number(p.personId || p.PersonId || p.id || p.Id || 0) !== myId
+      );
+      const partnerId = Number(
+        remotePartner?.personId || remotePartner?.PersonId || remotePartner?.id || remotePartner?.Id || 0
+      );
+      if (partnerId) return partnerId;
+
+      const chatPartner = matchingChat?.participants?.find(
+        (p: any) => Number(p.personId || p.PersonId || p.id || p.Id || 0) !== myId
+      );
+      const chatPartnerId = Number(
+        chatPartner?.personId || chatPartner?.PersonId || chatPartner?.id || chatPartner?.Id || 0
+      );
+      if (chatPartnerId) return chatPartnerId;
+
+      const callerId = Number(
+        activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0
+      );
+      if (callerId && callerId !== myId) return callerId;
+    }
+
+    for (const p of callParticipants) {
+      const pId = Number(p.personId || p.PersonId || p.id || p.Id || 0);
+      if (!pId) continue;
+      if (p.identity && String(p.identity).trim().toLowerCase() === normalizedIdentity) {
+        return pId;
+      }
+      const pName = String(p.name || p.Name || '').trim().toLowerCase();
+      if (normalizedName && pName && pName === normalizedName) {
+        return pId;
+      }
+    }
+
+    if (normalizedName) {
+      const matchedPerson = availablePersonsRef.current.find((ap) => {
+        const apName = String(ap.name || ap.Name || '').trim().toLowerCase();
+        return apName && apName === normalizedName;
+      });
+      if (matchedPerson) {
+        const apId = Number(matchedPerson.id || matchedPerson.Id || 0);
+        if (apId) return apId;
+      }
+    }
+
+    // Only parse trailing numbers when the identity is not a generic label like "Participant 1"
+    if (!/^participant[\s_-]*\d+$/i.test(normalizedIdentity)) {
+      const numericFromIdentity = parseIdentityToPersonId(identity);
+      if (numericFromIdentity) return numericFromIdentity;
+    }
+
+    return getStablePersonIdForIdentity(identity);
+  };
+
+  // Compute live 1-on-1 recipient voice modulation bars from received LiveKit audio track
+  const directVoiceCallChatId = activeCall?.chatId || activeCall?.ChatId;
+  const directVoiceMatchingChat = directVoiceCallChatId
+    ? localChatList.find((c) => Number(c.id) === Number(directVoiceCallChatId))
+    : undefined;
+  const isDirectVoiceCall =
+    callState === 'connected' &&
+    Boolean(activeCall) &&
+    !(directVoiceMatchingChat ? Boolean(directVoiceMatchingChat.isGroup) : Boolean(activeCall?.isGroup || activeCall?.IsGroup));
+  const directVoicePartner = isDirectVoiceCall
+    ? (activeCall.participants || activeCall.Participants || []).find((p: any) => {
+        const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+        return pId !== Number(currentUserId);
+      })
+    : null;
+  const directVoicePartnerId = Number(
+    directVoicePartner?.personId ||
+      directVoicePartner?.PersonId ||
+      directVoicePartner?.id ||
+      directVoicePartner?.Id ||
+      0
+  );
+  const directVoiceStream =
+    (directVoicePartnerId ? remoteStreams[directVoicePartnerId] : undefined) ||
+    (isDirectVoiceCall ? (Object.values(remoteStreams) as MediaStream[])[0] : undefined);
+  const directVoiceTrack =
+    (directVoicePartnerId ? remoteAudioTracks[directVoicePartnerId] : undefined) ||
+    (isDirectVoiceCall
+      ? ((Object.values(remoteAudioTracks) as Array<Track | null>).find(Boolean) ?? null)
+      : null);
+  const directVoiceFallbackLevels =
+    (directVoicePartnerId ? remoteAudioLevels[directVoicePartnerId] : undefined) ||
+    ((Object.values(remoteAudioLevels) as Array<number[] | undefined>)[0] ?? undefined);
+  const isDirectVoicePartnerMuted = directVoicePartner
+    ? Boolean(
+        directVoicePartner.isMuted !== undefined
+          ? directVoicePartner.isMuted
+          : directVoicePartner.IsMuted
+      )
+    : false;
+  const directVoiceModulationBars = useRemoteVoiceModulationBars(
+    directVoiceTrack,
+    directVoiceStream,
+    directVoiceFallbackLevels,
+    Boolean(isDirectVoiceCall && !isVideoCallFlag(activeCall)),
+    isDirectVoicePartnerMuted
+  );
+
+  useEffect(() => {
+    if (!isSpeakerMuted && callState === 'connected') {
+      (Object.values(remoteAudioRefs.current) as Array<HTMLAudioElement | null>).forEach((el) => {
+        if (el) {
+          el.muted = false;
+          el.play().catch(() => {});
+        }
+      });
+    }
+  }, [isSpeakerMuted, callState]);
 
   const formatCallDuration = (sec: number | string | any) => {
     if (sec === undefined || sec === null) return '00:00';
@@ -1403,7 +1583,9 @@ export default function Chats({
       chatName: chatName,
       imageUrl: imageUrl,
       type: callType !== undefined ? callType : 1,
-      isGroup: callDto?.isGroup !== undefined ? callDto.isGroup : (callDto?.IsGroup !== undefined ? callDto.IsGroup : (activeObj?.isGroup || matchingChat?.isGroup || false)),
+      isGroup: matchingChat
+        ? Boolean(matchingChat.isGroup)
+        : (callDto?.isGroup !== undefined ? callDto.isGroup : (callDto?.IsGroup !== undefined ? callDto.IsGroup : (activeObj?.isGroup || false))),
       status: mappedStatus !== undefined ? mappedStatus : 0,
       startedAt: validStartedAt,
       answeredAt: parsedAnsweredDate ? parsedAnsweredDate.toISOString() : activeObj?.answeredAt,
@@ -1475,16 +1657,24 @@ export default function Chats({
     if (!log) return;
     const isMissed = log.isMissed || log.IsMissed || log.status === 4 || log.status === 'Missed' || log.status === 5 || log.status === 'Rejected';
     if (isMissed) return;
+    const callId = log.id || log.Id;
+    const numericCallId = Number(callId);
+    if (acceptInProgressCallIdRef.current === numericCallId) return;
+    acceptInProgressCallIdRef.current = numericCallId;
     try {
       triggerHaptic('medium');
-      const callId = log.id || log.Id;
+      if (idleResetTimerRef.current) {
+        clearTimeout(idleResetTimerRef.current);
+        idleResetTimerRef.current = null;
+      }
+      endedCallIdsRef.current.delete(numericCallId);
       const callChatId = log.chatId || log.ChatId;
-      const isVideoCall = log.type === 2 || log.Type === 2;
+      const isVideoCall = isVideoCallFlag(log);
       const currentUid = getCurrentPersonId();
 
       await ensureChatGroupJoined(callChatId);
       
-      await acceptCall(Number(callId))
+      await acceptCall(numericCallId)
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
 
       if (onNavigateToChats) {
@@ -1501,6 +1691,7 @@ export default function Chats({
       setIsMuted(false);
       setIsScreenSharing(false);
       setIsCameraEnabled(isVideoCall);
+      setIncomingCall(null);
 
       const connectedCall = {
         ...log,
@@ -1519,13 +1710,13 @@ export default function Chats({
         setCallDuration(prev => prev + 1);
       }, 1000);
 
-      await startLocalStream(isVideoCall);
+      await requestCallMediaPermissions(isVideoCall);
 
       updateCallInLogs(connectedCall);
 
       const toggleDto = {
-        callId: Number(callId),
-        CallId: Number(callId),
+        callId: numericCallId,
+        CallId: numericCallId,
         chatId: parseInt(callChatId),
         ChatId: parseInt(callChatId),
         personId: currentUid,
@@ -1539,17 +1730,21 @@ export default function Chats({
       };
       await invokeCallHub("ToggleCallItems", toggleDto);
 
-      const queuedOffers = Object.values(pendingOffersRef.current);
-      if (queuedOffers.length > 0) {
-        pendingOffersRef.current = {};
-        for (const pendingOffer of queuedOffers) {
-          await handleOffer(pendingOffer);
+      if (numericCallId > 0 && signalRConfirmedCallIdsRef.current.has(numericCallId)) {
+        const joinedLk = await joinLiveKitForCall(connectedCall, isVideoCall);
+        if (joinedLk) {
+          await syncLiveKitParticipants(numericCallId);
         }
+      } else if (numericCallId > 0) {
+        logLK('info', 'Waiting for SignalR confirmation before joining LiveKit room', { callId: numericCallId, source: 'joinCallFromLog' });
+        awaitingLiveKitStartRef.current = { callId: numericCallId, enableVideo: isVideoCall };
       }
-
-      await reconcileConnectedPeers(activeCallRef.current || connectedCall);
     } catch (err) {
       console.error("Failed to join call from log", err);
+    } finally {
+      if (acceptInProgressCallIdRef.current === numericCallId) {
+        acceptInProgressCallIdRef.current = null;
+      }
     }
   };
 
@@ -1620,48 +1815,580 @@ export default function Chats({
     }
   };
 
-  const closeSinglePeerConnection = (partnerId: number) => {
-    const pc = peerConnectionsRef.current[partnerId];
-    if (pc) {
-      try {
-        pc.onicecandidate = null;
-        pc.ontrack = null;
-        pc.oniceconnectionstatechange = null;
-        pc.onconnectionstatechange = null;
-        pc.onsignalingstatechange = null;
-        pc.onicegatheringstatechange = null;
-        pc.onnegotiationneeded = null;
-        pc.close();
-      } catch (e) {}
-      delete peerConnectionsRef.current[partnerId];
-    }
-    delete iceCandidateQueueRef.current[partnerId];
-    delete pendingOffersRef.current[partnerId];
-    delete makingOfferRef.current[partnerId];
+  const cleanupRemoteParticipantMedia = (partnerId: number) => {
+    logLK('info', 'Cleaning up remote participant media elements', { partnerId });
     if (remoteVideoRefs.current[partnerId]) {
       try {
+        remoteVideoRefs.current[partnerId]!.pause();
         remoteVideoRefs.current[partnerId]!.srcObject = null;
       } catch (e) {}
       delete remoteVideoRefs.current[partnerId];
     }
+    if (remoteAudioRefs.current[partnerId]) {
+      try {
+        remoteAudioRefs.current[partnerId]!.pause();
+        remoteAudioRefs.current[partnerId]!.srcObject = null;
+      } catch (e) {}
+      delete remoteAudioRefs.current[partnerId];
+    }
+    delete remoteAudioStreamCacheRef.current[partnerId];
     setRemoteStreams(prev => {
       if (!prev[partnerId]) return prev;
       const copy = { ...prev };
       delete copy[partnerId];
       return copy;
     });
+    setRemoteVideoTracks(prev => {
+      if (!(partnerId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[partnerId];
+      return copy;
+    });
+    setRemoteAudioTracks(prev => {
+      if (!(partnerId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[partnerId];
+      return copy;
+    });
   };
 
-  const cleanupWebRTCResources = () => {
-    console.log("[WebRTC] Call WebRTC cleanup");
+  const mergeLiveKitParticipantsIntoCall = (
+    lkList: LiveKitParticipantDto[],
+    mappedRemote?: MappedLiveKitParticipant
+  ) => {
+    const localLkIdentity = String(liveKitRoomRef.current?.localParticipant?.identity || '').trim().toLowerCase();
+    const myId = Number(currentUserIdRef.current || 0);
 
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(track => {
-        try { track.stop(); } catch (e) {}
-      });
-      screenStreamRef.current = null;
+    setActiveCall((prev: any) => {
+      if (!prev) return prev;
+      const callChatId = prev.chatId || prev.ChatId;
+      const matchingChat = callChatId
+        ? localChatListRef.current.find((c) => Number(c.id) === Number(callChatId))
+        : undefined;
+      const authoritativeIsGroup = matchingChat
+        ? Boolean(matchingChat.isGroup)
+        : Boolean(prev.isGroup || prev.IsGroup);
+
+      const existingList = [...(prev.participants || prev.Participants || [])];
+      let changed = false;
+
+      const upsertEntry = (
+        personId: number,
+        patch: {
+          identity?: string;
+          name?: string;
+          status?: number;
+          isMuted?: boolean;
+          isCameraEnabled?: boolean;
+          isSharing?: boolean;
+        }
+      ) => {
+        if (!personId || personId === myId) return;
+        const normalizedPatchIdentity = patch.identity ? String(patch.identity).trim().toLowerCase() : '';
+        if (localLkIdentity && normalizedPatchIdentity && normalizedPatchIdentity === localLkIdentity) {
+          return;
+        }
+        const idx = existingList.findIndex(
+          (p: any) =>
+            Number(p.personId || p.PersonId || p.id || p.Id) === Number(personId) ||
+            (normalizedPatchIdentity &&
+              p.identity &&
+              String(p.identity).trim().toLowerCase() === normalizedPatchIdentity)
+        );
+        if (idx >= 0) {
+          const cur = existingList[idx];
+          const next = {
+            ...cur,
+            ...(patch.identity ? { identity: patch.identity } : {}),
+            ...(patch.name && !cur.name && !cur.Name ? { name: patch.name, Name: patch.name } : {}),
+            ...(patch.status !== undefined ? { status: patch.status, Status: patch.status } : {}),
+            ...(patch.isMuted !== undefined ? { isMuted: patch.isMuted, IsMuted: patch.isMuted } : {}),
+            ...(patch.isCameraEnabled !== undefined
+              ? { isCameraEnabled: patch.isCameraEnabled, IsCameraEnabled: patch.isCameraEnabled }
+              : {}),
+            ...(patch.isSharing !== undefined ? { isSharing: patch.isSharing, IsSharing: patch.isSharing } : {}),
+          };
+          existingList[idx] = next;
+          changed = true;
+        } else if (authoritativeIsGroup) {
+          // Never push extra LiveKit participant rows into a 1-on-1 call
+          existingList.push({
+            personId,
+            PersonId: personId,
+            id: personId,
+            Id: personId,
+            identity: patch.identity,
+            name: patch.name || `User ${personId}`,
+            Name: patch.name || `User ${personId}`,
+            status: patch.status ?? 1,
+            Status: patch.status ?? 1,
+            isMuted: patch.isMuted ?? false,
+            IsMuted: patch.isMuted ?? false,
+            isCameraEnabled: patch.isCameraEnabled ?? true,
+            IsCameraEnabled: patch.isCameraEnabled ?? true,
+            isSharing: patch.isSharing ?? false,
+            IsSharing: patch.isSharing ?? false,
+          });
+          changed = true;
+        }
+      };
+
+      // In 1-on-1 calls, never merge /Live/Participants list items that create phantom cards like "Participant 1/2"
+      if (authoritativeIsGroup) {
+        for (const lp of lkList) {
+          if (localLkIdentity && lp.identity && String(lp.identity).trim().toLowerCase() === localLkIdentity) {
+            continue;
+          }
+          const pid = resolveLiveKitPersonId(lp.identity, lp.name);
+          upsertEntry(pid, {
+            identity: lp.identity,
+            name: lp.name || undefined,
+            status: 1,
+          });
+        }
+      }
+
+      if (mappedRemote) {
+        const resolvedPid = mappedRemote.personId || resolveLiveKitPersonId(mappedRemote.identity, mappedRemote.name);
+        upsertEntry(resolvedPid, {
+          identity: mappedRemote.identity,
+          name: mappedRemote.name,
+          status: 1,
+          isMuted: mappedRemote.isMuted,
+          isCameraEnabled: mappedRemote.isCameraEnabled,
+          isSharing: mappedRemote.isSharing,
+        });
+      }
+
+      if (!changed) return prev;
+      return {
+        ...prev,
+        isGroup: authoritativeIsGroup,
+        IsGroup: authoritativeIsGroup,
+        participants: existingList,
+        Participants: existingList,
+      };
+    });
+  };
+
+  const mergeIncomingCallState = (prev: any, incoming: any) => {
+    if (!incoming) return prev;
+    if (!prev) return incoming;
+    const prevId = Number(prev.id || prev.Id || 0);
+    const incId = Number(incoming.id || incoming.Id || 0);
+    if (prevId && incId && prevId !== incId) return incoming;
+
+    const prevList = prev.participants || prev.Participants || [];
+    const incList = incoming.participants || incoming.Participants || [];
+    if (incList.length === 0) {
+      return { ...prev, ...incoming, participants: prevList, Participants: prevList };
     }
-    originalVideoTrackRef.current = null;
+
+    const mergedParticipants = incList.map((incP: any) => {
+      const pId = Number(incP.personId || incP.PersonId || incP.id || incP.Id);
+      const existing = prevList.find(
+        (ep: any) => Number(ep.personId || ep.PersonId || ep.id || ep.Id) === pId
+      );
+      if (!existing) return incP;
+      const room = liveKitRoomRef.current;
+      let lkLive: { isMuted: boolean; isCameraEnabled: boolean; isSharing: boolean } | null = null;
+      if (room && room.state === ConnectionState.Connected) {
+        room.remoteParticipants.forEach((rp) => {
+          if (rp.identity && rp.identity === room.localParticipant.identity) return;
+          if (resolveLiveKitPersonId(rp.identity, rp.name) === pId) {
+            const st = getParticipantMediaState(rp);
+            lkLive = {
+              isMuted: st.isMuted,
+              isCameraEnabled: st.isCameraEnabled,
+              isSharing: st.isSharing,
+            };
+          }
+        });
+      }
+      return {
+        ...existing,
+        ...incP,
+        identity: existing.identity || incP.identity,
+        ...(lkLive
+          ? {
+              isMuted: (lkLive as any).isMuted,
+              IsMuted: (lkLive as any).isMuted,
+              isCameraEnabled: (lkLive as any).isCameraEnabled,
+              IsCameraEnabled: (lkLive as any).isCameraEnabled,
+              isSharing: (lkLive as any).isSharing,
+              IsSharing: (lkLive as any).isSharing,
+            }
+          : existing.isMuted !== undefined || existing.isCameraEnabled !== undefined
+          ? {
+              isMuted: existing.isMuted,
+              IsMuted: existing.IsMuted ?? existing.isMuted,
+              isCameraEnabled: existing.isCameraEnabled,
+              IsCameraEnabled: existing.IsCameraEnabled ?? existing.isCameraEnabled,
+              isSharing: existing.isSharing,
+              IsSharing: existing.IsSharing ?? existing.isSharing,
+            }
+          : {}),
+      };
+    });
+
+    // Preserve any LiveKit-discovered participant not yet in the DTO
+    prevList.forEach((ep: any) => {
+      const eId = Number(ep.personId || ep.PersonId || ep.id || ep.Id);
+      if (!mergedParticipants.some((mp: any) => Number(mp.personId || mp.PersonId || mp.id || mp.Id) === eId)) {
+        mergedParticipants.push(ep);
+      }
+    });
+
+    return {
+      ...prev,
+      ...incoming,
+      participants: mergedParticipants,
+      Participants: mergedParticipants,
+    };
+  };
+
+  const markCallConfirmedBySignalR = (callDto: any, allowTriggerLiveKit = true) => {
+    const confirmedId = Number(callDto?.id || callDto?.Id || 0);
+    if (!confirmedId || confirmedId <= 0) return;
+    if (endedCallIdsRef.current.has(confirmedId)) {
+      logLK('info', 'Ignoring SignalR confirmation for already-ended callId', { callId: confirmedId });
+      return;
+    }
+    signalRConfirmedCallIdsRef.current.add(confirmedId);
+    logLK('info', 'SignalR confirmed callId', { callId: confirmedId, allowTriggerLiveKit });
+
+    const waiting = awaitingLiveKitStartRef.current;
+    if (
+      allowTriggerLiveKit &&
+      waiting &&
+      waiting.callId === confirmedId &&
+      acceptInProgressCallIdRef.current !== confirmedId
+    ) {
+      awaitingLiveKitStartRef.current = null;
+      const enableVideo = waiting.enableVideo;
+      logLK('info', 'Triggering deferred LiveKit join after SignalR confirmation', {
+        callId: confirmedId,
+        enableVideo,
+      });
+      void joinLiveKitForCall(callDto, enableVideo);
+    }
+  };
+
+  const syncLiveKitParticipants = async (callId: number) => {
+    if (!callId || callId <= 0) return;
+    if (!signalRConfirmedCallIdsRef.current.has(callId)) {
+      console.log(`[LiveKit] Skipping Live/Participants until SignalR confirms callId=${callId}`);
+      return;
+    }
+    const existingSync = syncParticipantsInFlightRef.current[callId];
+    if (existingSync) {
+      return existingSync;
+    }
+    const syncTask = (async () => {
+      try {
+        const list = await getLiveCallParticipants(callId);
+        if (list.length > 0) {
+          mergeLiveKitParticipantsIntoCall(list);
+        }
+        const room = liveKitRoomRef.current;
+        if (room) {
+          room.remoteParticipants.forEach((remote) => {
+            if (remote.identity && remote.identity === room.localParticipant.identity) return;
+            const pid = resolveLiveKitPersonId(remote.identity, remote.name);
+            const { videoTrack, audioTrack } = selectParticipantPrimaryTracks(remote);
+            setRemoteVideoTracks((prev) =>
+              prev[pid] === videoTrack ? prev : { ...prev, [pid]: videoTrack }
+            );
+            setRemoteAudioTracks((prev) =>
+              prev[pid] === audioTrack ? prev : { ...prev, [pid]: audioTrack }
+            );
+            const stream = buildStreamFromParticipant(remote);
+            if (stream) {
+              setRemoteStreams((prev) => {
+                const existing = prev[pid];
+                const existingKey = existing
+                  ? existing.getTracks().map((t) => t.id).sort().join(',')
+                  : '';
+                const nextKey = stream.getTracks().map((t) => t.id).sort().join(',');
+                if (existing && existingKey === nextKey) return prev;
+                return { ...prev, [pid]: stream };
+              });
+            }
+          });
+        }
+      } catch (err) {
+        console.warn(`[LiveKit] Failed to sync participants for callId=${callId}:`, err);
+      } finally {
+        if (syncParticipantsInFlightRef.current[callId] === syncTask) {
+          delete syncParticipantsInFlightRef.current[callId];
+        }
+      }
+    })();
+    syncParticipantsInFlightRef.current[callId] = syncTask;
+    return syncTask;
+  };
+
+  const joinLiveKitForCall = async (callObj: any, enableVideo: boolean): Promise<boolean> => {
+    const callId = Number(callObj?.id || callObj?.Id || 0);
+    if (!callId || callId <= 0) return false;
+    if (endedCallIdsRef.current.has(callId)) {
+      logLK('info', 'Skipping LiveKit join for already-ended callId', { callId });
+      return false;
+    }
+
+    if (!signalRConfirmedCallIdsRef.current.has(callId)) {
+      console.log(`[LiveKit] Deferring Live API calls until SignalR confirms callId=${callId}`);
+      awaitingLiveKitStartRef.current = { callId, enableVideo };
+      return false;
+    }
+
+    if (
+      liveKitRoomRef.current &&
+      liveKitCallIdRef.current === callId &&
+      liveKitRoomRef.current.state !== ConnectionState.Disconnected
+    ) {
+      return true;
+    }
+    if (liveKitConnectingRef.current && liveKitCallIdRef.current === callId) {
+      const room = await liveKitConnectingRef.current;
+      return Boolean(room);
+    }
+
+    // Set session lock synchronously BEFORE any await so concurrent callers cannot start duplicate connects
+    const sessionId = ++liveKitSessionIdRef.current;
+    liveKitCallIdRef.current = callId;
+    const isSessionActive = () =>
+      liveKitSessionIdRef.current === sessionId && liveKitCallIdRef.current === callId;
+
+    setLiveKitConnectionState(ConnectionState.Connecting);
+
+    const connectPromise = (async (): Promise<Room | null> => {
+      try {
+        // Wait for any in-flight teardown from a prior call before acquiring devices/sockets again
+        if (lastDisconnectPromiseRef.current) {
+          logLK('info', 'Awaiting previous LiveKit room teardown before joining new call', { callId });
+          await lastDisconnectPromiseRef.current.catch(() => {});
+        }
+
+        const previousRoom = liveKitRoomRef.current;
+        liveKitRoomRef.current = null;
+        if (previousRoom) {
+          await disconnectLiveKitRoom(previousRoom);
+        }
+
+        if (!isSessionActive() || endedCallIdsRef.current.has(callId)) {
+          return null;
+        }
+
+        const result = await connectLiveKitCallRoom({
+          callId,
+          enableVideo,
+          startMuted: isMutedRef.current,
+          callbacks: {
+            isCancelled: () => !isSessionActive(),
+            resolvePersonId: resolveLiveKitPersonId,
+            getDesiredMediaState: () => ({
+              enableMic: !isMutedRef.current,
+              enableVideo: isCameraEnabledRef.current,
+            }),
+            onConnectionStateChanged: (state) => {
+              if (!isSessionActive()) return;
+              setLiveKitConnectionState(state);
+            },
+            onLocalStreamChanged: (stream, tracks) => {
+              if (!isSessionActive()) return;
+              localStreamRef.current = stream;
+              setLocalStream(stream);
+              setLocalVideoTrack(
+                tracks?.videoTrack ??
+                  (liveKitRoomRef.current
+                    ? selectParticipantPrimaryTracks(liveKitRoomRef.current.localParticipant).videoTrack
+                    : null)
+              );
+              if (localVideoRef.current && !tracks?.videoTrack) {
+                localVideoRef.current.srcObject = stream;
+                if (stream) {
+                  localVideoRef.current.play().catch(() => {});
+                }
+              }
+            },
+            onRemoteParticipantUpdated: (mapped) => {
+              if (!isSessionActive()) return;
+              const pid = mapped.personId || resolveLiveKitPersonId(mapped.identity, mapped.name);
+              setRemoteVideoTracks((prev) =>
+                prev[pid] === mapped.videoTrack ? prev : { ...prev, [pid]: mapped.videoTrack }
+              );
+              setRemoteAudioTracks((prev) =>
+                prev[pid] === mapped.audioTrack ? prev : { ...prev, [pid]: mapped.audioTrack }
+              );
+              if (mapped.stream) {
+                setRemoteStreams((prev) => {
+                  const existing = prev[pid];
+                  const existingKey = existing
+                    ? existing.getTracks().map((t) => t.id).sort().join(',')
+                    : '';
+                  const nextKey = mapped.stream!.getTracks().map((t) => t.id).sort().join(',');
+                  if (existing && existingKey === nextKey) return prev;
+                  return { ...prev, [pid]: mapped.stream! };
+                });
+              } else {
+                delete remoteAudioStreamCacheRef.current[pid];
+                if (remoteAudioRefs.current[pid]) {
+                  try {
+                    remoteAudioRefs.current[pid]!.pause();
+                    remoteAudioRefs.current[pid]!.srcObject = null;
+                  } catch {}
+                }
+                setRemoteStreams((prev) => {
+                  if (!prev[pid]) return prev;
+                  const copy = { ...prev };
+                  delete copy[pid];
+                  return copy;
+                });
+              }
+              if (mapped.hasSubscribedAudio && liveKitRoomRef.current && !liveKitRoomRef.current.canPlaybackAudio) {
+                setIsAudioPlaybackBlocked(true);
+              }
+              mergeLiveKitParticipantsIntoCall([], { ...mapped, personId: pid });
+            },
+            onRemoteParticipantRemoved: (personId) => {
+              if (!isSessionActive()) return;
+              delete remoteAudioStreamCacheRef.current[personId];
+              if (remoteAudioRefs.current[personId]) {
+                try {
+                  remoteAudioRefs.current[personId]!.pause();
+                  remoteAudioRefs.current[personId]!.srcObject = null;
+                } catch {}
+                delete remoteAudioRefs.current[personId];
+              }
+              if (remoteVideoRefs.current[personId]) {
+                try {
+                  remoteVideoRefs.current[personId]!.pause();
+                  remoteVideoRefs.current[personId]!.srcObject = null;
+                } catch {}
+                delete remoteVideoRefs.current[personId];
+              }
+              setRemoteStreams((prev) => {
+                if (!prev[personId]) return prev;
+                const copy = { ...prev };
+                delete copy[personId];
+                return copy;
+              });
+              setRemoteVideoTracks((prev) => {
+                if (!(personId in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[personId];
+                return copy;
+              });
+              setRemoteAudioTracks((prev) => {
+                if (!(personId in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[personId];
+                return copy;
+              });
+              setActiveCall((prev: any) => {
+                if (!prev) return prev;
+                const nextList = (prev.participants || prev.Participants || []).map((p: any) => {
+                  const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+                  if (pId === personId) {
+                    return { ...p, status: 3, Status: 3 };
+                  }
+                  return p;
+                });
+                return { ...prev, participants: nextList, Participants: nextList };
+              });
+            },
+            onSpeakersChanged: (levelsByPersonId) => {
+              if (!isSessionActive()) return;
+              setRemoteAudioLevels(levelsByPersonId);
+            },
+            onParticipantsSynced: (lkList) => {
+              if (!isSessionActive()) return;
+              mergeLiveKitParticipantsIntoCall(lkList);
+            },
+            onAudioPlaybackStatusChanged: (canPlayback) => {
+              if (!isSessionActive()) return;
+              setIsAudioPlaybackBlocked(!canPlayback);
+            },
+            onMediaDeviceError: (errorMessage) => {
+              if (!isSessionActive()) return;
+              triggerToast(`Media issue: ${errorMessage}`);
+            },
+            onDisconnected: (reason) => {
+              if (isSessionActive()) {
+                liveKitRoomRef.current = null;
+                liveKitCallIdRef.current = null;
+                setLiveKitConnectionState(ConnectionState.Disconnected);
+                setIsAudioPlaybackBlocked(false);
+                if (reason !== DisconnectReason.CLIENT_INITIATED && activeCallRef.current) {
+                  triggerToast('Call connection lost. Please end and retry if audio stops.');
+                }
+              }
+            },
+          },
+        });
+        if (!isSessionActive()) {
+          await disconnectLiveKitRoom(result.room);
+          return null;
+        }
+        liveKitRoomRef.current = result.room;
+        setLiveKitConnectionState(result.room.state);
+        if (enableVideo && !result.mediaVerification.camPublished) {
+          setIsCameraEnabled(false);
+          if (result.mediaVerification.camError) {
+            triggerToast('Camera unavailable. Continuing with audio only.');
+          }
+        }
+        if (!isMutedRef.current && !result.mediaVerification.micPublished && result.mediaVerification.micError) {
+          setIsMuted(true);
+          triggerToast('Microphone unavailable. You can still listen to the call.');
+        }
+        return result.room;
+      } catch (err) {
+        logLK('error', `Could not connect callId=${callId}`, {
+          error: (err as any)?.message || String(err),
+        });
+        if (isSessionActive()) {
+          liveKitCallIdRef.current = null;
+          setLiveKitConnectionState(ConnectionState.Disconnected);
+          setIsAudioPlaybackBlocked(false);
+          if (activeCallRef.current) {
+            triggerToast('Could not connect call media. Please check your connection and try again.');
+          }
+        }
+        return null;
+      } finally {
+        if (liveKitSessionIdRef.current === sessionId) {
+          liveKitConnectingRef.current = null;
+        }
+      }
+    })();
+
+    liveKitConnectingRef.current = connectPromise;
+    const connectedRoom = await connectPromise;
+    return Boolean(connectedRoom);
+  };
+
+  const cleanupCallMediaResources = () => {
+    logLK('info', 'Cleaning up LiveKit call media resources');
+
+    // Invalidate any in-flight LiveKit join attempt and capture current room for ordered teardown
+    liveKitSessionIdRef.current += 1;
+    const roomToDisconnect = liveKitRoomRef.current;
+    liveKitRoomRef.current = null;
+    liveKitCallIdRef.current = null;
+    liveKitConnectingRef.current = null;
+    awaitingLiveKitStartRef.current = null;
+    remoteAudioStreamCacheRef.current = {};
+
+    if (roomToDisconnect) {
+      const disconnectPromise = disconnectLiveKitRoom(roomToDisconnect).finally(() => {
+        if (lastDisconnectPromiseRef.current === disconnectPromise) {
+          lastDisconnectPromiseRef.current = null;
+        }
+      });
+      lastDisconnectPromiseRef.current = disconnectPromise;
+    }
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(track => {
@@ -1669,56 +2396,49 @@ export default function Chats({
       });
       localStreamRef.current = null;
     }
-    localStreamPromiseRef.current = null;
 
     if (localVideoRef.current) {
       try {
+        localVideoRef.current.pause();
         localVideoRef.current.srcObject = null;
       } catch (e) {}
     }
 
-    Object.keys(peerConnectionsRef.current).forEach((key) => {
-      const pId = Number(key);
-      const pc = peerConnectionsRef.current[pId];
-      if (pc) {
+    Object.keys(remoteAudioRefs.current).forEach((key) => {
+      const el = remoteAudioRefs.current[Number(key)];
+      if (el) {
         try {
-          pc.onicecandidate = null;
-          pc.ontrack = null;
-          pc.oniceconnectionstatechange = null;
-          pc.onconnectionstatechange = null;
-          pc.onsignalingstatechange = null;
-          pc.onicegatheringstatechange = null;
-          pc.onnegotiationneeded = null;
-          pc.close();
+          el.pause();
+          el.srcObject = null;
         } catch (e) {}
       }
     });
-    peerConnectionsRef.current = {};
-    iceCandidateQueueRef.current = {};
-    pendingOffersRef.current = {};
-    makingOfferRef.current = {};
+    remoteAudioRefs.current = {};
 
     Object.keys(remoteVideoRefs.current).forEach((key) => {
       const el = remoteVideoRefs.current[Number(key)];
       if (el) {
-        try { el.srcObject = null; } catch (e) {}
+        try {
+          el.pause();
+          el.srcObject = null;
+        } catch (e) {}
       }
     });
     remoteVideoRefs.current = {};
-
-    if (localAudioCtxRef.current) {
-      try {
-        if (localAudioCtxRef.current.state !== 'closed') {
-          localAudioCtxRef.current.close().catch(() => {});
-        }
-      } catch (e) {}
-      localAudioCtxRef.current = null;
-    }
   };
 
   const cleanupActiveCall = () => {
     stopRinging();
     playCallDisconnectSound();
+
+    const endedCallId = Number(
+      activeCallRef.current?.id || activeCallRef.current?.Id || liveKitCallIdRef.current || 0
+    );
+    if (endedCallId > 0) {
+      endedCallIdsRef.current.add(endedCallId);
+      signalRConfirmedCallIdsRef.current.delete(endedCallId);
+    }
+    acceptInProgressCallIdRef.current = null;
 
     setLocalStream(prev => {
       if (prev) {
@@ -1729,7 +2449,7 @@ export default function Chats({
       return null;
     });
 
-    cleanupWebRTCResources();
+    cleanupCallMediaResources();
 
     if (callTimerRef.current) {
       clearInterval(callTimerRef.current);
@@ -1739,26 +2459,38 @@ export default function Chats({
       clearInterval(analyserIntervalRef.current);
       analyserIntervalRef.current = null;
     }
+    if (idleResetTimerRef.current) {
+      clearTimeout(idleResetTimerRef.current);
+      idleResetTimerRef.current = null;
+    }
 
     setActiveCall(null);
     setIncomingCall(null);
     setCallDuration(0);
+    setLocalVideoTrack(null);
     setRemoteStreams({});
+    setRemoteVideoTracks({});
+    setRemoteAudioTracks({});
+    syncParticipantsInFlightRef.current = {};
+    setRemoteAudioLevels({});
+    setLiveKitConnectionState(ConnectionState.Disconnected);
+    setIsAudioPlaybackBlocked(false);
     setIsMuted(false);
     setIsSpeakerMuted(false);
     setIsCameraEnabled(true);
     setIsScreenSharing(false);
     setIsCallMinimized(false);
     setCallState('disconnected');
-    setTimeout(() => {
+    idleResetTimerRef.current = setTimeout(() => {
+      idleResetTimerRef.current = null;
       setCallState(prev => prev === 'disconnected' ? 'idle' : prev);
     }, 1500);
   };
 
   useEffect(() => {
     const handleBrowserUnload = () => {
-      if (activeCallRef.current || localStreamRef.current || Object.keys(peerConnectionsRef.current).length > 0) {
-        cleanupWebRTCResources();
+      if (activeCallRef.current || liveKitRoomRef.current || localStreamRef.current) {
+        cleanupCallMediaResources();
       }
     };
     window.addEventListener('beforeunload', handleBrowserUnload);
@@ -1769,623 +2501,35 @@ export default function Chats({
     };
   }, []);
 
-  const setupSimulatedAnalyser = () => {
-    if (analyserIntervalRef.current) clearInterval(analyserIntervalRef.current);
-    analyserIntervalRef.current = setInterval(() => {
-      const heights = Array.from({ length: 10 }, () => Math.floor(Math.random() * 40) + 10);
-      setAudioAnalyserData(heights);
-    }, 120);
-  };
-
-  const startLocalStream = async (video: boolean): Promise<MediaStream | null> => {
-    if (localStreamRef.current) {
-      const hasLiveTracks = localStreamRef.current.getTracks().some(t => t.readyState === 'live');
-      if (hasLiveTracks) {
-        if (video && localStreamRef.current.getVideoTracks().length === 0) {
-          try {
-            const vidStream = await navigator.mediaDevices.getUserMedia({
-              video: { width: 640, height: 480, facingMode: 'user' }
-            });
-            vidStream.getVideoTracks().forEach(vt => {
-              vt.enabled = isCameraEnabledRef.current;
-              localStreamRef.current!.addTrack(vt);
-            });
-            const updatedStream = new MediaStream(localStreamRef.current.getTracks());
-            localStreamRef.current = updatedStream;
-            setLocalStream(updatedStream);
-            if (localVideoRef.current) {
-              localVideoRef.current.srcObject = updatedStream;
-              localVideoRef.current.play().catch(() => {});
-            }
-          } catch (vidErr) {
-            console.warn("[WebRTC] Could not add video track to existing audio stream:", vidErr);
-          }
-        }
-        return localStreamRef.current;
-      }
-    }
-
-    if (localStreamPromiseRef.current) {
-      return localStreamPromiseRef.current;
-    }
-
-    localStreamPromiseRef.current = (async () => {
-      try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: video ? { width: 640, height: 480, facingMode: 'user' } : false
-          });
-        } catch (primaryErr) {
-          if (video) {
-            console.warn("[WebRTC] Video+Audio getUserMedia failed, retrying audio-only:", primaryErr);
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          } else {
-            throw primaryErr;
-          }
-        }
-
-        localStreamRef.current = stream;
-        setLocalStream(stream);
-        if (isMutedRef.current) {
-          stream.getAudioTracks().forEach(track => {
-            track.enabled = false;
-          });
-        }
-        if (!isCameraEnabledRef.current && video) {
-          stream.getVideoTracks().forEach(track => {
-            track.enabled = false;
-          });
-        }
-        if (localVideoRef.current && video) {
-          localVideoRef.current.srcObject = stream;
-          localVideoRef.current.play().catch(() => {});
-        }
-
-        try {
-          if (localAudioCtxRef.current && localAudioCtxRef.current.state !== 'closed') {
-            localAudioCtxRef.current.close().catch(() => {});
-          }
-          const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-          localAudioCtxRef.current = audioCtx;
-          const source = audioCtx.createMediaStreamSource(stream);
-          const analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 32;
-          source.connect(analyser);
-          const bufferLength = analyser.frequencyBinCount;
-          const dataArray = new Uint8Array(bufferLength);
-
-          if (analyserIntervalRef.current) clearInterval(analyserIntervalRef.current);
-          analyserIntervalRef.current = setInterval(() => {
-            analyser.getByteFrequencyData(dataArray);
-            const heights = Array.from(dataArray).slice(0, 10).map(val => Math.max(10, Math.floor(val / 3)));
-            setAudioAnalyserData(heights);
-          }, 100);
-        } catch (ae) {
-          setupSimulatedAnalyser();
-        }
-        return stream;
-      } catch (err) {
-        console.warn("getUserMedia blocked or failed, using simulated stream tracks", err);
-        setupSimulatedAnalyser();
-        return null;
-      } finally {
-        localStreamPromiseRef.current = null;
-      }
-    })();
-
-    return localStreamPromiseRef.current;
-  };
-
-  const processQueuedIceCandidates = async (partnerId: number, pc: RTCPeerConnection) => {
-    const queued = iceCandidateQueueRef.current[partnerId] || [];
-    if (queued.length > 0) {
-      console.log(`[WebRTC] Processing ${queued.length} queued ICE candidate(s) for partnerId=${partnerId}...`);
-      for (const candidateInit of queued) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
-          console.log(`[WebRTC] Added queued ICE candidate successfully for partnerId=${partnerId}`);
-        } catch (e) {
-          console.warn(`[WebRTC] Error adding queued ICE candidate for partnerId=${partnerId}:`, e);
-        }
-      }
-      iceCandidateQueueRef.current[partnerId] = [];
-    }
-  };
-
-  const parseSdpPayload = (rawSdp: any, defaultType: 'offer' | 'answer'): RTCSessionDescriptionInit => {
-    if (typeof rawSdp === 'string') {
-      const trimmed = rawSdp.trim();
-      if (trimmed.startsWith('{')) {
-        try {
-          const parsed = JSON.parse(trimmed);
-          if (parsed && typeof parsed === 'object' && parsed.sdp) {
-            return { type: parsed.type || defaultType, sdp: parsed.sdp };
-          }
-        } catch (e) {
-          // treat as raw SDP text
-        }
-      }
-      return { type: defaultType, sdp: rawSdp };
-    }
-    if (rawSdp && typeof rawSdp === 'object') {
-      return { type: rawSdp.type || defaultType, sdp: rawSdp.sdp || '' };
-    }
-    return { type: defaultType, sdp: '' };
-  };
-
-  const createOrGetPeerConnection = (partnerId: number, callIdOverride?: number, chatIdOverride?: number): RTCPeerConnection => {
-    let pc = peerConnectionsRef.current[partnerId];
-    if (pc && pc.signalingState !== 'closed') {
-      return pc;
-    }
-
-    pc = new RTCPeerConnection(RTC_CONFIGURATION);
-    peerConnectionsRef.current[partnerId] = pc;
-    console.log(`[WebRTC] Configured RTCPeerConnection for partnerId=${partnerId}`);
-
-    pc.onsignalingstatechange = () => {
-      console.log(`[WebRTC] Signaling state (partnerId=${partnerId}):`, pc.signalingState);
-    };
-    pc.oniceconnectionstatechange = () => {
-      console.log(`[WebRTC] ICE connection state (partnerId=${partnerId}):`, pc.iceConnectionState);
-    };
-    pc.onconnectionstatechange = () => {
-      console.log(`[WebRTC] Peer connection state (partnerId=${partnerId}):`, pc.connectionState);
-    };
-    pc.onicegatheringstatechange = () => {
-      console.log(`[WebRTC] ICE gathering state (partnerId=${partnerId}):`, pc.iceGatheringState);
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && activeCallRef.current) {
-        const resolvedCallId = Number(callIdOverride || activeCallRef.current.id || activeCallRef.current.Id);
-        const resolvedChatId = parseInt(String(chatIdOverride || activeCallRef.current.chatId || activeCallRef.current.ChatId));
-        const currentUid = getCurrentPersonId();
-        console.log(`[WebRTC] ICE candidate generated (partnerId=${partnerId}):`, {
-          candidate: event.candidate.candidate,
-          sdpMid: event.candidate.sdpMid,
-          sdpMLineIndex: event.candidate.sdpMLineIndex
-        });
-
-        const candidateDto = {
-          callId: resolvedCallId,
-          CallId: resolvedCallId,
-          chatId: resolvedChatId,
-          ChatId: resolvedChatId,
-          personId: currentUid,
-          PersonId: currentUid,
-          candidate: event.candidate.candidate,
-          Candidate: event.candidate.candidate,
-          sdpMid: event.candidate.sdpMid,
-          SdpMid: event.candidate.sdpMid,
-          sdpMLineIndex: event.candidate.sdpMLineIndex,
-          SdpMLineIndex: event.candidate.sdpMLineIndex
-        };
-
-        invokeCallHub("IceCandidate", candidateDto);
-      }
-    };
-
-    pc.ontrack = (event) => {
-      console.log(`[WebRTC] Remote track received (partnerId=${partnerId}):`, event.track.kind, event.track.id);
-      setRemoteStreams(prev => {
-        const existing = prev[partnerId];
-        const byId = new Map<string, MediaStreamTrack>();
-        if (existing) {
-          existing.getTracks().forEach(t => {
-            if (t.readyState !== 'ended') byId.set(t.id, t);
-          });
-        }
-        if (event.streams && event.streams[0]) {
-          event.streams[0].getTracks().forEach(t => {
-            if (t.readyState !== 'ended') byId.set(t.id, t);
-          });
-        }
-        if (event.track && event.track.readyState !== 'ended') {
-          byId.set(event.track.id, event.track);
-        }
-        return {
-          ...prev,
-          [partnerId]: new MediaStream(Array.from(byId.values()))
-        };
-      });
-    };
-
-    return pc;
-  };
-
-  const attachLocalTracksToPeer = (pc: RTCPeerConnection, stream: MediaStream) => {
-    const senders = pc.getSenders();
-    stream.getTracks().forEach(track => {
-      const alreadyAdded = senders.some(s => s.track === track);
-      if (!alreadyAdded) {
-        if (track.kind === 'video' && isScreenSharingRef.current && screenStreamRef.current) {
-          const screenTrack = screenStreamRef.current.getVideoTracks()[0];
-          if (screenTrack && !senders.some(s => s.track === screenTrack)) {
-            pc.addTrack(screenTrack, screenStreamRef.current);
-            return;
-          }
-        }
-        pc.addTrack(track, stream);
-      }
-    });
-    // Also attach active screen-share video track in audio-only calls where stream lacks video tracks
-    if (isScreenSharingRef.current && screenStreamRef.current) {
-      screenStreamRef.current.getVideoTracks().forEach(screenTrack => {
-        if (screenTrack.readyState === 'live' && !pc.getSenders().some(s => s.track === screenTrack)) {
-          pc.addTrack(screenTrack, screenStreamRef.current!);
-        }
-      });
-    }
-  };
-
-  const sendOfferToPartner = async (partnerId: number, pc: RTCPeerConnection) => {
-    const call = activeCallRef.current;
-    if (!call) return;
-    const currentUid = getCurrentPersonId();
-    const callId = Number(call.id || call.Id);
-    const chatId = parseInt(call.chatId || call.ChatId);
-
-    makingOfferRef.current[partnerId] = true;
-    try {
-      const offer = await pc.createOffer();
-      console.log(`[WebRTC] WebRTC offer created (partnerId=${partnerId})`);
-      await pc.setLocalDescription(offer);
-      console.log(`[WebRTC] Local SDP (Offer, partnerId=${partnerId}):`, offer.sdp);
-
-      const offerDto = {
-        callId,
-        CallId: callId,
-        chatId,
-        ChatId: chatId,
-        personId: currentUid,
-        PersonId: currentUid,
-        sdp: offer.sdp || '',
-        Sdp: offer.sdp || ''
-      };
-
-      await ensureChatGroupJoined(chatId);
-      await invokeCallHub("Offer", offerDto);
-      console.log(`[WebRTC Caller] Offer sent via SignalR for partnerId=${partnerId}, callId=${callId}`);
-    } finally {
-      makingOfferRef.current[partnerId] = false;
-    }
-  };
-
-  const initiateWebRTCOffer = async (targetPartnerId?: number, forceRenegotiate: boolean = false) => {
-    console.log("[WebRTC Caller] Initiating WebRTC Offer(s)... targetPartnerId =", targetPartnerId);
-    try {
-      const call = activeCallRef.current;
-      if (!call) return;
-      const currentUid = getCurrentPersonId();
-      const isGroup = Boolean(call.isGroup || call.IsGroup);
-
-      let partnerIds: number[] = [];
-      if (targetPartnerId && Number(targetPartnerId) !== currentUid) {
-        partnerIds = [Number(targetPartnerId)];
-      } else {
-        const participants = call?.participants || call?.Participants || [];
-        const connectedParticipants = participants.filter((p: any) => {
-          const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-          const pStatus = p.status !== undefined ? p.status : p.Status;
-          return pId !== currentUid && (pStatus === 1 || pStatus === "Connected");
-        });
-
-        partnerIds = connectedParticipants.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id));
-
-        if (partnerIds.length === 0 && !isGroup) {
-          const fallbackParticipants = participants.filter((p: any) => {
-            const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-            const pStatus = p.status !== undefined ? p.status : p.Status;
-            return pId !== currentUid && pStatus !== 2 && pStatus !== 3 && pStatus !== 4 && pStatus !== 'Declined' && pStatus !== 'Left' && pStatus !== 'Rejected' && pStatus !== 'Missed';
-          });
-          partnerIds = fallbackParticipants.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id));
-        }
-
-        if (partnerIds.length === 0) {
-          const fallbackPartnerId = Number(call?.callerPersonId || call?.CallerPersonId || 0);
-          if (fallbackPartnerId !== 0 && fallbackPartnerId !== currentUid) {
-            partnerIds = [fallbackPartnerId];
-          }
-        }
-
-        if (partnerIds.length === 0 && !isGroup) {
-          const chatId = call?.chatId || call?.ChatId;
-          const matchingChat = chatId ? localChatListRef.current.find(c => String(c.id) === String(chatId)) : activeChatRef.current;
-          if (matchingChat?.participants) {
-            partnerIds = matchingChat.participants
-              .map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id))
-              .filter((pId: number) => pId !== 0 && pId !== currentUid);
-          }
-        }
-      }
-
-      partnerIds = Array.from(new Set(partnerIds.filter(id => id > 0 && id !== currentUid)));
-
-      if (partnerIds.length === 0) {
-        console.log("[WebRTC Caller] No remote partners found to offer.");
-        return;
-      }
-
-      const isVideoCall = call?.type === 2 || call?.Type === 2;
-      let stream = localStreamRef.current;
-      if (!stream) {
-        stream = await startLocalStream(isVideoCall);
-      }
-
-      const callId = Number(call.id || call.Id);
-      const chatId = parseInt(call.chatId || call.ChatId);
-
-      for (const partnerId of partnerIds) {
-        const existingPc = peerConnectionsRef.current[partnerId];
-        if (!forceRenegotiate && (makingOfferRef.current[partnerId] || (existingPc && existingPc.signalingState !== 'closed'))) {
-          continue;
-        }
-        const pc = createOrGetPeerConnection(partnerId, callId, chatId);
-        if (stream) {
-          attachLocalTracksToPeer(pc, stream);
-        }
-        await sendOfferToPartner(partnerId, pc);
-      }
-    } catch (err) {
-      console.warn("[WebRTC Caller] Failed to initiate WebRTC Offer:", err);
-    }
-  };
-
-  const reconcileConnectedPeers = async (callDto: any) => {
-    if (!callDto) return;
-    const currentUid = getCurrentPersonId();
-    if (!currentUid) return;
-
-    const callerId = Number(callDto.callerPersonId || callDto.CallerPersonId || 0);
-    const isCaller = callerId === currentUid;
-    const joinedPersonId = Number(callDto.personId || callDto.PersonId || callDto.joinedPersonId || callDto.JoinedPersonId || 0);
-    const participants = callDto.participants || callDto.Participants || [];
-
-    const candidatePeerIds = new Set<number>();
-    for (const p of participants) {
-      const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-      const pStatus = p.status !== undefined ? p.status : p.Status;
-      if (pId && pId !== currentUid && (pStatus === 1 || pStatus === 'Connected')) {
-        candidatePeerIds.add(pId);
-      }
-    }
-    if (joinedPersonId && joinedPersonId !== currentUid) {
-      candidatePeerIds.add(joinedPersonId);
-    }
-
-    if (isCaller) {
-      if (candidatePeerIds.size > 0) {
-        for (const pId of candidatePeerIds) {
-          const existing = peerConnectionsRef.current[pId];
-          if (!makingOfferRef.current[pId] && (!existing || existing.signalingState === 'closed')) {
-            await initiateWebRTCOffer(pId);
-          }
-        }
-      } else {
-        await initiateWebRTCOffer(undefined);
-      }
-    } else {
-      for (const pId of candidatePeerIds) {
-        const existing = peerConnectionsRef.current[pId];
-        // Caller initiates to non-callers; non-callers initiate deterministically to other non-callers with higher personId
-        if (pId !== callerId && currentUid < pId && !makingOfferRef.current[pId] && (!existing || existing.signalingState === 'closed')) {
-          await initiateWebRTCOffer(pId);
-        }
-      }
-    }
-  };
-
-  const handleOffer = async (dto: any) => {
-    console.log("[WebRTC Receiver] Received SDP Offer DTO:", { callId: dto?.callId ?? dto?.CallId, chatId: dto?.chatId ?? dto?.ChatId, personId: dto?.personId ?? dto?.PersonId });
-    if (!dto) return;
-
-    const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
-    const currentUid = getCurrentPersonId();
-    if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
-      console.log("[WebRTC Receiver] Ignored SDP Offer originating from self.");
-      return;
-    }
-
-    const activeCallId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
-    const dtoCallId = Number(dto.callId || dto.CallId || 0);
-    if (activeCallId && dtoCallId && activeCallId !== dtoCallId) {
-      console.log(`[WebRTC Receiver] Ignored SDP Offer for different callId=${dtoCallId} (active=${activeCallId})`);
-      return;
-    }
-
-    const partnerId = dtoPersonId || Number(dto.callerPersonId || dto.CallerPersonId || activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0);
-    if (!partnerId) return;
-
-    // Wait to obtain media/answer if the user hasn't accepted the ringing incoming call yet
-    if (callStateRef.current === 'ringing_incoming') {
-      console.log(`[WebRTC Receiver] Call is still ringing incoming; queueing offer from partnerId=${partnerId} until accepted.`);
-      pendingOffersRef.current[partnerId] = dto;
-      return;
-    }
-
-    try {
-      const callId = Number(dto.callId || dto.CallId || activeCallRef.current?.id || activeCallRef.current?.Id);
-      const chatId = parseInt(String(dto.chatId || dto.ChatId || activeCallRef.current?.chatId || activeCallRef.current?.ChatId));
-
-      await ensureChatGroupJoined(chatId);
-
-      const pc = createOrGetPeerConnection(partnerId, callId, chatId);
-
-      // Polite-peer glare resolution
-      const offerCollision = makingOfferRef.current[partnerId] || pc.signalingState !== 'stable';
-      const isPolite = currentUid > partnerId;
-      if (offerCollision) {
-        if (!isPolite) {
-          console.log(`[WebRTC Receiver] Ignoring colliding offer from partnerId=${partnerId} (impolite peer).`);
-          return;
-        }
-        console.log(`[WebRTC Receiver] Rolling back local offer to accept colliding offer from partnerId=${partnerId} (polite peer).`);
-        await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit).catch(() => {});
-      }
-
-      const rawSdp = dto.sdp || dto.Sdp;
-      const offerDescription = parseSdpPayload(rawSdp, 'offer');
-      console.log(`[WebRTC] Remote SDP received (Offer, partnerId=${partnerId}):`, offerDescription.sdp);
-
-      await pc.setRemoteDescription(new RTCSessionDescription(offerDescription));
-
-      // Flush queued ICE candidates
-      await processQueuedIceCandidates(partnerId, pc);
-
-      // Obtain local media stream & add local tracks
-      const isVideoCall = activeCallRef.current?.type === 2 || activeCallRef.current?.Type === 2 || dto.type === 2;
-      let stream = localStreamRef.current;
-      if (!stream) {
-        stream = await startLocalStream(isVideoCall);
-      }
-      if (stream) {
-        attachLocalTracksToPeer(pc, stream);
-      }
-
-      // Create an answer & set local description
-      const answer = await pc.createAnswer();
-      console.log(`[WebRTC] WebRTC answer created (partnerId=${partnerId})`);
-      await pc.setLocalDescription(answer);
-      console.log(`[WebRTC] Local SDP (Answer, partnerId=${partnerId}):`, answer.sdp);
-
-      const answerDto = {
-        callId,
-        CallId: callId,
-        chatId,
-        ChatId: chatId,
-        personId: currentUid,
-        PersonId: currentUid,
-        sdp: answer.sdp || '',
-        Sdp: answer.sdp || ''
-      };
-
-      await invokeCallHub("Answer", answerDto);
-      console.log(`[WebRTC Receiver] Answer sent successfully via SignalR to callId=${answerDto.callId}`);
-    } catch (err) {
-      console.warn("[WebRTC Receiver] Failed to handle offer:", err);
-    }
-  };
-
-  const handleAnswer = async (dto: any) => {
-    console.log("[WebRTC Caller] Received SDP Answer DTO:", { callId: dto?.callId ?? dto?.CallId, chatId: dto?.chatId ?? dto?.ChatId, personId: dto?.personId ?? dto?.PersonId });
-    if (!dto) return;
-
-    const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
-    const currentUid = getCurrentPersonId();
-    if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
-      console.log("[WebRTC Caller] Ignored SDP Answer originating from self.");
-      return;
-    }
-
-    const activeCallId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
-    const dtoCallId = Number(dto.callId || dto.CallId || 0);
-    if (activeCallId && dtoCallId && activeCallId !== dtoCallId) {
-      console.log(`[WebRTC Caller] Ignored SDP Answer for different callId=${dtoCallId} (active=${activeCallId})`);
-      return;
-    }
-
-    try {
-      const partnerId = dtoPersonId || Number(dto.callerPersonId || dto.CallerPersonId || activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0);
-      const pc = peerConnectionsRef.current[partnerId];
-      if (pc) {
-        if (pc.signalingState !== 'have-local-offer') {
-          console.log(`[WebRTC Caller] Ignoring duplicate/unexpected Answer for partnerId=${partnerId} in state ${pc.signalingState}`);
-          return;
-        }
-        const rawSdp = dto.sdp || dto.Sdp;
-        const answerDescription = parseSdpPayload(rawSdp, 'answer');
-        console.log(`[WebRTC] Remote SDP received (Answer, partnerId=${partnerId}):`, answerDescription.sdp);
-
-        await pc.setRemoteDescription(new RTCSessionDescription(answerDescription));
-
-        // Flush queued ICE candidates
-        await processQueuedIceCandidates(partnerId, pc);
-      } else {
-        console.warn(`[WebRTC Caller] No RTCPeerConnection found for partnerId=${partnerId} when receiving Answer.`);
-      }
-    } catch (err) {
-      console.warn("[WebRTC Caller] Failed to handle Answer:", err);
-    }
-  };
-
-  const handleIceCandidate = async (dto: any) => {
-    if (!dto) return;
-
-    const dtoPersonId = Number(dto.personId !== undefined ? dto.personId : (dto.PersonId !== undefined ? dto.PersonId : 0));
-    const currentUid = getCurrentPersonId();
-    if (dtoPersonId !== 0 && dtoPersonId === currentUid) {
-      return;
-    }
-
-    const activeCallId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
-    const dtoCallId = Number(dto.callId || dto.CallId || 0);
-    if (activeCallId && dtoCallId && activeCallId !== dtoCallId) {
-      return;
-    }
-
-    try {
-      const partnerId = dtoPersonId || Number(dto.callerPersonId || dto.CallerPersonId || activeCallRef.current?.callerPersonId || activeCallRef.current?.CallerPersonId || 0);
-
-      let candStr = dto.candidate !== undefined ? dto.candidate : dto.Candidate;
-      let sdpMid = dto.sdpMid !== undefined ? dto.sdpMid : dto.SdpMid;
-      let sdpMLineIndex = dto.sdpMLineIndex !== undefined ? dto.sdpMLineIndex : dto.SdpMLineIndex;
-
-      if (typeof candStr === 'string' && candStr.trim().startsWith('{')) {
-        try {
-          const parsed = JSON.parse(candStr);
-          if (parsed.candidate) candStr = parsed.candidate;
-          if (parsed.sdpMid !== undefined) sdpMid = parsed.sdpMid;
-          if (parsed.sdpMLineIndex !== undefined) sdpMLineIndex = parsed.sdpMLineIndex;
-        } catch (e) {
-          // ignore parse error, use raw string
-        }
-      }
-
-      console.log(`[WebRTC] ICE candidate received (partnerId=${partnerId}):`, candStr);
-
-      const candidateInit: RTCIceCandidateInit = {
-        candidate: candStr,
-        sdpMid: sdpMid,
-        sdpMLineIndex: sdpMLineIndex !== null && sdpMLineIndex !== undefined ? Number(sdpMLineIndex) : undefined
-      };
-
-      const pc = peerConnectionsRef.current[partnerId];
-
-      if (pc && pc.remoteDescription && pc.remoteDescription.type) {
-        await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
-        console.log(`[WebRTC] ICE Candidate added successfully for partnerId=${partnerId}`);
-      } else {
-        console.log(`[WebRTC] Remote description not set yet for partnerId=${partnerId}. Queuing ICE candidate...`);
-        if (!iceCandidateQueueRef.current[partnerId]) {
-          iceCandidateQueueRef.current[partnerId] = [];
-        }
-        iceCandidateQueueRef.current[partnerId].push(candidateInit);
-      }
-    } catch (err) {
-      console.warn("[WebRTC] Error processing ICE candidate:", err);
-    }
-  };
-
   const proceedWithStartCall = async (type: number, overrideChat?: ChatRoom | null) => {
     const targetChat = overrideChat || activeChat;
     if (!targetChat) return;
     try {
       triggerHaptic('call');
-      const isVideoCall = type === 2;
+      if (idleResetTimerRef.current) {
+        clearTimeout(idleResetTimerRef.current);
+        idleResetTimerRef.current = null;
+      }
+      const isVideoCall = Number(type) === 2;
       setIsMuted(false);
       setIsScreenSharing(false);
       setIsCameraEnabled(isVideoCall);
 
+      await requestCallMediaPermissions(isVideoCall);
       await ensureChatGroupJoined(targetChat.id);
       const response = await startCall(parseInt(targetChat.id), type);
       const callData = response?.data ?? response?.Data ?? response;
       if (callData) {
+        const callId = Number(callData.id || callData.Id || 0);
+        endedCallIdsRef.current.delete(callId);
         setActiveCall(callData);
         setCallState('ringing_outgoing');
-        startLocalStream(isVideoCall);
+        if (callId > 0 && signalRConfirmedCallIdsRef.current.has(callId)) {
+          void joinLiveKitForCall(callData, isVideoCall);
+        } else if (callId > 0) {
+          logLK('info', 'Waiting for SignalR response before joining LiveKit room', { callId, source: 'proceedWithStartCall' });
+          awaitingLiveKitStartRef.current = { callId, enableVideo: isVideoCall };
+        }
       }
     } catch (err) {
       console.error("Failed to start call", err);
@@ -2396,21 +2540,32 @@ export default function Chats({
   const handleTriggerStartCall = async (type: number, overrideChat?: ChatRoom | null) => {
     const targetChat = overrideChat || activeChat;
     if (!targetChat) return;
+    if (liveKitRoomRef.current) {
+      void tryStartRoomAudio(liveKitRoomRef.current);
+    }
     proceedWithStartCall(type, targetChat);
   };
 
   const proceedWithAcceptCall = async () => {
     if (!activeCall) return;
+    const callId = activeCall.id || activeCall.Id;
+    const numericCallId = Number(callId);
+    if (acceptInProgressCallIdRef.current === numericCallId) return;
+    acceptInProgressCallIdRef.current = numericCallId;
     try {
       triggerHaptic('medium');
-      const callId = activeCall.id || activeCall.Id;
+      if (idleResetTimerRef.current) {
+        clearTimeout(idleResetTimerRef.current);
+        idleResetTimerRef.current = null;
+      }
+      endedCallIdsRef.current.delete(numericCallId);
       const callChatId = activeCall.chatId || activeCall.ChatId;
-      const isVideoCall = activeCall.type === 2 || activeCall.Type === 2;
+      const isVideoCall = isVideoCallFlag(activeCall);
       const currentUid = getCurrentPersonId();
 
       await ensureChatGroupJoined(callChatId);
       
-      await acceptCall(Number(callId))
+      await acceptCall(numericCallId)
         .catch((err) => console.warn("HTTP AcceptCall failed, proceeding locally:", err));
 
       // Automatically transition to chats view on call acceptance
@@ -2429,6 +2584,7 @@ export default function Chats({
       setIsMuted(false);
       setIsScreenSharing(false);
       setIsCameraEnabled(isVideoCall);
+      setIncomingCall(null);
 
       const connectedCall = {
         ...activeCall,
@@ -2447,13 +2603,13 @@ export default function Chats({
         setCallDuration(prev => prev + 1);
       }, 1000);
 
-      await startLocalStream(isVideoCall);
+      await requestCallMediaPermissions(isVideoCall);
 
       updateCallInLogs(connectedCall);
 
       const toggleDto = {
-        callId: Number(callId),
-        CallId: Number(callId),
+        callId: numericCallId,
+        CallId: numericCallId,
         chatId: parseInt(callChatId),
         ChatId: parseInt(callChatId),
         personId: currentUid,
@@ -2467,23 +2623,29 @@ export default function Chats({
       };
       await invokeCallHub("ToggleCallItems", toggleDto);
 
-      // Process any SDP offers that arrived while the incoming call was ringing
-      const queuedOffers = Object.values(pendingOffersRef.current);
-      if (queuedOffers.length > 0) {
-        pendingOffersRef.current = {};
-        for (const pendingOffer of queuedOffers) {
-          await handleOffer(pendingOffer);
+      if (numericCallId > 0 && signalRConfirmedCallIdsRef.current.has(numericCallId)) {
+        const joinedLk = await joinLiveKitForCall(connectedCall, isVideoCall);
+        if (joinedLk) {
+          await syncLiveKitParticipants(numericCallId);
         }
+      } else if (numericCallId > 0) {
+        logLK('info', 'Waiting for SignalR confirmation before joining LiveKit room', { callId: numericCallId, source: 'proceedWithAcceptCall' });
+        awaitingLiveKitStartRef.current = { callId: numericCallId, enableVideo: isVideoCall };
       }
-
-      await reconcileConnectedPeers(activeCallRef.current || connectedCall);
     } catch (err) {
       console.error("Failed to accept call", err);
+    } finally {
+      if (acceptInProgressCallIdRef.current === numericCallId) {
+        acceptInProgressCallIdRef.current = null;
+      }
     }
   };
 
   const handleAcceptCall = async () => {
     if (!activeCall) return;
+    if (liveKitRoomRef.current) {
+      void tryStartRoomAudio(liveKitRoomRef.current);
+    }
     proceedWithAcceptCall();
   };
 
@@ -2541,12 +2703,27 @@ export default function Chats({
     try {
       const nextMuted = !isMutedRef.current;
       setIsMuted(nextMuted);
-      
-      const stream = localStreamRef.current || localStream;
-      if (stream) {
-        stream.getAudioTracks().forEach(track => {
-          track.enabled = !nextMuted;
-        });
+
+      if (liveKitRoomRef.current && liveKitRoomRef.current.state === ConnectionState.Connected) {
+        const room = liveKitRoomRef.current;
+        if (isAudioPlaybackBlocked || !room.canPlaybackAudio) {
+          void tryStartRoomAudio(room).then((allowed) => setIsAudioPlaybackBlocked(!allowed));
+        }
+        const verification = await ensureLiveKitLocalTracks(
+          room,
+          {
+            enableMic: !nextMuted,
+            enableVideo: isCameraEnabledRef.current,
+          },
+          'toggle-mic'
+        );
+        if (!nextMuted && !verification.micPublished && verification.micError) {
+          setIsMuted(true);
+          triggerToast(`Microphone unavailable: ${verification.micError}`);
+          return;
+        }
+      } else {
+        logLK('warn', 'Mic toggle queued while LiveKit room is not yet connected', { nextMuted });
       }
       
       const currentUid = getCurrentPersonId();
@@ -2565,7 +2742,7 @@ export default function Chats({
         IsSharing: isScreenSharingRef.current
       });
     } catch (err) {
-      console.warn("Failed to toggle microphone", err);
+      logLK('warn', 'Failed to toggle microphone', { error: (err as any)?.message || String(err) });
     }
   };
 
@@ -2573,62 +2750,37 @@ export default function Chats({
     if (!activeCall) return;
     try {
       const nextCam = !isCameraEnabledRef.current;
+      let effectiveCam = nextCam;
       setIsCameraEnabled(nextCam);
-      
-      let streamToUse = localStreamRef.current || localStream;
-      let addedNewTrack = false;
-      if (nextCam && (!streamToUse || streamToUse.getVideoTracks().length === 0)) {
-        if (streamToUse) {
-          try {
-            const vidStream = await navigator.mediaDevices.getUserMedia({
-              video: { width: 640, height: 480, facingMode: 'user' }
-            });
-            const newVidTrack = vidStream.getVideoTracks()[0];
-            if (newVidTrack) {
-              streamToUse.addTrack(newVidTrack);
-              const updatedStream = new MediaStream(streamToUse.getTracks());
-              localStreamRef.current = updatedStream;
-              setLocalStream(updatedStream);
-              streamToUse = updatedStream;
-              addedNewTrack = true;
-            }
-          } catch (camErr) {
-            console.warn("Failed to enable camera track:", camErr);
-            setIsCameraEnabled(false);
-            return;
-          }
-        } else {
-          const newStream = await startLocalStream(true);
-          if (newStream) {
-            streamToUse = newStream;
-            addedNewTrack = true;
+
+      if (liveKitRoomRef.current && liveKitRoomRef.current.state === ConnectionState.Connected) {
+        const room = liveKitRoomRef.current;
+        const verification = await ensureLiveKitLocalTracks(
+          room,
+          {
+            enableMic: !isMutedRef.current,
+            enableVideo: nextCam,
+          },
+          'toggle-camera'
+        );
+        if (nextCam && !verification.camPublished) {
+          effectiveCam = false;
+          setIsCameraEnabled(false);
+          if (verification.camError) {
+            triggerToast(`Camera unavailable: ${verification.camError}`);
           }
         }
-      } else if (streamToUse) {
-        streamToUse.getVideoTracks().forEach(track => {
-          track.enabled = nextCam;
-        });
-      }
-      
-      if (streamToUse && !isScreenSharingRef.current) {
-        const videoTrack = streamToUse.getVideoTracks()[0];
-        if (videoTrack) {
-          for (const [pIdStr, pc] of (Object.entries(peerConnectionsRef.current) as [string, RTCPeerConnection][])) {
-            const pId = Number(pIdStr);
-            const senders = pc.getSenders();
-            const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => !s.track && pc.getTransceivers().some(t => t.sender === s && t.receiver.track?.kind === 'video'));
-            if (videoSender) {
-              await videoSender.replaceTrack(videoTrack).catch(err => console.warn("replaceTrack failed", err));
-            } else if (addedNewTrack || !senders.some(s => s.track === videoTrack)) {
-              try {
-                pc.addTrack(videoTrack, streamToUse);
-                await sendOfferToPartner(pId, pc);
-              } catch (e) {
-                console.warn("addTrack/renegotiate failed", e);
-              }
-            }
-          }
+        const lkStream = buildStreamFromParticipant(room.localParticipant);
+        const primaryLocal = selectParticipantPrimaryTracks(room.localParticipant);
+        localStreamRef.current = lkStream;
+        setLocalStream(lkStream);
+        setLocalVideoTrack(primaryLocal.videoTrack);
+        if (localVideoRef.current && !primaryLocal.videoTrack) {
+          localVideoRef.current.srcObject = lkStream;
+          if (lkStream) localVideoRef.current.play().catch(() => {});
         }
+      } else {
+        logLK('warn', 'Camera toggle queued while LiveKit room is not yet connected', { nextCam });
       }
       
       const currentUid = getCurrentPersonId();
@@ -2637,59 +2789,38 @@ export default function Chats({
         chatId: parseInt(activeCall.chatId || activeCall.ChatId),
         personId: currentUid,
         isMuted: isMutedRef.current,
-        isCameraEnabled: nextCam,
+        isCameraEnabled: effectiveCam,
         isSharing: isScreenSharingRef.current,
         CallId: Number(activeCall.id || activeCall.Id), 
         ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
         PersonId: currentUid,
         IsMuted: isMutedRef.current,
-        IsCameraEnabled: nextCam,
+        IsCameraEnabled: effectiveCam,
         IsSharing: isScreenSharingRef.current
       });
     } catch (err) {
-      console.warn("Failed to toggle camera", err);
+      logLK('warn', 'Failed to toggle camera', { error: (err as any)?.message || String(err) });
     }
   };
 
   const stopScreenShareAndRestore = async () => {
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(track => track.stop());
-      screenStreamRef.current = null;
+    if (liveKitRoomRef.current && liveKitRoomRef.current.state === ConnectionState.Connected) {
+      logLK('info', 'Unpublishing LiveKit screen share track');
+      await liveKitRoomRef.current.localParticipant.setScreenShareEnabled(false).catch((e) => {
+        logLK('warn', 'Failed to stop LiveKit screen share', { error: (e as any)?.message || String(e) });
+      });
+      const lkStream = buildStreamFromParticipant(liveKitRoomRef.current.localParticipant);
+      const primaryLocal = selectParticipantPrimaryTracks(liveKitRoomRef.current.localParticipant);
+      localStreamRef.current = lkStream;
+      setLocalStream(lkStream);
+      setLocalVideoTrack(primaryLocal.videoTrack);
+      if (localVideoRef.current && !primaryLocal.videoTrack) {
+        localVideoRef.current.srcObject = lkStream;
+      }
     }
 
     setIsScreenSharing(false);
     triggerToast("Screen Sharing Stopped");
-
-    const currentLocalStream = localStreamRef.current || localStream;
-    let restoreTrack: MediaStreamTrack | null = originalVideoTrackRef.current;
-    if (!restoreTrack || restoreTrack.readyState === 'ended') {
-      if (currentLocalStream && currentLocalStream.getVideoTracks().length > 0) {
-        restoreTrack = currentLocalStream.getVideoTracks()[0];
-      }
-    }
-
-    if (restoreTrack && restoreTrack.readyState !== 'ended') {
-      restoreTrack.enabled = isCameraEnabledRef.current;
-      for (const pc of Object.values(peerConnectionsRef.current) as RTCPeerConnection[]) {
-        const senders = pc.getSenders();
-        const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => !s.track && pc.getTransceivers().some(t => t.sender === s && t.receiver.track?.kind === 'video'));
-        if (videoSender) {
-          await videoSender.replaceTrack(restoreTrack).catch(err => console.warn("replaceTrack restore camera failed", err));
-        }
-      }
-    } else {
-      for (const pc of Object.values(peerConnectionsRef.current) as RTCPeerConnection[]) {
-        const senders = pc.getSenders();
-        const videoSender = senders.find(s => s.track && s.track.kind === 'video');
-        if (videoSender) {
-          await videoSender.replaceTrack(null).catch(() => {});
-        }
-      }
-    }
-    if (localVideoRef.current && currentLocalStream) {
-      localVideoRef.current.srcObject = currentLocalStream;
-    }
-    originalVideoTrackRef.current = null;
 
     if (activeCallRef.current) {
       const currentUid = getCurrentPersonId();
@@ -2718,64 +2849,43 @@ export default function Chats({
         return;
       }
 
-      let screenStream: MediaStream | null = null;
-      try {
-        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        screenStreamRef.current = screenStream;
-      } catch (err) {
-        console.warn("Screen share permission denied or cancelled", err);
-        setIsScreenSharing(false);
+      if (!liveKitRoomRef.current || liveKitRoomRef.current.state !== ConnectionState.Connected) {
+        logLK('warn', 'Cannot start screen share: LiveKit room is not connected');
+        triggerToast("Connecting to call room… please try again.");
         return;
       }
 
-      const screenTrack = screenStream.getVideoTracks()[0];
-      if (screenTrack) {
-        const currentLocalStream = localStreamRef.current || localStream;
-        if (currentLocalStream && currentLocalStream.getVideoTracks().length > 0) {
-          originalVideoTrackRef.current = currentLocalStream.getVideoTracks()[0];
-        }
-
+      try {
+        logLK('info', 'Publishing LiveKit screen share track');
+        await liveKitRoomRef.current.localParticipant.setScreenShareEnabled(true);
         setIsScreenSharing(true);
+        const lkStream = buildStreamFromParticipant(liveKitRoomRef.current.localParticipant);
+        const primaryLocal = selectParticipantPrimaryTracks(liveKitRoomRef.current.localParticipant);
+        localStreamRef.current = lkStream;
+        setLocalStream(lkStream);
+        setLocalVideoTrack(primaryLocal.videoTrack);
         triggerToast("Screen Sharing Active");
-
-        for (const [pIdStr, pc] of (Object.entries(peerConnectionsRef.current) as [string, RTCPeerConnection][])) {
-          const pId = Number(pIdStr);
-          const senders = pc.getSenders();
-          const videoSender = senders.find(s => s.track && s.track.kind === 'video') || senders.find(s => !s.track && pc.getTransceivers().some(t => t.sender === s && t.receiver.track?.kind === 'video'));
-          if (videoSender) {
-            await videoSender.replaceTrack(screenTrack).catch(err => console.warn("replaceTrack screen failed", err));
-          } else {
-            try {
-              pc.addTrack(screenTrack, screenStream);
-              await sendOfferToPartner(pId, pc);
-            } catch (e) {
-              console.warn("addTrack/renegotiate screen failed", e);
-            }
-          }
-        }
-
-        screenTrack.onended = async () => {
-          await stopScreenShareAndRestore();
-        };
-
         const currentUid = getCurrentPersonId();
-        await invokeCallHub("ToggleCallItems", { 
-          callId: Number(activeCall.id || activeCall.Id), 
+        await invokeCallHub("ToggleCallItems", {
+          callId: Number(activeCall.id || activeCall.Id),
           chatId: parseInt(activeCall.chatId || activeCall.ChatId),
           personId: currentUid,
           isMuted: isMutedRef.current,
           isCameraEnabled: isCameraEnabledRef.current,
           isSharing: true,
-          CallId: Number(activeCall.id || activeCall.Id), 
+          CallId: Number(activeCall.id || activeCall.Id),
           ChatId: parseInt(activeCall.chatId || activeCall.ChatId),
           PersonId: currentUid,
           IsMuted: isMutedRef.current,
           IsCameraEnabled: isCameraEnabledRef.current,
           IsSharing: true
         });
+      } catch (err) {
+        logLK('warn', 'LiveKit screen share denied or failed', { error: (err as any)?.message || String(err) });
+        setIsScreenSharing(false);
       }
     } catch (err) {
-      console.warn("Failed to toggle screen sharing", err);
+      logLK('warn', 'Failed to toggle screen sharing', { error: (err as any)?.message || String(err) });
     }
   };
 
@@ -2995,36 +3105,20 @@ export default function Chats({
     };
   }, []);
 
-  // Send active chat room joining update when user switches active chat
+  // Send active chat room joining update only if this chat has not already been joined since login
   useEffect(() => {
     if (activeChat && activeChat.id) {
       const numericId = parseInt(activeChat.id);
-      if (!isNaN(numericId)) {
+      if (!isNaN(numericId) && shouldCallJoinChatRest(numericId)) {
         joinChatRoom(numericId).catch(err => {
+          unmarkJoinChatRest(numericId);
           console.warn("Join Chat API returned error:", err.message);
         });
       }
 
-      // Invoke SignalR JoinChat on open
-      const joinHub = async () => {
-        try {
-          if (String(homeSecurityHubConnection.state) === 'Connected') {
-            await homeSecurityHubConnection.invoke("JoinChat", Number(activeChat.id));
-            console.log(`JoinChat invoked for room ${activeChat.id}`);
-          } else {
-            console.log(`Connection state is: ${homeSecurityHubConnection.state}, waiting or auto-started`);
-            // Attempt starts if disconnected
-            await startHomeSecurityHub();
-            if (String(homeSecurityHubConnection.state) === 'Connected') {
-              await homeSecurityHubConnection.invoke("JoinChat", Number(activeChat.id));
-              console.log(`JoinChat successfully invoked after start for ${activeChat.id}`);
-            }
-          }
-        } catch (e: any) {
-          console.warn(`Could not invoke JoinHub for room ${activeChat.id}:`, e.message);
-        }
-      };
-      joinHub();
+      if (!isNaN(numericId) && !hasJoinedSignalRChat(numericId)) {
+        void joinSignalRChatOnce(numericId);
+      }
     }
   }, [activeChat?.id]);
 
@@ -4029,6 +4123,10 @@ export default function Chats({
         saveData(STORES.CHATS, mapped).catch(() => {});
         return [mapped, ...prev];
       });
+      const parsedId = Number(chatIdStr);
+      if (!isNaN(parsedId)) {
+        void joinSignalRChatOnce(parsedId, { force: true });
+      }
     };
 
     const handleGroupChatUpdated = (chat: any) => {
@@ -4070,6 +4168,7 @@ export default function Chats({
     const handleChatDeleted = (pkg: any) => {
       if (!pkg) return;
       const chatIdStr = (pkg.chatId || pkg.ChatId).toString();
+      markChatUnjoined(Number(chatIdStr));
       setLocalChatList(prev => prev.filter(c => c.id !== chatIdStr));
       const currentActive = activeChatRef.current;
       if (currentActive && currentActive.id === chatIdStr) {
@@ -4082,6 +4181,16 @@ export default function Chats({
       const list = Array.isArray(pkg) ? pkg : [pkg];
       if (list.length === 0) return;
       const chatIdStr = (list[0].chatId || list[0].ChatId).toString();
+      const myPersonId = Number(currentUserIdRef.current || getCurrentPersonId());
+      const wasCurrentUserAdded = myPersonId > 0 && list.some(
+        (item: any) => Number(item?.personId ?? item?.PersonId) === myPersonId
+      );
+      if (wasCurrentUserAdded) {
+        const parsedId = Number(chatIdStr);
+        if (!isNaN(parsedId)) {
+          void joinSignalRChatOnce(parsedId, { force: true });
+        }
+      }
 
       const updateList = (participants: any[]) => {
         const existing = participants || [];
@@ -4126,6 +4235,10 @@ export default function Chats({
       const chatIdStr = (pkg.chatId || pkg.ChatId).toString();
       const pid = pkg.personId || pkg.PersonId;
       if (!chatIdStr || !pid) return;
+      const myPersonId = Number(currentUserIdRef.current || getCurrentPersonId());
+      if (myPersonId > 0 && Number(pid) === myPersonId) {
+        markChatUnjoined(Number(chatIdStr));
+      }
 
       const removePid = (participants: any[]) => {
         return (participants || []).filter(p => p.personId !== pid);
@@ -4280,13 +4393,6 @@ export default function Chats({
       if (eventName === "GroupChatCreated" || eventName === "ChatCreated") {
         if (payload) {
           handleChatCreated(payload);
-          const chatId = payload.id ?? payload.Id;
-          const parsedId = Number(chatId);
-          if (!isNaN(parsedId)) {
-            homeSecurityHubConnection.invoke("JoinChat", parsedId)
-              .then(() => console.log(`[SignalR] Joined newly created chat: ${parsedId}`))
-              .catch(err => console.warn(`[SignalR] Failed to join newly created chat ${parsedId}:`, err));
-          }
         }
       } else if (eventName === "MessagesRead") {
         handleMessagesRead(payload);
@@ -4296,9 +4402,18 @@ export default function Chats({
         const callDto = payload;
         console.log("[SignalR Event: UpdateChat] IncomingCall received:", callDto);
         if (callDto) {
+          const incomingId = Number(callDto.id || callDto.Id || 0);
+          if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+            updateCallInLogs(callDto);
+            return;
+          }
           const currentUid = getCurrentPersonId();
           const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
           ensureChatGroupJoined(callDto.chatId || callDto.ChatId);
+          if (idleResetTimerRef.current) {
+            clearTimeout(idleResetTimerRef.current);
+            idleResetTimerRef.current = null;
+          }
           if (!isCaller) {
             setIncomingCall(callDto);
             setActiveCall(callDto);
@@ -4311,6 +4426,7 @@ export default function Chats({
               setCallState('ringing_outgoing');
             }
           }
+          markCallConfirmedBySignalR(callDto);
           updateCallInLogs(callDto);
         }
       } else if (eventName === "CallAccepted") {
@@ -4321,12 +4437,20 @@ export default function Chats({
           const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
           const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
           const incomingId = Number(callDto.id || callDto.Id || 0);
+          if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+            updateCallInLogs(callDto);
+            return;
+          }
           if (activeId && incomingId && activeId !== incomingId) {
             updateCallInLogs(callDto);
             return;
           }
+          if (!activeId && !isCaller && (callStateRef.current === 'idle' || callStateRef.current === 'disconnected')) {
+            updateCallInLogs(callDto);
+            return;
+          }
           const wasAlreadyConnected = callStateRef.current === 'connected';
-          setActiveCall(callDto);
+          setActiveCall((prev: any) => mergeIncomingCallState(prev, callDto));
           setCallState('connected');
           if (!wasAlreadyConnected) {
             stopRinging();
@@ -4353,19 +4477,46 @@ export default function Chats({
               });
             }
           }
+          markCallConfirmedBySignalR(callDto);
           setTimeout(() => {
-            reconcileConnectedPeers(activeCallRef.current || callDto);
+            const cDto = activeCallRef.current || callDto;
+            const cId = Number(cDto?.id || cDto?.Id || incomingId || 0);
+            if (cId <= 0 || endedCallIdsRef.current.has(cId) || acceptInProgressCallIdRef.current === cId) return;
+            const isVid = isVideoCallFlag(cDto);
+            if (!liveKitRoomRef.current && !liveKitConnectingRef.current && liveKitCallIdRef.current === null && signalRConfirmedCallIdsRef.current.has(cId)) {
+              void joinLiveKitForCall(cDto, isVid);
+            } else if (liveKitRoomRef.current) {
+              void syncLiveKitParticipants(cId);
+            }
           }, 200);
           updateCallInLogs(callDto);
         }
       } else if (eventName === "CallParticipantJoined" || eventName === "CallParticipantConnected") {
         const callDto = payload;
-        console.log("[SignalR Event: UpdateChat] CallParticipantJoined received:", callDto);
+        logLK('info', `SignalR ${eventName} received`, { callId: callDto?.id || callDto?.Id });
         if (callDto) {
-          setActiveCall(callDto);
+          const incomingId = Number(callDto.id || callDto.Id || 0);
+          if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+            updateCallInLogs(callDto);
+            return;
+          }
+          const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+          if (activeId && incomingId && activeId !== incomingId) {
+            updateCallInLogs(callDto);
+            return;
+          }
+          setActiveCall((prev: any) => mergeIncomingCallState(prev, callDto));
+          markCallConfirmedBySignalR(callDto);
           updateCallInLogs(callDto);
           setTimeout(() => {
-            reconcileConnectedPeers(activeCallRef.current || callDto);
+            const cId = Number(callDto.id || callDto.Id || activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+            if (cId <= 0 || endedCallIdsRef.current.has(cId) || acceptInProgressCallIdRef.current === cId) return;
+            if (liveKitRoomRef.current) {
+              void syncLiveKitParticipants(cId);
+            } else if (!liveKitConnectingRef.current && liveKitCallIdRef.current === null && signalRConfirmedCallIdsRef.current.has(cId)) {
+              const isVid = isVideoCallFlag(activeCallRef.current || callDto);
+              void joinLiveKitForCall(activeCallRef.current || callDto, isVid);
+            }
           }, 200);
         }
       } else if (eventName === "CallParticipantLeft" || eventName === "ParticipantLeft") {
@@ -4377,6 +4528,12 @@ export default function Chats({
         const rejectDto = payload;
         console.log("[SignalR Event: UpdateChat] CallRejected received:", rejectDto);
         if (rejectDto) {
+          const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+          const rejectCallId = Number(rejectDto.callId || rejectDto.CallId || rejectDto.id || rejectDto.Id || 0);
+          if (activeId && rejectCallId && activeId !== rejectCallId) {
+            updateCallInLogs(rejectDto);
+            return;
+          }
           const personId = rejectDto.personId || rejectDto.PersonId;
           const callStatus = rejectDto.callStatus || rejectDto.CallStatus || rejectDto.status || rejectDto.Status;
           const savedCall = activeCallRef.current;
@@ -4404,15 +4561,29 @@ export default function Chats({
         }
       } else if (eventName === "CallEnded") {
         console.log("[SignalR Event: UpdateChat] CallEnded received");
+        const callDto = payload;
+        const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+        const endedId = Number(callDto?.id || callDto?.Id || callDto?.callId || callDto?.CallId || 0);
+        if (activeId && endedId && activeId !== endedId) {
+          endedCallIdsRef.current.add(endedId);
+          updateCallInLogs(callDto);
+          return;
+        }
         const savedCall = activeCallRef.current;
         cleanupActiveCall();
-        const callDto = payload;
         updateCallInLogs(callDto || savedCall, savedCall);
       } else if (eventName === "CallTimedOut") {
         console.log("[SignalR Event: UpdateChat] CallTimedOut received");
+        const callDto = payload;
+        const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+        const timedOutId = Number(callDto?.id || callDto?.Id || callDto?.callId || callDto?.CallId || 0);
+        if (activeId && timedOutId && activeId !== timedOutId) {
+          endedCallIdsRef.current.add(timedOutId);
+          updateCallInLogs(callDto);
+          return;
+        }
         const savedCall = activeCallRef.current;
         cleanupActiveCall();
-        const callDto = payload;
         updateCallInLogs(callDto || savedCall, savedCall);
       } else if (eventName === "ToggleCallItems" || eventName === "CallItemsToggled") {
         handleToggleCallItemsWrapped(payload);
@@ -4426,9 +4597,18 @@ export default function Chats({
       console.log("[HOME_SIGNALR_EVENT: IncomingCall Direct]", payload);
       const callDto = extractPayload(payload);
       if (!callDto) return;
+      const incomingId = Number(callDto.id || callDto.Id || 0);
+      if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+        updateCallInLogs(callDto);
+        return;
+      }
       const currentUid = getCurrentPersonId();
       const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
       ensureChatGroupJoined(callDto.chatId || callDto.ChatId);
+      if (idleResetTimerRef.current) {
+        clearTimeout(idleResetTimerRef.current);
+        idleResetTimerRef.current = null;
+      }
       if (!isCaller) {
         setIncomingCall(callDto);
         setActiveCall(callDto);
@@ -4441,6 +4621,7 @@ export default function Chats({
           setCallState('ringing_outgoing');
         }
       }
+      markCallConfirmedBySignalR(callDto);
       updateCallInLogs(callDto);
     };
 
@@ -4452,16 +4633,20 @@ export default function Chats({
       const isCaller = Number(callDto.callerPersonId || callDto.CallerPersonId) === currentUid;
       const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
       const incomingId = Number(callDto.id || callDto.Id || 0);
+      if (incomingId > 0 && endedCallIdsRef.current.has(incomingId)) {
+        updateCallInLogs(callDto);
+        return;
+      }
       if (activeId && incomingId && activeId !== incomingId) {
         updateCallInLogs(callDto);
         return;
       }
-      if (!activeId && !isCaller && callStateRef.current === 'idle') {
+      if (!activeId && !isCaller && (callStateRef.current === 'idle' || callStateRef.current === 'disconnected')) {
         updateCallInLogs(callDto);
         return;
       }
       const wasAlreadyConnected = callStateRef.current === 'connected';
-      setActiveCall(callDto);
+      setActiveCall((prev: any) => mergeIncomingCallState(prev, callDto));
       setCallState('connected');
       if (!wasAlreadyConnected) {
         stopRinging();
@@ -4488,8 +4673,17 @@ export default function Chats({
           });
         }
       }
+      markCallConfirmedBySignalR(callDto);
       setTimeout(() => {
-        reconcileConnectedPeers(activeCallRef.current || callDto);
+        const cDto = activeCallRef.current || callDto;
+        const cId = Number(cDto?.id || cDto?.Id || incomingId || 0);
+        if (cId <= 0 || endedCallIdsRef.current.has(cId) || acceptInProgressCallIdRef.current === cId) return;
+        const isVid = isVideoCallFlag(cDto);
+        if (!liveKitRoomRef.current && !liveKitConnectingRef.current && liveKitCallIdRef.current === null && signalRConfirmedCallIdsRef.current.has(cId)) {
+          void joinLiveKitForCall(cDto, isVid);
+        } else if (liveKitRoomRef.current) {
+          void syncLiveKitParticipants(cId);
+        }
       }, 200);
       updateCallInLogs(callDto);
     };
@@ -4504,23 +4698,22 @@ export default function Chats({
       const currentStatus = callDto.status !== undefined ? callDto.status : callDto.Status;
       const savedCall = activeCallRef.current;
 
-      // Clean up individual peer connection and remote stream for the left participant
+      // Clean up remote media elements for the participant who left
       if (leftPersonId) {
-        closeSinglePeerConnection(Number(leftPersonId));
+        cleanupRemoteParticipantMedia(Number(leftPersonId));
       }
 
-      // If current user is the one who left, or if call ended globally
+      // Only tear down the call if the current user left or the backend explicitly marked the call Ended
       if ((leftPersonId && Number(leftPersonId) === currentUserId) || currentStatus === 3 || currentStatus === 'Ended') {
         cleanupActiveCall();
         updateCallInLogs(callDto, savedCall);
         return;
       }
 
-      // Update activeCall state by filtering out the left participant from ongoing call
+      // Keep the call active for remaining participants; filter out only the participant who left
       setActiveCall((prev: any) => {
         if (!prev) return null;
 
-        const isGroup = prev.isGroup || prev.IsGroup || callDto.isGroup || callDto.IsGroup;
         const incomingList = callDto.participants || callDto.Participants || [];
         const existingList = prev.participants || prev.Participants || [];
         const baseList = incomingList.length > 0 ? incomingList : existingList;
@@ -4532,16 +4725,6 @@ export default function Chats({
           if (pStatus === 2 || pStatus === 'Left' || pStatus === 'Rejected' || pStatus === 'Disconnected') return false;
           return true;
         });
-
-        const activeOthers = updatedParticipants.filter((p: any) => {
-          const pId = p.personId || p.PersonId || p.id || p.Id;
-          return Number(pId) !== currentUserId;
-        });
-
-        if (activeOthers.length === 0) {
-          cleanupActiveCall();
-          return null;
-        }
 
         return {
           ...prev,
@@ -4558,6 +4741,12 @@ export default function Chats({
       console.log("[HOME_SIGNALR_EVENT: CallRejected Direct]", payload);
       const rejectDto = extractPayload(payload);
       if (!rejectDto) return;
+      const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+      const rejectCallId = Number(rejectDto.callId || rejectDto.CallId || rejectDto.id || rejectDto.Id || 0);
+      if (activeId && rejectCallId && activeId !== rejectCallId) {
+        updateCallInLogs(rejectDto);
+        return;
+      }
       const personId = rejectDto.personId || rejectDto.PersonId;
       const callStatus = rejectDto.callStatus || rejectDto.CallStatus || rejectDto.status || rejectDto.Status;
       const savedCall = activeCallRef.current;
@@ -4586,17 +4775,31 @@ export default function Chats({
 
     const handleCallEndedDirect = (payload: any) => {
       console.log("[HOME_SIGNALR_EVENT: CallEnded Direct]", payload);
+      const callDto = extractPayload(payload);
+      const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+      const endedId = Number(callDto?.id || callDto?.Id || callDto?.callId || callDto?.CallId || 0);
+      if (activeId && endedId && activeId !== endedId) {
+        endedCallIdsRef.current.add(endedId);
+        updateCallInLogs(callDto);
+        return;
+      }
       const savedCall = activeCallRef.current;
       cleanupActiveCall();
-      const callDto = extractPayload(payload);
       updateCallInLogs(callDto || savedCall, savedCall);
     };
 
     const handleCallTimedOutDirect = (payload: any) => {
       console.log("[HOME_SIGNALR_EVENT: CallTimedOut Direct]", payload);
+      const callDto = extractPayload(payload);
+      const activeId = Number(activeCallRef.current?.id || activeCallRef.current?.Id || 0);
+      const timedOutId = Number(callDto?.id || callDto?.Id || callDto?.callId || callDto?.CallId || 0);
+      if (activeId && timedOutId && activeId !== timedOutId) {
+        endedCallIdsRef.current.add(timedOutId);
+        updateCallInLogs(callDto);
+        return;
+      }
       const savedCall = activeCallRef.current;
       cleanupActiveCall();
-      const callDto = extractPayload(payload);
       updateCallInLogs(callDto || savedCall, savedCall);
     };
     const handleUserOnlineWrapped = (...args: any[]) => {
@@ -4611,15 +4814,6 @@ export default function Chats({
       }
     };
 
-    const handleOfferWrapped = (dto: any) => {
-      handleOffer(extractPayload(dto));
-    };
-    const handleAnswerWrapped = (dto: any) => {
-      handleAnswer(extractPayload(dto));
-    };
-    const handleIceCandidateWrapped = (dto: any) => {
-      handleIceCandidate(extractPayload(dto));
-    };
     const handleToggleCallItemsWrapped = (dto: any) => {
       const payload = extractPayload(dto);
       const personId = payload.personId || payload.PersonId || payload.personIdToggled || 0;
@@ -4628,24 +4822,43 @@ export default function Chats({
       const isSharing = payload.isSharing !== undefined ? payload.isSharing : payload.IsSharing;
       console.log(`[SignalR Event] Call items toggled by ${personId}: Muted=${isMuted}, Camera=${isCameraEnabled}, Sharing=${isSharing}`);
       
-      if (Number(personId) === Number(currentUserIdRef.current)) {
-        setIsMuted(isMuted);
-        setIsCameraEnabled(isCameraEnabled);
-        setIsScreenSharing(isSharing);
+      // Only sync local UI state from SignalR echoes when LiveKit isn't actively connected (avoids stale race flip-flops)
+      if (
+        Number(personId) === Number(currentUserIdRef.current) &&
+        (!liveKitRoomRef.current || liveKitRoomRef.current.state !== ConnectionState.Connected)
+      ) {
+        if (typeof isMuted === 'boolean') setIsMuted(isMuted);
+        if (typeof isCameraEnabled === 'boolean') setIsCameraEnabled(isCameraEnabled);
+        if (typeof isSharing === 'boolean') setIsScreenSharing(isSharing);
       }
 
       setActiveCall((prev: any) => {
         if (!prev) return null;
+        const room = liveKitRoomRef.current;
         const participants = (prev.participants || []).map((p: any) => {
           if (Number(p.personId || p.PersonId) === Number(personId)) {
+            let effMuted = typeof isMuted === 'boolean' ? isMuted : p.isMuted;
+            let effCam = typeof isCameraEnabled === 'boolean' ? isCameraEnabled : p.isCameraEnabled;
+            let effShare = typeof isSharing === 'boolean' ? isSharing : p.isSharing;
+            // LiveKit's actual published track state is authoritative for connected remote peers
+            if (room && room.state === ConnectionState.Connected && Number(personId) !== Number(currentUserIdRef.current)) {
+              room.remoteParticipants.forEach((rp) => {
+                if (getStablePersonIdForIdentity(rp.identity) === Number(personId)) {
+                  const st = getParticipantMediaState(rp);
+                  if (st.hasSubscribedAudio) effMuted = st.isMuted;
+                  if (st.hasSubscribedVideo) effCam = st.isCameraEnabled;
+                  if (st.isSharing) effShare = true;
+                }
+              });
+            }
             return { 
               ...p, 
-              isMuted, 
-              isCameraEnabled, 
-              isSharing,
-              IsMuted: isMuted,
-              IsCameraEnabled: isCameraEnabled,
-              IsSharing: isSharing
+              isMuted: effMuted, 
+              isCameraEnabled: effCam, 
+              isSharing: effShare,
+              IsMuted: effMuted,
+              IsCameraEnabled: effCam,
+              IsSharing: effShare
             };
           }
           return p;
@@ -4679,12 +4892,6 @@ export default function Chats({
     homeSecurityHubConnection.on("CallEnded", handleCallEndedDirect);
     homeSecurityHubConnection.on("CallTimedOut", handleCallTimedOutDirect);
     homeSecurityHubConnection.on("UserOnline", handleUserOnlineWrapped);
-    homeSecurityHubConnection.on("Offer", handleOfferWrapped);
-    homeSecurityHubConnection.on("ReceiveOffer", handleOfferWrapped);
-    homeSecurityHubConnection.on("Answer", handleAnswerWrapped);
-    homeSecurityHubConnection.on("ReceiveAnswer", handleAnswerWrapped);
-    homeSecurityHubConnection.on("IceCandidate", handleIceCandidateWrapped);
-    homeSecurityHubConnection.on("ReceiveIceCandidate", handleIceCandidateWrapped);
     homeSecurityHubConnection.on("ToggleCallItems", handleToggleCallItemsWrapped);
     homeSecurityHubConnection.on("CallItemsToggled", handleToggleCallItemsWrapped);
 
@@ -4712,12 +4919,6 @@ export default function Chats({
       homeSecurityHubConnection.off("CallEnded", handleCallEndedDirect);
       homeSecurityHubConnection.off("CallTimedOut", handleCallTimedOutDirect);
       homeSecurityHubConnection.off("UserOnline", handleUserOnlineWrapped);
-      homeSecurityHubConnection.off("Offer", handleOfferWrapped);
-      homeSecurityHubConnection.off("ReceiveOffer", handleOfferWrapped);
-      homeSecurityHubConnection.off("Answer", handleAnswerWrapped);
-      homeSecurityHubConnection.off("ReceiveAnswer", handleAnswerWrapped);
-      homeSecurityHubConnection.off("IceCandidate", handleIceCandidateWrapped);
-      homeSecurityHubConnection.off("ReceiveIceCandidate", handleIceCandidateWrapped);
       homeSecurityHubConnection.off("ToggleCallItems", handleToggleCallItemsWrapped);
       homeSecurityHubConnection.off("CallItemsToggled", handleToggleCallItemsWrapped);
       cleanupActiveCall();
@@ -5080,19 +5281,14 @@ export default function Chats({
     };
   }, []);
 
-  // Automatically join all chat rooms on the SignalR connection as soon as they are loaded
+  // Automatically join each chat room once after login; never re-join already-joined chats on list updates
   useEffect(() => {
     const joinAllActiveChats = async () => {
       if (localChatList.length > 0 && String(homeSecurityHubConnection.state) === 'Connected') {
         for (const chat of localChatList) {
-          try {
-            const parsedId = parseInt(chat.id);
-            if (!isNaN(parsedId)) {
-              await homeSecurityHubConnection.invoke("JoinChat", parsedId);
-              console.log(`[SignalR] Auto-joined chat room: ${parsedId}`);
-            }
-          } catch (err: any) {
-            console.warn(`[SignalR] Failed to auto-join chat room ${chat.id}:`, err.message);
+          const parsedId = parseInt(chat.id);
+          if (!isNaN(parsedId) && !hasJoinedSignalRChat(parsedId)) {
+            await joinSignalRChatOnce(parsedId);
           }
         }
       }
@@ -7353,7 +7549,7 @@ export default function Chats({
             initial={{ opacity: 0, x: -10 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -10 }}
-            className="flex flex-col h-full w-full relative pb-0"
+            className="flex flex-col h-full w-full relative pb-0 bg-white dark:bg-zinc-950"
           >
             <div className="px-4 pt-2 pb-2.5 bg-white dark:bg-zinc-950 border-b border-zinc-100 dark:border-zinc-900 shrink-0">
               {isSearchChatsOpen ? (
@@ -7490,7 +7686,7 @@ export default function Chats({
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUp}
               onMouseLeave={() => { pullStartRef.current = null; setPullDistance(0); }}
-              className="flex-1 overflow-y-auto w-full border-t border-zinc-100 touch-pan-y pb-2"
+              className="flex-1 overflow-y-auto w-full border-t border-zinc-100 dark:border-zinc-900 bg-white dark:bg-zinc-950 touch-pan-y pb-28"
             >
               {(() => {
                 if (isChatsLoading && !isRefreshing) {
@@ -7605,7 +7801,7 @@ export default function Chats({
                          console.log("Using cached/local chat data for", chat.id);
                        }
                     }}
-                    className={`group/chatrow flex items-center gap-4 p-4 border-b border-zinc-100 dark:border-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-900/60 cursor-pointer transition-colors active:bg-zinc-100 ${isPinned ? 'bg-zinc-50/70 dark:bg-zinc-900/40' : ''}`}
+                    className={`group/chatrow flex items-center gap-4 p-4 border-b border-zinc-100 dark:border-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-900 cursor-pointer transition-colors active:bg-zinc-100 dark:active:bg-zinc-800 ${isPinned ? 'bg-zinc-50 dark:bg-zinc-900' : 'bg-white dark:bg-zinc-950'}`}
                   >
                     <div className="w-10 h-10 bg-zinc-100 flex-shrink-0 flex items-center justify-center border border-black rounded-full text-black overflow-hidden">
                       {(() => {
@@ -7707,8 +7903,8 @@ export default function Chats({
               })()}
             </div>
 
-            {/* Floating Action Button: directly opens Select Contact / Message User */}
-            <div className="absolute bottom-5 right-5 z-40">
+            {/* Floating Action Button positioned above the floating BottomNav dock */}
+            <div className="absolute bottom-24 right-5 z-40">
               <button
                 type="button"
                 onClick={() => {
@@ -10743,14 +10939,79 @@ export default function Chats({
         </>
       )}
 
+      {/* Hidden audio players rendered for the entire connected call (even when minimized!) */}
+      {callState === 'connected' && activeCall && (
+        <div className="hidden" aria-hidden="true">
+          {(Object.entries(remoteStreams) as Array<[string, MediaStream]>).map(([pIdStr, stream]) => {
+            const pId = Number(pIdStr);
+            if (pId === Number(currentUserId)) return null;
+            const audioTracks = stream ? stream.getAudioTracks().filter((t) => t.readyState === 'live') : [];
+            if (audioTracks.length === 0) return null;
+            const trackKey = audioTracks.map((t) => t.id).sort().join(',');
+            let cached = remoteAudioStreamCacheRef.current[pId];
+            if (!cached || cached.key !== trackKey) {
+              cached = { key: trackKey, stream: new MediaStream(audioTracks) };
+              remoteAudioStreamCacheRef.current[pId] = cached;
+            }
+            const audioOnlyStream = cached.stream;
+            return (
+              <audio
+                key={pId}
+                ref={(el) => {
+                  if (!el) {
+                    const prevEl = remoteAudioRefs.current[pId];
+                    if (prevEl) {
+                      try {
+                        prevEl.pause();
+                        prevEl.srcObject = null;
+                      } catch {}
+                    }
+                    delete remoteAudioRefs.current[pId];
+                    return;
+                  }
+                  remoteAudioRefs.current[pId] = el;
+                  if (el.srcObject !== audioOnlyStream) {
+                    el.srcObject = audioOnlyStream;
+                    el.play()
+                      .then(() => {
+                        if (liveKitRoomRef.current?.canPlaybackAudio !== false) {
+                          setIsAudioPlaybackBlocked(false);
+                        }
+                      })
+                      .catch((err) => {
+                        if (err?.name === 'NotAllowedError') {
+                          setIsAudioPlaybackBlocked(true);
+                        }
+                      });
+                  }
+                  el.muted = isSpeakerMuted;
+                }}
+                autoPlay
+                playsInline
+              />
+            );
+          })}
+        </div>
+      )}
+
       {/* Premium Full-Screen WhatsApp-style Calling Overlay */}
       <AnimatePresence>
         {callState !== 'idle' && activeCall && !isCallMinimized && (() => {
-          const isGroupCall = Boolean(activeCall.isGroup || activeCall.IsGroup);
-          const isVideoCallType = activeCall.type === 2 || activeCall.Type === 2;
-          const hasAnyRemoteVideo = Object.values(remoteStreams).some(
-            (s: MediaStream) => s && s.getVideoTracks().some((t) => t.readyState === 'live')
-          );
+          const callChatId = activeCall.chatId || activeCall.ChatId;
+          const matchingCallChat = callChatId
+            ? localChatList.find(c => Number(c.id) === Number(callChatId))
+            : undefined;
+          const isGroupCall = matchingCallChat
+            ? Boolean(matchingCallChat.isGroup)
+            : Boolean(activeCall.isGroup || activeCall.IsGroup);
+          const isVideoCallType = isVideoCallFlag(activeCall);
+          const hasAnyRemoteVideo =
+            (Object.values(remoteVideoTracks) as Array<Track | null>).some(
+              (t) => Boolean(t && t.mediaStreamTrack?.readyState !== 'ended')
+            ) ||
+            (Object.values(remoteStreams) as MediaStream[]).some(
+              (s: MediaStream) => s && s.getVideoTracks().some((t) => t.readyState === 'live')
+            );
           const isOtherSharing = (activeCall.participants || []).some(
             (p: any) =>
               Number(p.personId || p.PersonId || p.id || p.Id) !== Number(currentUserId) &&
@@ -10758,6 +11019,9 @@ export default function Chats({
           );
           const isVideoMode = isVideoCallType || isScreenSharing || hasAnyRemoteVideo || isOtherSharing;
           const isFullScreenOneToOneVideo = callState === 'connected' && !isGroupCall && isVideoMode;
+          const isReconnecting =
+            liveKitConnectionState === ConnectionState.Reconnecting ||
+            liveKitConnectionState === ConnectionState.SignalReconnecting;
 
           return (
           <motion.div
@@ -10772,7 +11036,7 @@ export default function Chats({
                 triggerHaptic('light');
                 setIsCallMinimized(true);
               }}
-              className="absolute top-6 left-6 z-[265] p-2.5 bg-black/35 hover:bg-black/55 active:scale-95 text-white rounded-xl backdrop-blur-md transition-all border border-white/15 flex items-center justify-center cursor-pointer"
+              className="absolute top-4 left-4 z-[270] p-2.5 bg-black/40 hover:bg-black/60 active:scale-95 text-white rounded-xl backdrop-blur-md transition-all border border-white/15 flex items-center justify-center cursor-pointer"
               title="Minimize Call"
             >
               <ChevronDown size={18} />
@@ -10783,12 +11047,19 @@ export default function Chats({
               <div className="absolute inset-0 z-0 bg-gradient-to-b from-zinc-900/60 via-zinc-950 to-black pointer-events-none" />
             )}
             
-            {/* Secure end-to-end encryption tag */}
-            <div className="absolute top-6 left-0 right-0 flex justify-center z-[260] pointer-events-none">
-              <span className="bg-black/40 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-400 flex items-center gap-1.5 border border-white/10">
-                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping"></span>
-                End-To-End Encrypted
-              </span>
+            {/* Secure end-to-end encryption tag / reconnecting indicator */}
+            <div className="absolute top-4 left-0 right-0 flex justify-center z-[260] pointer-events-none">
+              {isReconnecting ? (
+                <span className="bg-amber-950/75 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-amber-300 flex items-center gap-1.5 border border-amber-500/40">
+                  <LoaderCircle size={12} className="animate-spin" />
+                  Reconnecting...
+                </span>
+              ) : (
+                <span className="bg-black/40 backdrop-blur-md px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest text-emerald-400 flex items-center gap-1.5 border border-white/10">
+                  <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping"></span>
+                  End-To-End Encrypted
+                </span>
+              )}
             </div>
 
             {/* FULL-SCREEN 1-ON-1 CONNECTED REMOTE CAMERA LAYER */}
@@ -10799,30 +11070,38 @@ export default function Chats({
               });
               const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id || 0;
               const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(partnerId));
-              const pName = personDetails?.name || personDetails?.Name || activeChat?.name || "Secure Contact";
+              const pName = personDetails?.name || personDetails?.Name || partner?.name || partner?.Name || activeChat?.name || "Secure Contact";
               const pImg = activeCall.imageUrl || activeCall.ImageUrl || personDetails?.imageUrl || personDetails?.ImageUrl || partner?.profileImageUrl || partner?.ProfileImageUrl;
-              const rStream = remoteStreams[Number(partnerId)];
+              const rTrack =
+                remoteVideoTracks[Number(partnerId)] ||
+                ((Object.values(remoteVideoTracks) as Array<Track | null>).find(
+                  (t) => Boolean(t && t.mediaStreamTrack?.readyState !== 'ended')
+                ) ?? null);
+              const rStream = remoteStreams[Number(partnerId)] || (Object.values(remoteStreams) as MediaStream[])[0];
               const isParticipantCameraEnabled = partner ? (partner.isCameraEnabled !== undefined ? partner.isCameraEnabled : (partner.IsCameraEnabled !== undefined ? partner.IsCameraEnabled : true)) : true;
-              const isParticipantSharing = partner ? (partner.isSharing !== undefined ? partner.isSharing : (partner.IsSharing !== undefined ? partner.IsSharing : false)) : false;
-              const hasRemoteVideoTrack = !!(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
-              const showVideo = Boolean(rStream && (isParticipantSharing || (isParticipantCameraEnabled && hasRemoteVideoTrack)));
+              const hasRemoteVideoTrack =
+                Boolean(rTrack && rTrack.mediaStreamTrack?.readyState !== 'ended') ||
+                Boolean(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
+              const showVideo = hasRemoteVideoTrack;
               const pStatus = partner ? (partner.status !== undefined ? partner.status : partner.Status) : 1;
 
               return (
                 <>
-                  <div className="absolute inset-0 z-0 w-full h-full bg-black flex items-center justify-center overflow-hidden">
+                  <div className="fixed inset-0 z-0 w-full h-full bg-black flex items-center justify-center overflow-hidden">
                     {showVideo ? (
-                      <video
-                        ref={(el) => {
-                          if (el && el.srcObject !== rStream) {
-                            el.srcObject = rStream;
-                            el.play().catch(() => {});
-                          }
-                        }}
-                        autoPlay
-                        playsInline
-                        muted
+                      <LiveKitTrackVideo
+                        track={rTrack}
+                        fallbackStream={rStream}
+                        muted={true}
                         className="w-full h-full object-cover"
+                        videoRefCallback={(el) => {
+                          const targetKey = Number(partnerId);
+                          if (!el) {
+                            delete remoteVideoRefs.current[targetKey];
+                            return;
+                          }
+                          remoteVideoRefs.current[targetKey] = el;
+                        }}
                       />
                     ) : (
                       <div className="flex flex-col items-center text-center text-zinc-500 gap-4">
@@ -10849,37 +11128,18 @@ export default function Chats({
                       </div>
                     )}
                     {/* Top scrim for overlaid caller name & timer */}
-                    <div className="absolute top-0 left-0 right-0 h-40 bg-gradient-to-b from-black/75 via-black/30 to-transparent pointer-events-none" />
+                    <div className="absolute top-0 left-0 right-0 h-36 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none" />
                   </div>
 
-                  {/* Overlaid Partner Header + Timer */}
-                  <div className="absolute top-16 left-6 right-6 z-[260] flex items-center justify-between pointer-events-none select-none">
-                    <div className="flex items-center gap-3 pointer-events-auto">
-                      {pImg ? (
-                        <AuthImage
-                          src={pImg}
-                          alt={pName}
-                          className="w-11 h-11 rounded-full object-cover border border-white/25 shadow-lg"
-                          priority={FilePriority.NORMAL}
-                          fallback={
-                            <div className="w-11 h-11 rounded-full bg-zinc-800 border border-white/25 flex items-center justify-center font-black text-white text-base shadow-lg">
-                              {pName.charAt(0).toUpperCase()}
-                            </div>
-                          }
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-full bg-zinc-800 border border-white/25 flex items-center justify-center font-black text-white text-base shadow-lg">
-                          {pName.charAt(0).toUpperCase()}
-                        </div>
-                      )}
-                      <div className="flex flex-col items-start text-left">
-                        <h2 className="text-base font-black text-white leading-tight drop-shadow-md tracking-tight">
-                          {pName}
-                        </h2>
-                        <span className="text-zinc-200 font-mono text-xs mt-0.5 leading-none drop-shadow-md font-bold tabular-nums">
-                          {formatCallDuration(callDuration)}
-                        </span>
-                      </div>
+                  {/* Centered Partner Header + Timer (above top-left local PiP overlay) */}
+                  <div className="absolute top-12 left-16 right-16 z-[260] flex items-center justify-center pointer-events-none select-none">
+                    <div className="flex flex-col items-center text-center">
+                      <h2 className="text-base sm:text-lg font-black text-white leading-tight drop-shadow-md tracking-tight truncate max-w-[220px] sm:max-w-xs">
+                        {pName}
+                      </h2>
+                      <span className="text-zinc-200 font-mono text-xs mt-0.5 leading-none drop-shadow-md font-bold tabular-nums">
+                        {formatCallDuration(callDuration)}
+                      </span>
                     </div>
                   </div>
                 </>
@@ -10893,17 +11153,12 @@ export default function Chats({
               {callState === 'ringing_outgoing' && (
                 <div className="flex flex-col items-center text-center w-full">
                   {/* WhatsApp-style live video background if video call */}
-                  {isVideoCallType && localStream && (
+                  {isVideoCallType && (localVideoTrack || localStream) && (
                     <div className="absolute inset-0 z-0 bg-black overflow-hidden">
-                      <video
-                        ref={(el) => {
-                          if (el && el.srcObject !== localStream) {
-                            el.srcObject = localStream;
-                          }
-                        }}
-                        autoPlay
-                        playsInline
-                        muted
+                      <LiveKitTrackVideo
+                        track={localVideoTrack}
+                        fallbackStream={localStream}
+                        muted={true}
                         className="w-full h-full object-cover scale-x-[-1] opacity-60"
                       />
                       <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/80" />
@@ -11096,7 +11351,7 @@ export default function Chats({
                   {!isFullScreenOneToOneVideo && (
                     isVideoMode && isGroupCall ? (
                       <div className="w-full h-full absolute inset-0 z-0 bg-black flex items-center justify-center overflow-hidden rounded-3xl">
-                        <div className="w-full h-full flex flex-col pt-16 pb-20">
+                        <div className="w-full h-full flex flex-col pt-16 pb-28">
                           {/* Group Name Header */}
                           <div className="text-center py-4 px-4 bg-transparent border-none flex flex-col items-center shrink-0 z-10">
                             <div className="w-14 h-14 bg-zinc-800 border border-zinc-700/50 rounded-full flex items-center justify-center shadow-lg overflow-hidden mb-1.5">
@@ -11123,101 +11378,122 @@ export default function Chats({
                           </div>
                           
                           <div className="flex-1 grid grid-cols-2 gap-2 p-2 overflow-y-auto">
-                            {(activeCall.participants || []).filter((p: any) => {
-                              const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                              const pStatus = p.status !== undefined ? p.status : p.Status;
-                              return Number(pId) === Number(currentUserId) || pStatus === 1 || pStatus === "Connected";
-                            }).map((p: any) => {
-                              const pId = Number(p.personId || p.PersonId || p.id || p.Id);
-                              if (pId === Number(currentUserId)) return null;
-                              const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === pId);
-                              const pName = personDetails?.name || personDetails?.Name || `User ${pId}`;
-                              const rStream = remoteStreams[pId];
-                              const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
-                              const pStatus = p.status !== undefined ? p.status : p.Status;
-                              const isParticipantMuted = p.isMuted !== undefined ? p.isMuted : p.IsMuted;
-                              const isParticipantCameraEnabled = p.isCameraEnabled !== undefined ? p.isCameraEnabled : (p.IsCameraEnabled !== undefined ? p.IsCameraEnabled : true);
-                              const isParticipantSharing = p.isSharing !== undefined ? p.isSharing : (p.IsSharing !== undefined ? p.IsSharing : false);
-                              const hasRemoteVideoTrack = !!(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
-                              const showVideo = rStream && (isParticipantSharing || (isParticipantCameraEnabled && hasRemoteVideoTrack));
-
-                              return (
-                                <div key={pId} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden relative flex items-center justify-center min-h-[140px]">
-                                  {showVideo ? (
-                                    <video
-                                      ref={(el) => {
-                                        if (el && el.srcObject !== rStream) {
-                                          el.srcObject = rStream;
-                                          el.play().catch(() => {});
-                                        }
-                                      }}
-                                      autoPlay
-                                      playsInline
-                                      muted
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <div className="flex flex-col items-center text-center text-zinc-500 gap-2 p-4">
-                                      <div className="w-12 h-12 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden mb-1">
-                                        {pImg ? (
-                                          <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
-                                        ) : (
-                                          pName.charAt(0).toUpperCase()
-                                        )}
-                                      </div>
-                                      <p className="text-[10px] font-bold text-white truncate max-w-[120px]">{pName}</p>
-                                      <span className="text-[8px] uppercase tracking-widest text-zinc-400 font-bold">
-                                        {!isParticipantCameraEnabled ? "Camera Off" : (pStatus === 0 || pStatus === "Ringing" ? "Calling..." : pStatus === 1 || pStatus === "Connected" ? "Connecting video..." : "Offline")}
-                                      </span>
-                                    </div>
-                                  )}
-                                  
-                                  {/* Mic Status Indicator Overlay */}
-                                  <div className="absolute top-2 right-2 z-10 bg-black/60 px-1.5 py-1 rounded-md border border-white/10 flex items-center gap-1.5">
-                                    {isParticipantMuted ? (
-                                      <>
-                                        <MicOff size={10} className="text-rose-400" />
-                                        <span className="text-[8px] font-black uppercase text-rose-400 tracking-wider">Mute</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Mic size={10} className="text-emerald-400" />
-                                        <div className="flex gap-0.5 items-end h-2.5">
-                                          {[1, 2, 3].map((idx) => {
-                                            let hVal = 2;
-                                            if (Number(pId) === Number(currentUserId)) {
-                                              const val = audioAnalyserData[idx % audioAnalyserData.length] || 15;
-                                              hVal = Math.max(2, Math.min(10, val / 6));
-                                            } else {
-                                              const levels = remoteAudioLevels[pId];
-                                              hVal = levels ? (levels[(idx - 1) % levels.length] / 1.6 || 2) : 2;
-                                            }
-                                            return (
-                                              <motion.div
-                                                key={idx}
-                                                className="w-0.5 bg-emerald-400 rounded-full"
-                                                animate={{
-                                                  height: [2, hVal, 2],
-                                                }}
-                                                transition={{
-                                                  duration: 0.15,
-                                                  ease: "easeInOut"
-                                                }}
-                                                style={{ height: 2 }}
-                                              />
-                                            );
-                                          })}
-                                        </div>
-                                      </>
-                                    )}
-                                  </div>
-
-                                  <span className="absolute bottom-2 left-2 bg-black/60 px-2 py-0.5 rounded text-[8px] font-bold text-white tracking-wide">
-                                    {pName}
-                                  </span>
-                                </div>
+                            {(() => {
+                              const listedParticipants = (activeCall.participants || []).filter((p: any) => {
+                                const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+                                if (pId === Number(currentUserId)) return false;
+                                const pStatus = p.status !== undefined ? p.status : p.Status;
+                                const hasLiveLkTrack = Boolean(remoteVideoTracks[pId] || remoteStreams[pId]);
+                                return hasLiveLkTrack || pStatus === 1 || pStatus === "Connected";
+                              });
+                              const listedIds = new Set(
+                                listedParticipants.map((p: any) => Number(p.personId || p.PersonId || p.id || p.Id))
                               );
-                            })}
+                              const extraStreamEntries = Object.keys(remoteStreams)
+                                .map((k) => Number(k))
+                                .filter((pid) => pid > 0 && pid !== Number(currentUserId) && !listedIds.has(pid))
+                                .map((pid) => ({
+                                  personId: pid,
+                                  status: 1,
+                                  isMuted: false,
+                                  isCameraEnabled: true,
+                                  isSharing: false,
+                                }));
+
+                              return [...listedParticipants, ...extraStreamEntries].map((p: any) => {
+                                const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+                                const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === pId);
+                                const pName = personDetails?.name || personDetails?.Name || p.name || p.Name || `User ${pId}`;
+                                const pVideoTrack = remoteVideoTracks[pId] ?? null;
+                                const rStream = remoteStreams[pId];
+                                const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
+                                const pStatus = p.status !== undefined ? p.status : p.Status;
+                                const isParticipantMuted = p.isMuted !== undefined ? p.isMuted : p.IsMuted;
+                                const isParticipantCameraEnabled = p.isCameraEnabled !== undefined ? p.isCameraEnabled : (p.IsCameraEnabled !== undefined ? p.IsCameraEnabled : true);
+                                const hasRemoteVideoTrack =
+                                  Boolean(pVideoTrack && pVideoTrack.mediaStreamTrack?.readyState !== 'ended') ||
+                                  Boolean(rStream && rStream.getVideoTracks().some(t => t.readyState === 'live'));
+                                const showVideo = hasRemoteVideoTrack;
+
+                                return (
+                                  <div key={pId} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden relative flex items-center justify-center min-h-[160px]">
+                                    {showVideo ? (
+                                      <LiveKitTrackVideo
+                                        track={pVideoTrack}
+                                        fallbackStream={rStream}
+                                        muted={true}
+                                        className="w-full h-full object-cover"
+                                        videoRefCallback={(el) => {
+                                          if (!el) {
+                                            delete remoteVideoRefs.current[pId];
+                                            return;
+                                          }
+                                          remoteVideoRefs.current[pId] = el;
+                                        }}
+                                      />
+                                    ) : (
+                                      <div className="flex flex-col items-center text-center text-zinc-500 gap-2 p-4">
+                                        <div className="w-12 h-12 bg-zinc-800 border border-zinc-700 rounded-full flex items-center justify-center text-lg font-black overflow-hidden mb-1">
+                                          {pImg ? (
+                                            <AuthImage src={pImg} alt={pName} className="w-full h-full object-cover" priority={FilePriority.LOW} fallback={<span>{pName.charAt(0).toUpperCase()}</span>} />
+                                          ) : (
+                                            pName.charAt(0).toUpperCase()
+                                          )}
+                                        </div>
+                                        <p className="text-[10px] font-bold text-white truncate max-w-[120px]">{pName}</p>
+                                        <span className="text-[8px] uppercase tracking-widest text-zinc-400 font-bold">
+                                          {!isParticipantCameraEnabled ? "Camera Off" : (pStatus === 0 || pStatus === "Ringing" ? "Calling..." : pStatus === 1 || pStatus === "Connected" ? "Connecting video..." : "Offline")}
+                                        </span>
+                                      </div>
+                                    )}
+                                    
+                                    {/* Mic Status Indicator Overlay */}
+                                    <div className="absolute top-2 right-2 z-10 bg-black/60 px-1.5 py-1 rounded-md border border-white/10 flex items-center gap-1.5">
+                                      {isParticipantMuted ? (
+                                        <>
+                                          <MicOff size={10} className="text-rose-400" />
+                                          <span className="text-[8px] font-black uppercase text-rose-400 tracking-wider">Mute</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Mic size={10} className="text-emerald-400" />
+                                          <div className="flex gap-0.5 items-end h-2.5">
+                                            {[1, 2, 3].map((idx) => {
+                                              let hVal = 2;
+                                              if (Number(pId) === Number(currentUserId)) {
+                                                const val = audioAnalyserData[idx % audioAnalyserData.length] || 15;
+                                                hVal = Math.max(2, Math.min(10, val / 6));
+                                              } else {
+                                                const levels = remoteAudioLevels[pId];
+                                                hVal = levels ? (levels[(idx - 1) % levels.length] / 1.6 || 2) : 2;
+                                              }
+                                              return (
+                                                <motion.div
+                                                  key={idx}
+                                                  className="w-0.5 bg-emerald-400 rounded-full"
+                                                  animate={{
+                                                    height: [2, hVal, 2],
+                                                  }}
+                                                  transition={{
+                                                    duration: 0.15,
+                                                    ease: "easeInOut"
+                                                  }}
+                                                  style={{ height: 2 }}
+                                                />
+                                              );
+                                            })}
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+
+                                    <span className="absolute bottom-2 left-2 bg-black/60 px-2 py-0.5 rounded text-[8px] font-bold text-white tracking-wide">
+                                      {pName}
+                                    </span>
+                                  </div>
+                                );
+                              });
+                            })()}
                           </div>
                         </div>
                       </div>
@@ -11253,12 +11529,13 @@ export default function Chats({
                             <div className="w-full grid grid-cols-2 gap-3.5 max-h-[360px] overflow-y-auto pr-1">
                               {(activeCall.participants || []).filter((p: any) => {
                                 const pId = Number(p.personId || p.PersonId || p.id || p.Id);
+                                if (pId === Number(currentUserId)) return false;
                                 const pStatus = p.status !== undefined ? p.status : p.Status;
-                                return pId === Number(currentUserId) || pStatus === 1 || pStatus === "Connected";
+                                return pStatus === 1 || pStatus === "Connected";
                               }).map((p: any) => {
                                 const pId = p.personId || p.PersonId || p.id || p.Id;
                                 const personDetails = availablePersons.find(ap => Number(ap.id || ap.Id) === Number(pId));
-                                const pName = Number(pId) === Number(currentUserId) ? "You" : (personDetails?.name || personDetails?.Name || `User ${pId}`);
+                                const pName = personDetails?.name || personDetails?.Name || p.name || p.Name || `User ${pId}`;
                                 const pImg = personDetails?.imageUrl || personDetails?.ImageUrl || p.profileImageUrl || p.ProfileImageUrl;
                                 const pStatus = p.status !== undefined ? p.status : p.Status;
                                 
@@ -11410,20 +11687,19 @@ export default function Chats({
                               {formatCallDuration(callDuration)}
                             </span>
 
-                            {/* Animated Audio Flex Bar Waves */}
-                            <div className="flex items-end gap-1.5 h-10 justify-center mt-6">
-                              {[1, 2, 3, 4, 5, 6, 7, 8].map((bar) => (
+                            {/* Live Recipient Voice Modulation Bars */}
+                            <div className="flex items-end gap-1.5 h-10 justify-center mt-6" aria-label="Recipient voice activity">
+                              {directVoiceModulationBars.map((barHeight, barIdx) => (
                                 <motion.div
-                                  key={bar}
-                                  className="w-1 bg-emerald-500 rounded-full"
+                                  key={barIdx}
+                                  className="w-1 h-10 bg-emerald-500 rounded-full origin-bottom"
                                   animate={{
-                                    height: [10, 36, 14, 42, 10][bar % 5],
+                                    scaleY: Math.max(0.15, Math.min(1, barHeight / 40)),
+                                    opacity: barHeight > 7 ? 1 : 0.45,
                                   }}
                                   transition={{
-                                    duration: 0.6 + (bar * 0.1) % 0.4,
-                                    repeat: Infinity,
-                                    repeatType: "reverse",
-                                    ease: "easeInOut",
+                                    duration: 0.07,
+                                    ease: "easeOut",
                                   }}
                                 />
                               ))}
@@ -11434,47 +11710,21 @@ export default function Chats({
                     )
                   )}
 
-                  {/* Hidden audio players for all remote streams to ensure voice audio plays cleanly */}
-                  {Object.entries(remoteStreams).map(([pIdStr, stream]) => {
-                    const pId = Number(pIdStr);
-                    if (pId === Number(currentUserId)) return null;
-                    return (
-                      <audio
-                        key={pId}
-                        ref={(el) => {
-                          if (el) {
-                            if (el.srcObject !== stream) {
-                              el.srcObject = stream;
-                              el.play().catch(() => {});
-                            }
-                            el.muted = isSpeakerMuted;
-                          }
-                        }}
-                        autoPlay
-                        playsInline
-                      />
-                    );
-                  })}
-
-                  {/* Local Video Picture-in-Picture */}
-                  {isCameraEnabled && localStream && isVideoCallType && (
+                  {/* Local Video Picture-in-Picture (Top-Left Overlay) */}
+                  {isCameraEnabled && (localVideoTrack || localStream) && (isVideoCallType || isVideoMode) && (
                     <motion.div
                       drag
-                      dragConstraints={{ left: -150, right: 150, top: -250, bottom: 250 }}
-                      className="fixed top-20 right-4 w-28 h-40 sm:w-32 sm:h-44 bg-zinc-900 border-2 border-white/25 rounded-2xl shadow-2xl overflow-hidden z-[265] cursor-grab active:cursor-grabbing pointer-events-auto"
+                      dragConstraints={{ left: -16, right: 260, top: -60, bottom: 360 }}
+                      className="fixed top-24 left-4 w-24 h-36 sm:w-28 sm:h-40 bg-zinc-900 border-2 border-white/30 rounded-2xl shadow-2xl overflow-hidden z-[265] cursor-grab active:cursor-grabbing pointer-events-auto"
                     >
-                      <video
-                        ref={(el) => {
-                          localVideoRef.current = el;
-                          if (el && el.srcObject !== localStream) {
-                            el.srcObject = localStream;
-                            el.play().catch(() => {});
-                          }
-                        }}
-                        autoPlay
-                        playsInline
-                        muted
+                      <LiveKitTrackVideo
+                        track={localVideoTrack}
+                        fallbackStream={localStream}
+                        muted={true}
                         className="w-full h-full object-cover scale-x-[-1]"
+                        videoRefCallback={(el) => {
+                          localVideoRef.current = el;
+                        }}
                       />
                       <span className="absolute bottom-1.5 left-1.5 bg-black/60 px-1.5 py-0.5 rounded text-[8px] font-bold text-white tracking-wide">
                         You
@@ -11487,10 +11737,36 @@ export default function Chats({
 
             </div>
 
-            {/* CONTROLS OVERLAY AREA */}
-            <div className={`${isFullScreenOneToOneVideo ? 'absolute bottom-0 left-0 right-0 z-[260]' : 'relative z-20'} p-8 pb-14 flex flex-col items-center gap-6 bg-gradient-to-t from-black/90 via-black/45 to-transparent`}>
+            {/* CONTROLS OVERLAY AREA (Floating rounded dock above video calls) */}
+            <div
+              className={
+                isVideoMode && callState === 'connected'
+                  ? 'fixed bottom-6 left-1/2 -translate-x-1/2 z-[270] flex flex-col items-center gap-3 pointer-events-auto'
+                  : 'relative z-20 p-8 pb-14 flex flex-col items-center gap-6 bg-gradient-to-t from-black/90 via-black/45 to-transparent'
+              }
+            >
+              {callState === 'connected' && isAudioPlaybackBlocked && (
+                <button
+                  onClick={async () => {
+                    await tryStartRoomAudio(liveKitRoomRef.current);
+                    (Object.values(remoteAudioRefs.current) as Array<HTMLAudioElement | null>).forEach((el) => {
+                      if (el) el.play().catch(() => {});
+                    });
+                    setIsAudioPlaybackBlocked(false);
+                  }}
+                  className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold tracking-wide shadow-lg border border-emerald-400/50 cursor-pointer"
+                >
+                  Tap to enable call audio
+                </button>
+              )}
               
-              <div className="flex items-center gap-6 justify-center">
+              <div
+                className={
+                  isVideoMode && callState === 'connected'
+                    ? 'rounded-full bg-zinc-900/75 backdrop-blur-xl border border-white/15 px-5 py-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.5)] flex items-center gap-4 sm:gap-5 justify-center'
+                    : 'flex items-center gap-6 justify-center'
+                }
+              >
                 
                 {/* Outgoing Ringing controls */}
                 {callState === 'ringing_outgoing' && (
@@ -11552,7 +11828,7 @@ export default function Chats({
                 {callState === 'connected' && (
                   <>
                     {/* Toggle Camera */}
-                    {isVideoCallType && (
+                    {(isVideoCallType || isCameraEnabled || isVideoMode) && (
                       <button
                         onClick={handleToggleCamera}
                         className={`p-4 rounded-full transition-all border border-white/15 backdrop-blur-md ${isCameraEnabled ? 'bg-zinc-800/80 hover:bg-zinc-700 text-white' : 'bg-zinc-600/80 text-white'}`}
@@ -11612,8 +11888,11 @@ export default function Chats({
 
       {/* Active Call Banner rendered between App Header and contents below */}
       {callState !== 'idle' && activeCall && isCallMinimized && (() => {
-        const isGroupCall = Boolean(activeCall.isGroup || activeCall.IsGroup);
-        const foundChat = localChatList.find(c => String(c.id) === String(activeCall.chatId || activeCall.ChatId));
+        const bannerChatId = activeCall.chatId || activeCall.ChatId;
+        const foundChat = localChatList.find(c => String(c.id) === String(bannerChatId));
+        const isGroupCall = foundChat
+          ? Boolean(foundChat.isGroup)
+          : Boolean(activeCall.isGroup || activeCall.IsGroup);
         let bannerChatName = '';
         if (isGroupCall) {
           bannerChatName = foundChat?.name || activeCall.chatName || activeCall.ChatName || activeCall.groupName || activeCall.GroupName || 'Secure Group';
@@ -11726,15 +12005,14 @@ export default function Chats({
                     triggerHaptic('medium');
                     setShowCameraPermissionModal(false);
                     
-                    // Request actual browser permissions
+                    // Request both camera and microphone permissions explicitly
                     try {
-                      const isVideoModalCall = pendingCallType ? pendingCallType === 2 : (activeCall?.type === 2 || activeCall?.Type === 2);
                       const stream = await navigator.mediaDevices.getUserMedia({
                         audio: true,
-                        video: isVideoModalCall ? { width: 640, height: 480, facingMode: 'user' } : false
+                        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
                       });
                       
-                      // Stop the tracks immediately because startLocalStream will request and bind them
+                      // Stop the tracks immediately because LiveKit/call setup will acquire and bind them
                       stream.getTracks().forEach(t => t.stop());
                       
                       // Proceed with the call
@@ -11746,7 +12024,7 @@ export default function Chats({
                       }
                     } catch (err) {
                       console.warn("User denied camera access inside browser prompt", err);
-                      triggerToast("Camera access was denied");
+                      triggerToast("Camera access is required for calls");
                       setPendingCallType(null);
                     }
                   }}

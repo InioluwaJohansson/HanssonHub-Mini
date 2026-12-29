@@ -1123,6 +1123,81 @@ export const getCallLogs = async (page: number = 1, pageSize: number = 50) => {
   return response.data;
 };
 
+export interface LiveKitTokenResponse {
+  serverUrl: string;
+  participantToken: string;
+  roomName: string;
+  identity: string;
+  expiresAtUtc: string;
+}
+
+export interface LiveKitParticipantDto {
+  identity: string;
+  name: string;
+}
+
+export interface LiveKitEnsureRoomResponse {
+  callId: number;
+  roomName: string;
+  createdOrAlreadyExists: boolean;
+}
+
+const unwrapApiPayload = (payload: any): any => {
+  if (!payload || typeof payload !== 'object') return payload;
+  if ('data' in payload && payload.data !== undefined && payload.data !== null) return payload.data;
+  if ('Data' in payload && payload.Data !== undefined && payload.Data !== null) return payload.Data;
+  if ('result' in payload && payload.result !== undefined && payload.result !== null) return payload.result;
+  if ('Result' in payload && payload.Result !== undefined && payload.Result !== null) return payload.Result;
+  return payload;
+};
+
+export const ensureLiveCallRoom = async (callId: number): Promise<LiveKitEnsureRoomResponse> => {
+  const response = await api.post(`/Live/EnsureRoom?callId=${encodeURIComponent(String(callId))}`, '');
+  const raw = unwrapApiPayload(response.data);
+  return {
+    callId: Number(raw?.callId ?? raw?.CallId ?? callId),
+    roomName: String(raw?.roomName ?? raw?.RoomName ?? ''),
+    createdOrAlreadyExists: Boolean(raw?.createdOrAlreadyExists ?? raw?.CreatedOrAlreadyExists ?? true),
+  };
+};
+
+export const getLiveCallToken = async (callId: number): Promise<LiveKitTokenResponse> => {
+  const response = await api.post(`/Live/Token?callId=${encodeURIComponent(String(callId))}`, '');
+  const raw = unwrapApiPayload(response.data);
+  const serverUrl = String(raw?.serverUrl ?? raw?.ServerUrl ?? '').trim();
+  const participantToken = String(raw?.participantToken ?? raw?.ParticipantToken ?? '').trim();
+  if (!serverUrl || !participantToken) {
+    throw new Error('Could not obtain valid LiveKit credentials');
+  }
+  return {
+    serverUrl,
+    participantToken,
+    roomName: String(raw?.roomName ?? raw?.RoomName ?? ''),
+    identity: String(raw?.identity ?? raw?.Identity ?? ''),
+    expiresAtUtc: String(raw?.expiresAtUtc ?? raw?.ExpiresAtUtc ?? ''),
+  };
+};
+
+export const getLiveCallParticipants = async (callId: number): Promise<LiveKitParticipantDto[]> => {
+  const response = await api.get(`/Live/Participants`, {
+    params: { callId },
+  });
+  const raw = unwrapApiPayload(response.data);
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw?.participants)
+    ? raw.participants
+    : Array.isArray(raw?.Participants)
+    ? raw.Participants
+    : [];
+  return list
+    .map((p: any) => ({
+      identity: String(p?.identity ?? p?.Identity ?? '').trim(),
+      name: String(p?.name ?? p?.Name ?? '').trim(),
+    }))
+    .filter((p: LiveKitParticipantDto) => Boolean(p.identity));
+};
+
 export const getAllUtilities = async () => {
   const response = await api.post('/Utility/GetAllUtilities', '');
   return response.data;

@@ -118,7 +118,7 @@ export default function Logs() {
         </button>
       </div>
       
-      <div className="flex-1 overflow-y-auto px-5 pb-5 mt-2 space-y-3 relative">
+      <div className="flex-1 overflow-y-auto px-5 pb-24 mt-2 space-y-3 relative">
         {logs.map((log, index) => {
           const isLast = index === logs.length - 1;
           return (

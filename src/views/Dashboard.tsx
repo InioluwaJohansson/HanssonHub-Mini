@@ -303,7 +303,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
   }
 
   return (
-    <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3">
+    <div className="px-5 pt-2.5 pb-24 flex flex-col gap-3">
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="flex flex-col gap-1 mb-2">
         <h3 className="text-3xl font-black text-zinc-800 dark:text-zinc-100 flex items-center gap-2"><LayoutDashboard size={28} /> Dashboard</h3>
         <p className="text-xs text-zinc-500 font-medium tracking-wide">System overview and recent activity</p>

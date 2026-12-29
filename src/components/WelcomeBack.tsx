@@ -311,17 +311,11 @@ export default function WelcomeBack({ onVerified, onUsePassword, isQuickLock = f
 
           {authMode === 'fingerprint' ? (
             <>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-4 mb-6 leading-relaxed max-w-[260px]">
-                {isQuickLock
-                  ? 'Verify your fingerprint to unlock Home Security.'
-                  : 'Verify your fingerprint to unlock your Home Security dashboard.'}
-              </p>
-
               <button
                 type="button"
                 disabled={isVerifying}
                 onClick={() => handleVerifyFingerprint(false)}
-                className="w-full py-3.5 px-4 rounded-xl bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 active:scale-[0.98] text-white dark:text-zinc-900 font-bold text-sm flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer disabled:opacity-60"
+                className="mt-5 w-full py-3.5 px-4 rounded-xl bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 active:scale-[0.98] text-white dark:text-zinc-900 font-bold text-sm flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer disabled:opacity-60"
               >
                 {isVerifying ? (
                   <>

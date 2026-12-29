@@ -93,26 +93,147 @@ export const homeSecurityHubConnection = new Proxy({}, {
   }
 }) as signalR.HubConnection;
 
-export const startHomeSecurityHub = async () => {
-  if (activeHomeConnection.state === signalR.HubConnectionState.Disconnected) {
-    try {
-      await activeHomeConnection.start();
-      console.log('SignalR HomeSecurityHub Connected.');
-      const token = getToken();
-      if (token) {
-        await activeHomeConnection.invoke("AddPersonRole", token);
-        await activeHomeConnection.invoke("AddPerson", token);
-        console.log('[SignalR] AddPersonRole and AddPerson invoked on connect.');
+let activeStartPromise: Promise<void> | null = null;
+const joinedChatIds = new Set<number>();
+const inFlightJoinChats = new Map<number, Promise<boolean>>();
+const joinedRestChatIds = new Set<number>();
+let joinedForUserKey: string | null = null;
+
+const getCurrentUserSessionKey = (): string | null => {
+  try {
+    const raw = localStorage.getItem('user_details');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const id = parsed?.personId ?? parsed?.PersonId ?? parsed?.id ?? parsed?.Id;
+      if (id !== undefined && id !== null && String(id) !== '') {
+        return `user:${id}`;
       }
-    } catch (err) {
-      console.log('Error connecting to HomeSecurityHub: ', err);
     }
+  } catch {
+    // ignore storage parse issues
+  }
+  const token = getToken();
+  return token ? 'session:active' : null;
+};
+
+const syncJoinedChatSession = () => {
+  const sessionKey = getCurrentUserSessionKey();
+  if (sessionKey !== joinedForUserKey) {
+    joinedChatIds.clear();
+    inFlightJoinChats.clear();
+    joinedRestChatIds.clear();
+    joinedForUserKey = sessionKey;
+  }
+};
+
+export const resetJoinedChats = () => {
+  joinedChatIds.clear();
+  inFlightJoinChats.clear();
+  joinedRestChatIds.clear();
+  joinedForUserKey = null;
+};
+
+export const hasJoinedSignalRChat = (chatId: number): boolean => {
+  syncJoinedChatSession();
+  return joinedChatIds.has(Number(chatId));
+};
+
+export const markChatUnjoined = (chatId: number) => {
+  const parsed = Number(chatId);
+  if (!parsed || isNaN(parsed)) return;
+  joinedChatIds.delete(parsed);
+  inFlightJoinChats.delete(parsed);
+  joinedRestChatIds.delete(parsed);
+};
+
+export const shouldCallJoinChatRest = (chatId: number): boolean => {
+  syncJoinedChatSession();
+  const parsed = Number(chatId);
+  if (!parsed || isNaN(parsed)) return false;
+  if (joinedRestChatIds.has(parsed)) return false;
+  joinedRestChatIds.add(parsed);
+  return true;
+};
+
+export const unmarkJoinChatRest = (chatId: number) => {
+  joinedRestChatIds.delete(Number(chatId));
+};
+
+export const joinSignalRChatOnce = async (
+  chatId: number,
+  options?: { force?: boolean }
+): Promise<boolean> => {
+  const parsedId = Number(chatId);
+  if (!parsedId || isNaN(parsedId)) return false;
+
+  syncJoinedChatSession();
+
+  if (!options?.force && joinedChatIds.has(parsedId)) {
+    return true;
+  }
+
+  const existing = inFlightJoinChats.get(parsedId);
+  if (existing && !options?.force) {
+    return existing;
+  }
+
+  const joinPromise = (async (): Promise<boolean> => {
+    try {
+      if (activeHomeConnection.state !== signalR.HubConnectionState.Connected) {
+        await startHomeSecurityHub();
+      }
+      if (activeHomeConnection.state !== signalR.HubConnectionState.Connected) {
+        return false;
+      }
+      await activeHomeConnection.invoke("JoinChat", parsedId);
+      joinedChatIds.add(parsedId);
+      console.log(`[SignalR] Joined chat room once: ${parsedId}`);
+      return true;
+    } catch (err: any) {
+      console.warn(`[SignalR] Failed to join chat room ${parsedId}:`, err?.message || err);
+      return false;
+    } finally {
+      inFlightJoinChats.delete(parsedId);
+    }
+  })();
+
+  inFlightJoinChats.set(parsedId, joinPromise);
+  return joinPromise;
+};
+
+export const startHomeSecurityHub = async () => {
+  if (activeHomeConnection.state === signalR.HubConnectionState.Connected) {
+    return;
+  }
+  if (activeStartPromise) {
+    await activeStartPromise;
+    return;
+  }
+  if (activeHomeConnection.state === signalR.HubConnectionState.Disconnected) {
+    activeStartPromise = (async () => {
+      try {
+        await activeHomeConnection.start();
+        console.log('SignalR HomeSecurityHub Connected.');
+        const token = getToken();
+        if (token) {
+          await activeHomeConnection.invoke("AddPersonRole", token);
+          await activeHomeConnection.invoke("AddPerson", token);
+          console.log('[SignalR] AddPersonRole and AddPerson invoked on connect.');
+        }
+      } catch (err) {
+        console.log('Error connecting to HomeSecurityHub: ', err);
+      } finally {
+        activeStartPromise = null;
+      }
+    })();
+    await activeStartPromise;
   }
 };
 
 export const rebuildHubConnections = async () => {
   const baseUrl = getBaseUrl();
   console.log('[SignalR] Rebuilding and reconnecting SignalR Hubs with Base URL:', baseUrl);
+  resetJoinedChats();
 
   // 1. Stop existing active connection
   try {
