@@ -183,7 +183,7 @@ export function BottomNav({
     <div className="absolute bottom-4 left-4 right-4 z-[140] pointer-events-none flex justify-center pb-safe">
       <nav
         aria-label="Primary Navigation"
-        className="pointer-events-auto w-full h-[60px] rounded-full bg-white/30 dark:bg-zinc-900/30 backdrop-blur-2xl backdrop-saturate-150 border border-white/50 dark:border-white/15 ring-1 ring-black/5 dark:ring-white/5 shadow-[0_12px_32px_rgba(0,0,0,0.14)] px-3 py-1 flex items-center justify-around"
+        className="pointer-events-auto w-full h-[60px] rounded-full bg-white/50 dark:bg-zinc-900/50 backdrop-blur-2xl backdrop-saturate-150 border border-white/50 dark:border-white/15 ring-1 ring-black/5 dark:ring-white/5 shadow-[0_12px_32px_rgba(0,0,0,0.14)] px-3 py-1 flex items-center justify-around"
       >
         <NavItem
           icon={LayoutDashboard}

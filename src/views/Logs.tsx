@@ -59,7 +59,7 @@ export default function Logs() {
   }, [loading, hasMore, fetchLogs, fetchLogsByDate, startDate, endDate]);
 
   return (
-    <div className="flex flex-col h-full bg-slate-50 relative">
+    <div className="flex flex-col h-full bg-white dark:bg-zinc-900 relative">
       <div className="px-5 pt-2.5 pb-2 shrink-0 flex flex-col gap-1">
         <h3 className="text-3xl font-black text-slate-800 flex items-center gap-2"><FileText size={28} /> Logs</h3>
         <p className="text-xs text-slate-500 font-medium tracking-wide">System activity and access history</p>

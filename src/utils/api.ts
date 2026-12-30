@@ -322,7 +322,11 @@ api.interceptors.response.use(
 
 export const loginUser = async (userName: string, password: string) => {
   const response = await api.get('/User/Login', {
-    params: { userName, password },
+    data: { userName, password },
+    headers: {
+      accept: '*/*',
+      'Content-Type': 'application/json',
+    },
   });
   return response.data;
 };

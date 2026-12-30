@@ -3313,6 +3313,7 @@ export default function Chats({
   const [themeEditorTarget, setThemeEditorTarget] = useState<{ id: string; name: string } | null>(null);
   const [chatActionSheetChat, setChatActionSheetChat] = useState<ChatRoom | null>(null);
   const chatLongPressTimerRef = useRef<number | null>(null);
+  const chatLongPressTriggeredRef = useRef<boolean>(false);
 
   const [recordingState, setRecordingState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [recordedBlobs, setRecordedBlobs] = useState<Blob[]>([]);
@@ -8161,7 +8162,79 @@ export default function Chats({
             className="flex flex-col h-full w-full relative pb-0 bg-white dark:bg-zinc-950"
           >
             <div className="px-4 pt-2 pb-2.5 bg-white dark:bg-zinc-950 border-b border-zinc-100 dark:border-zinc-900 shrink-0">
-              {isSearchChatsOpen ? (
+              {chatActionSheetChat ? (
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setChatActionSheetChat(null);
+                      }}
+                      className="w-10 h-10 -ml-2 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer shrink-0"
+                      title="Cancel selection"
+                      aria-label="Cancel selection"
+                    >
+                      <ArrowLeft size={21} />
+                    </button>
+                    <p className="text-lg font-extrabold text-zinc-900 dark:text-zinc-100 truncate">
+                      {chatActionSheetChat.name}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = chatActionSheetChat;
+                        triggerHaptic('light');
+                        setChatActionSheetChat(null);
+                        const nowPinned = togglePinChat(target.id);
+                        triggerToast(nowPinned ? 'Chat pinned' : 'Chat unpinned');
+                      }}
+                      className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
+                      title={pinnedChatIds.includes(String(chatActionSheetChat.id)) ? 'Unpin chat' : 'Pin chat'}
+                      aria-label={pinnedChatIds.includes(String(chatActionSheetChat.id)) ? 'Unpin chat' : 'Pin chat'}
+                    >
+                      <WhatsAppPinIcon
+                        size={19}
+                        slashed={pinnedChatIds.includes(String(chatActionSheetChat.id))}
+                        className={pinnedChatIds.includes(String(chatActionSheetChat.id)) ? 'text-zinc-600 dark:text-zinc-300' : 'text-[#00A884]'}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = chatActionSheetChat;
+                        triggerHaptic('light');
+                        setChatActionSheetChat(null);
+                        setThemeEditorTarget({ id: String(target.id), name: target.name });
+                      }}
+                      className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
+                      title="Chat theme & wallpaper"
+                      aria-label="Chat theme and wallpaper"
+                    >
+                      <Palette size={19} />
+                    </button>
+                    {chatActionSheetChat.unread > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = chatActionSheetChat;
+                          triggerHaptic('light');
+                          setChatActionSheetChat(null);
+                          markChatRead(target.id);
+                          triggerToast('Marked as read');
+                        }}
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
+                        title="Mark as read"
+                        aria-label="Mark as read"
+                      >
+                        <CheckCheck size={19} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : isSearchChatsOpen ? (
                 <div className="flex items-center gap-2 mb-3">
                   <button
                     type="button"
@@ -8238,10 +8311,10 @@ export default function Chats({
                             triggerHaptic('light');
                             setChatFilter(tab.id);
                           }}
-                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors shrink-0 cursor-pointer ${
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors shrink-0 cursor-pointer border ${
                             active
-                              ? 'bg-[#D9FDD3] text-[#005C4B] dark:bg-[#0A332C] dark:text-[#25D366]'
-                              : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                              ? 'bg-[#D9FDD3] text-[#005C4B] border-black dark:bg-[#0A332C] dark:text-[#25D366] dark:border-white'
+                              : 'bg-zinc-100 text-zinc-600 border-transparent hover:bg-zinc-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:hover:bg-zinc-700'
                           }`}
                         >
                           {tab.label}
@@ -8474,8 +8547,10 @@ export default function Chats({
                       setChatActionSheetChat(chat);
                     }}
                     onTouchStart={() => {
+                      chatLongPressTriggeredRef.current = false;
                       if (chatLongPressTimerRef.current) window.clearTimeout(chatLongPressTimerRef.current);
                       chatLongPressTimerRef.current = window.setTimeout(() => {
+                        chatLongPressTriggeredRef.current = true;
                         triggerHaptic('medium');
                         setChatActionSheetChat(chat);
                       }, 550);
@@ -8493,6 +8568,15 @@ export default function Chats({
                       }
                     }}
                     onClick={async () => {
+                       if (chatLongPressTriggeredRef.current) {
+                         chatLongPressTriggeredRef.current = false;
+                         return;
+                       }
+                       if (chatActionSheetChat) {
+                         triggerHaptic('light');
+                         setChatActionSheetChat(null);
+                         return;
+                       }
                        setActiveChat({ ...chat, unread: 0 });
                        markChatRead(chat.id);
                        try {
@@ -8518,9 +8602,16 @@ export default function Chats({
                          console.log("Using cached/local chat data for", chat.id);
                        }
                     }}
-                    className={`group/chatrow flex items-center gap-4 p-4 border-b border-zinc-100 dark:border-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-900 cursor-pointer transition-colors active:bg-zinc-100 dark:active:bg-zinc-800 ${isPinned ? 'bg-zinc-50 dark:bg-zinc-900' : 'bg-white dark:bg-zinc-950'}`}
+                    className={`group/chatrow flex items-center gap-4 p-4 border-b border-zinc-100 dark:border-zinc-900 cursor-pointer transition-colors ${
+                      String(chatActionSheetChat?.id || '') === String(chat.id)
+                        ? 'bg-[#00A884]/12 dark:bg-[#00A884]/20'
+                        : isPinned
+                        ? 'bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/70 active:bg-zinc-100 dark:active:bg-zinc-800'
+                        : 'bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-900 active:bg-zinc-100 dark:active:bg-zinc-800'
+                    }`}
                   >
-                    <div className="w-10 h-10 bg-zinc-100 flex-shrink-0 flex items-center justify-center border border-black rounded-full text-black overflow-hidden">
+                    <div className="relative flex-shrink-0">
+                    <div className="w-10 h-10 bg-zinc-100 flex items-center justify-center border border-black rounded-full text-black overflow-hidden">
                       {(() => {
                         if (chat.isGroup) {
                           return chat.imageUrl ? (
@@ -8544,6 +8635,15 @@ export default function Chats({
                           );
                         }
                       })()}
+                    </div>
+                    {String(chatActionSheetChat?.id || '') === String(chat.id) && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#00A884] border-2 border-white dark:border-zinc-950 flex items-center justify-center text-white shadow-sm"
+                      >
+                        <Check size={9} strokeWidth={3.5} />
+                      </span>
+                    )}
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex justify-between items-start mb-1">
@@ -10359,91 +10459,6 @@ export default function Chats({
               onBack={() => setThemeEditorTarget(null)}
               onApplied={(msg) => triggerToast(msg)}
             />
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Chat List Long-Press / Right-Click Action Sheet (Pin, Theme, Mark Read) */}
-      <AnimatePresence>
-        {chatActionSheetChat && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setChatActionSheetChat(null)}
-            className="absolute inset-0 z-[115] bg-black/45 backdrop-blur-[2px] flex items-end justify-center p-3"
-          >
-            <motion.div
-              initial={{ y: 40, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 40, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white dark:bg-zinc-900 rounded-2xl overflow-hidden shadow-2xl border border-zinc-200 dark:border-zinc-800"
-            >
-              <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-                <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">
-                  {chatActionSheetChat.name}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setChatActionSheetChat(null)}
-                  className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="py-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = chatActionSheetChat;
-                    setChatActionSheetChat(null);
-                    const nowPinned = togglePinChat(target.id);
-                    triggerToast(nowPinned ? 'Chat pinned' : 'Chat unpinned');
-                  }}
-                  className="w-full px-4 py-3 text-left text-sm font-semibold text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-3 cursor-pointer"
-                >
-                  {pinnedChatIds.includes(String(chatActionSheetChat.id)) ? (
-                    <>
-                      <WhatsAppPinIcon size={17} slashed className="text-zinc-500" />
-                      Unpin chat
-                    </>
-                  ) : (
-                    <>
-                      <WhatsAppPinIcon size={17} className="text-[#00A884]" />
-                      Pin chat
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = chatActionSheetChat;
-                    setChatActionSheetChat(null);
-                    setThemeEditorTarget({ id: String(target.id), name: target.name });
-                  }}
-                  className="w-full px-4 py-3 text-left text-sm font-semibold text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-3 cursor-pointer"
-                >
-                  <Palette size={18} className="text-[#00A884]" />
-                  Chat theme &amp; wallpaper
-                </button>
-                {chatActionSheetChat.unread > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = chatActionSheetChat;
-                      setChatActionSheetChat(null);
-                      markChatRead(target.id);
-                      triggerToast('Marked as read');
-                    }}
-                    className="w-full px-4 py-3 text-left text-sm font-semibold text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-3 cursor-pointer"
-                  >
-                    <CheckCheck size={18} className="text-blue-500" />
-                    Mark as read
-                  </button>
-                )}
-              </div>
-            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
