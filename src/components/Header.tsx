@@ -94,7 +94,14 @@ export function Header({
   };
 
   return (
-    <header className="h-16 px-6 flex items-center justify-between bg-white shrink-0 relative z-[130] shadow-[0_4px_0_0_#000]">
+    <header
+      className="px-6 flex items-center justify-between bg-white shrink-0 relative z-[130] shadow-[0_4px_0_0_#000] pt-safe pl-safe pr-safe"
+      style={{
+        minHeight: 'calc(4rem + var(--safe-area-top))',
+        paddingLeft: 'max(1.5rem, var(--safe-area-left))',
+        paddingRight: 'max(1.5rem, var(--safe-area-right))',
+      }}
+    >
       <div className="text-xl text-zinc-900 select-none flex items-center tracking-tight gap-2.5">
         <div className="p-1 bg-black rounded-lg border border-zinc-700 shadow-sm flex items-center justify-center">
           <ShieldHLogo size={18} />

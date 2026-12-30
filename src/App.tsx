@@ -58,6 +58,13 @@ import { useLogs } from './context/LogsContext';
 import { useData } from './context/DataContext';
 import { useKeyboard } from './context/KeyboardContext';
 import { GboardKeyboard } from './components/GboardKeyboard';
+import {
+  isEmbeddedMobileApp,
+  notifyHostReady,
+  notifyHostThemeChange,
+  notifyHostViewChange,
+  subscribeHostMessages,
+} from './utils/mobileBridge';
 
 type AppState = 'splash' | 'welcome' | 'login' | 'auth' | 'app';
 
@@ -68,6 +75,7 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>('splash');
   const [skipAutoLoginBiometric, setSkipAutoLoginBiometric] = useState(false);
   const [isQuickLocked, setIsQuickLocked] = useState(false);
+  const [isEmbedded] = useState<boolean>(() => isEmbeddedMobileApp());
   const quickLockReturnViewRef = useRef<ViewType | null>(null);
   const [transitionDir, setTransitionDir] = useState(1); // 1 for left (forward), -1 for right (backward)
   const [currentView, setCurrentView] = useState<ViewType>(() => {
@@ -729,6 +737,68 @@ export default function App() {
       window.removeEventListener('theme_sync_changed', handleSyncChanged);
     };
   }, []);
+
+  // Bridge events for native mobile WebView / iframe host apps
+  const mobileBridgeHandlersRef = useRef({
+    currentView: 'dashboard' as ViewType,
+    previousView: null as ViewType | null,
+    appState: 'splash' as AppState,
+    changeView: (_v: ViewType) => {},
+    quickLock: () => {},
+  });
+
+  useEffect(() => {
+    mobileBridgeHandlersRef.current = {
+      currentView,
+      previousView,
+      appState,
+      changeView: changeViewWithTransition,
+      quickLock: handleQuickLock,
+    };
+  });
+
+  useEffect(() => {
+    const initialTheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+    notifyHostReady({ view: mobileBridgeHandlersRef.current.currentView, theme: initialTheme });
+
+    const unsubscribe = subscribeHostMessages({
+      onNavigate: (view) => {
+        mobileBridgeHandlersRef.current.changeView(view);
+      },
+      onSetTheme: (theme) => {
+        if (theme === 'system') {
+          localStorage.setItem('app_theme_sync', 'true');
+        } else {
+          localStorage.setItem('app_theme_sync', 'false');
+          localStorage.setItem('app_theme', theme);
+        }
+        window.dispatchEvent(new Event('theme_sync_changed'));
+        const resolved = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+        notifyHostThemeChange(resolved);
+      },
+      onLock: () => {
+        if (mobileBridgeHandlersRef.current.appState === 'app') {
+          mobileBridgeHandlersRef.current.quickLock();
+        }
+      },
+      onBack: () => {
+        const { currentView: cv, previousView: pv, changeView } = mobileBridgeHandlersRef.current;
+        if (['doors', 'actions', 'cameras', 'externals', 'utilities'].includes(cv)) {
+          changeView('facilities');
+        } else if (cv === 'settings' && pv) {
+          changeView(pv);
+        } else if (cv !== 'dashboard') {
+          changeView('dashboard');
+        }
+      },
+    });
+
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    notifyHostViewChange(currentView);
+  }, [currentView]);
 
   useEffect(() => {
     if (appState === 'app' && authVerified && !locationBlocked.blocked) {
@@ -1406,9 +1476,15 @@ export default function App() {
   });
 
   return (
-    <div className="min-h-screen bg-zinc-950 flex items-center justify-center font-sans tracking-normal overflow-hidden select-none">
+    <div className={isEmbedded
+      ? "h-[100dvh] w-full bg-white dark:bg-zinc-950 flex flex-col font-sans tracking-normal overflow-hidden select-none"
+      : "min-h-screen bg-zinc-950 flex items-center justify-center font-sans tracking-normal overflow-hidden select-none"
+    }>
       <div
-        className="w-full max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94vh] bg-white dark:bg-zinc-900 sm:rounded-[3rem] sm:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] overflow-hidden relative sm:border-[8px] sm:border-zinc-800 flex flex-col transition-[padding-bottom] duration-200"
+        className={isEmbedded
+          ? "w-full h-[100dvh] bg-white dark:bg-zinc-900 overflow-hidden relative flex flex-col transition-[padding-bottom] duration-200"
+          : "w-full max-w-[430px] h-[100dvh] sm:h-[880px] sm:max-h-[94vh] bg-white dark:bg-zinc-900 sm:rounded-[3rem] sm:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] overflow-hidden relative sm:border-[8px] sm:border-zinc-800 flex flex-col transition-[padding-bottom] duration-200"
+        }
         style={{ paddingBottom: isGboardOpen && keyboardHeight > 0 ? `${keyboardHeight}px` : undefined }}
       >
         

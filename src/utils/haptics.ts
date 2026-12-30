@@ -1,3 +1,5 @@
+import { notifyHostHaptic } from './mobileBridge';
+
 export type HapticType = 
   | 'light' 
   | 'medium' 
@@ -63,6 +65,7 @@ export const previewHapticPattern = (preset: HapticPatternPreset): boolean => {
 
 /**
  * Trigger vibration haptic feedback using the Web Vibration API when supported by the device.
+ * Also forwards haptic cues to a native mobile host bridge when embedded in a WebView.
  * Respects the user's selected vibration pattern preset.
  */
 export const triggerHaptic = (type: HapticType = 'light') => {
@@ -72,6 +75,8 @@ export const triggerHaptic = (type: HapticType = 'light') => {
 
   const preset = getHapticPatternPreset();
   if (preset === 'off') return;
+
+  notifyHostHaptic(type);
 
   if (typeof navigator.vibrate !== 'function') {
     return;

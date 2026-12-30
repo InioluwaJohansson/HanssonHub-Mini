@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { isEmbeddedMobileApp } from '../utils/mobileBridge';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Delete,
@@ -866,7 +867,9 @@ export function GboardKeyboard({
       className={
         preview
           ? 'relative w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-zinc-700 shadow-sm select-none'
-          : 'relative w-full max-w-[430px] mx-auto border-t sm:border-x border-black/10 dark:border-white/10 sm:rounded-t-3xl shadow-[0_-8px_28px_rgba(0,0,0,0.16)] dark:shadow-[0_-10px_32px_rgba(0,0,0,0.55)] pb-safe select-none overflow-hidden'
+          : isEmbeddedMobileApp()
+            ? 'relative w-full mx-auto border-t border-black/10 dark:border-white/10 shadow-[0_-8px_28px_rgba(0,0,0,0.16)] dark:shadow-[0_-10px_32px_rgba(0,0,0,0.55)] pb-safe select-none overflow-hidden'
+            : 'relative w-full max-w-[430px] mx-auto border-t sm:border-x border-black/10 dark:border-white/10 sm:rounded-t-3xl shadow-[0_-8px_28px_rgba(0,0,0,0.16)] dark:shadow-[0_-10px_32px_rgba(0,0,0,0.55)] pb-safe select-none overflow-hidden'
       }
     >
       {/* Dimming overlay when photo theme is used */}

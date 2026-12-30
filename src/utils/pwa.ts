@@ -108,6 +108,12 @@ export function registerServiceWorker(): void {
     return;
   }
 
+  // Skip Service Worker on non-HTTP(S) embedded WebView protocols (file:, capacitor:, ionic:)
+  const protocol = window.location.protocol;
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    return;
+  }
+
   // Capture beforeinstallprompt event
   window.addEventListener('beforeinstallprompt', (e) => {
     // Prevent standard mini-infobar on mobile so we have full programmatic control
