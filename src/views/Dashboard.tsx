@@ -403,95 +403,97 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
         </div>
       </div>
 
-      {/* Quick Actions Component (Displays at least 2 actions side-by-side) */}
-      <motion.div 
-        initial={{ opacity: 0, y: 10 }} 
-        animate={{ opacity: 1, y: 0 }} 
-        transition={{ duration: 0.4, delay: 0.4 }} 
-        className="mt-4 text-left"
-      >
-        <h3 className="text-xs font-bold text-indigo-900 uppercase tracking-widest mb-3 flex items-center gap-2">
-           <Play size={14} /> Quick Actions
-        </h3>
-        
-        <div className="grid grid-cols-2 gap-3">
-          {actions.slice(0, 2).map((action, idx) => {
-            const actId = action.id ?? action.Id;
-            const name = action.actionName ?? action.ActionName ?? `Action #${actId}`;
-            const isActive = action.actionActive ?? action.ActionActive ?? action.isActive ?? action.IsActive ?? false;
-            const isToggling = togglingActionId === actId;
-            
-            return (
-              <motion.div
-                key={actId ?? idx}
-                whileHover={{ scale: 1.025 }}
-                whileTap={{ scale: 0.965 }}
-                transition={CARD_SPRING}
-                className={`border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm hover:shadow-md flex flex-col justify-between gap-3 relative overflow-hidden transition-shadow duration-200 will-change-transform ${
-                  isActive
-                    ? 'ring-1 ring-indigo-500/25'
-                    : ''
-                }`}
-              >
-                <div className="flex-1 min-w-0">
-                  <p className="font-black text-zinc-800 dark:text-zinc-100 text-sm truncate">{name}</p>
-                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-medium mt-1">
-                    {action.actionDescription ?? action.ActionDescription ?? "Automation macro"}
-                  </p>
-                </div>
-                
-                <div className="flex items-center justify-between gap-2 mt-2">
-                  <span className={`text-[9px] font-bold uppercase px-2.5 py-1 rounded-full ${
-                    isActive 
-                      ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300' 
-                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400'
-                  }`}>
-                    {isActive ? 'Active' : 'Inactive'}
-                  </span>
-                  
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.08 }}
-                    whileTap={{ scale: 0.9 }}
-                    transition={CARD_SPRING}
-                    onClick={() => handleToggleAction(actId)}
-                    disabled={isToggling}
-                    className={`p-2 flex items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
-                      isActive 
-                        ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-100 dark:border-indigo-900/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/60' 
-                        : 'bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    {isToggling ? (
-                      <LoaderCircle size={18} className="animate-spin text-indigo-600 dark:text-indigo-400" />
-                    ) : isActive ? (
-                      <Pause size={18} fill="currentColor" />
-                    ) : (
-                      <Play size={18} fill="currentColor" />
-                    )}
-                  </motion.button>
-                </div>
-              </motion.div>
-            );
-          })}
+      {/* Quick Actions Component (hidden when the user has no actions) */}
+      {actions.length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 10 }} 
+          animate={{ opacity: 1, y: 0 }} 
+          transition={{ duration: 0.4, delay: 0.4 }} 
+          className="mt-4 text-left"
+        >
+          <h3 className="text-xs font-bold text-indigo-900 uppercase tracking-widest mb-3 flex items-center gap-2">
+             <Play size={14} /> Quick Actions
+          </h3>
           
-          {/* Fallback to show mock templates if fewer than 2 actions exist in the database */}
-          {actions.length < 2 && Array.from({ length: 2 - actions.length }).map((_, i) => (
-            <motion.div
-              key={`mock-${i}`}
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.975 }}
-              transition={CARD_SPRING}
-              className="border border-dashed border-zinc-800 dark:border-zinc-200 p-3.5 bg-zinc-50/50 dark:bg-zinc-900/20 rounded-xl flex flex-col justify-center items-center gap-1.5 py-6 will-change-transform"
-            >
-              <Play size={18} className="text-zinc-300 dark:text-zinc-700" />
-              <p className="text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-widest text-center">
-                Action Spot Available
-              </p>
-            </motion.div>
-          ))}
-        </div>
-      </motion.div>
+          <div className="grid grid-cols-2 gap-3">
+            {actions.slice(0, 2).map((action, idx) => {
+              const actId = action.id ?? action.Id;
+              const name = action.actionName ?? action.ActionName ?? `Action #${actId}`;
+              const isActive = action.actionActive ?? action.ActionActive ?? action.isActive ?? action.IsActive ?? false;
+              const isToggling = togglingActionId === actId;
+              
+              return (
+                <motion.div
+                  key={actId ?? idx}
+                  whileHover={{ scale: 1.025 }}
+                  whileTap={{ scale: 0.965 }}
+                  transition={CARD_SPRING}
+                  className={`border border-zinc-800 dark:border-zinc-200 p-4 bg-white dark:bg-zinc-900 rounded-xl shadow-sm hover:shadow-md flex flex-col justify-between gap-3 relative overflow-hidden transition-shadow duration-200 will-change-transform ${
+                    isActive
+                      ? 'ring-1 ring-indigo-500/25'
+                      : ''
+                  }`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <p className="font-black text-zinc-800 dark:text-zinc-100 text-sm truncate">{name}</p>
+                    <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-medium mt-1">
+                      {action.actionDescription ?? action.ActionDescription ?? "Automation macro"}
+                    </p>
+                  </div>
+                  
+                  <div className="flex items-center justify-between gap-2 mt-2">
+                    <span className={`text-[9px] font-bold uppercase px-2.5 py-1 rounded-full ${
+                      isActive 
+                        ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300' 
+                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400'
+                    }`}>
+                      {isActive ? 'Active' : 'Inactive'}
+                    </span>
+                    
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.08 }}
+                      whileTap={{ scale: 0.9 }}
+                      transition={CARD_SPRING}
+                      onClick={() => handleToggleAction(actId)}
+                      disabled={isToggling}
+                      className={`p-2 flex items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
+                        isActive 
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-100 dark:border-indigo-900/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/60' 
+                          : 'bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      {isToggling ? (
+                        <LoaderCircle size={18} className="animate-spin text-indigo-600 dark:text-indigo-400" />
+                      ) : isActive ? (
+                        <Pause size={18} fill="currentColor" />
+                      ) : (
+                        <Play size={18} fill="currentColor" />
+                      )}
+                    </motion.button>
+                  </div>
+                </motion.div>
+              );
+            })}
+            
+            {/* Fallback placeholder if only 1 action exists */}
+            {actions.length < 2 && Array.from({ length: 2 - actions.length }).map((_, i) => (
+              <motion.div
+                key={`mock-${i}`}
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.975 }}
+                transition={CARD_SPRING}
+                className="border border-dashed border-zinc-800 dark:border-zinc-200 p-3.5 bg-zinc-50/50 dark:bg-zinc-900/20 rounded-xl flex flex-col justify-center items-center gap-1.5 py-6 will-change-transform"
+              >
+                <Play size={18} className="text-zinc-300 dark:text-zinc-700" />
+                <p className="text-[10px] font-bold text-zinc-400 dark:text-zinc-500 uppercase tracking-widest text-center">
+                  Action Spot Available
+                </p>
+              </motion.div>
+            ))}
+          </div>
+        </motion.div>
+      )}
 
       {/* Recent Logs Section */}
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: 0.5 }} className="mt-4 text-left">

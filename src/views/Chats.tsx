@@ -1512,6 +1512,99 @@ export default function Chats({
     };
   }, [callState, liveKitConnectionState, liveKitPoorConnection]);
 
+  // Incoming video call live front-camera background preview
+  const incomingVideoPreviewStreamRef = useRef<MediaStream | null>(null);
+  const incomingVideoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const [hasIncomingVideoPreview, setHasIncomingVideoPreview] = useState(false);
+
+  const stopIncomingVideoPreview = () => {
+    const stream = incomingVideoPreviewStreamRef.current;
+    if (stream) {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      incomingVideoPreviewStreamRef.current = null;
+    }
+    if (incomingVideoPreviewRef.current) {
+      try {
+        incomingVideoPreviewRef.current.srcObject = null;
+      } catch {}
+    }
+    setHasIncomingVideoPreview(false);
+  };
+
+  // Swipe right to Accept / swipe left to Decline state on incoming call screen
+  const [incomingSwipeX, setIncomingSwipeX] = useState(0);
+  const incomingSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const incomingSwipeTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    if (callState !== 'ringing_incoming') {
+      setIncomingSwipeX(0);
+      incomingSwipeStartRef.current = null;
+      incomingSwipeTriggeredRef.current = false;
+    }
+  }, [callState]);
+
+  const activeCallIsVideo = activeCall ? isVideoCallFlag(activeCall) : false;
+  useEffect(() => {
+    const shouldShowPreview =
+      callState === 'ringing_incoming' &&
+      Boolean(activeCall) &&
+      !isCallMinimized &&
+      activeCallIsVideo;
+
+    if (!shouldShowPreview) {
+      stopIncomingVideoPreview();
+      return;
+    }
+
+    let cancelled = false;
+    const startPreview = async () => {
+      try {
+        if (!navigator?.mediaDevices?.getUserMedia) return;
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {}
+          });
+          return;
+        }
+        incomingVideoPreviewStreamRef.current = stream;
+        if (incomingVideoPreviewRef.current) {
+          incomingVideoPreviewRef.current.srcObject = stream;
+          incomingVideoPreviewRef.current.play().catch(() => {});
+        }
+        setHasIncomingVideoPreview(true);
+      } catch {
+        setHasIncomingVideoPreview(false);
+      }
+    };
+
+    void startPreview();
+
+    return () => {
+      cancelled = true;
+      stopIncomingVideoPreview();
+    };
+  }, [callState, activeCall?.id, activeCall?.Id, isCallMinimized, activeCallIsVideo]);
+
+  useEffect(() => {
+    if (hasIncomingVideoPreview && incomingVideoPreviewRef.current && incomingVideoPreviewStreamRef.current) {
+      if (incomingVideoPreviewRef.current.srcObject !== incomingVideoPreviewStreamRef.current) {
+        incomingVideoPreviewRef.current.srcObject = incomingVideoPreviewStreamRef.current;
+        incomingVideoPreviewRef.current.play().catch(() => {});
+      }
+    }
+  }, [hasIncomingVideoPreview]);
+
   // 10-second auto-hide timer for call controls & group tile strip (all audio & video calls)
   const scheduleCallControlsAutoHide = () => {
     if (callControlsHideTimerRef.current) {
@@ -2883,6 +2976,7 @@ export default function Chats({
 
   const proceedWithAcceptCall = async () => {
     if (!activeCall) return;
+    stopIncomingVideoPreview();
     const callId = activeCall.id || activeCall.Id;
     const numericCallId = Number(callId);
     if (numericCallId > 0 && otherDeviceHandledCallIdsRef.current.has(numericCallId)) return;
@@ -2989,6 +3083,7 @@ export default function Chats({
 
   const handleRejectCall = async () => {
     if (!activeCall) return;
+    stopIncomingVideoPreview();
     const savedCall = activeCall;
     try {
       triggerHaptic('heavy');
@@ -3310,7 +3405,37 @@ export default function Chats({
   const [activeWallpaperUrl, setActiveWallpaperUrl] = useState<string | null>(null);
   const [pinnedChatIds, setPinnedChatIds] = useState<string[]>(() => getPinnedChatIds());
   const [showChatHeaderMenu, setShowChatHeaderMenu] = useState(false);
+  const chatHeaderMenuRef = useRef<HTMLDivElement | null>(null);
   const [themeEditorTarget, setThemeEditorTarget] = useState<{ id: string; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!showChatHeaderMenu) return;
+
+    const handleOutsidePointer = (e: PointerEvent | MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (chatHeaderMenuRef.current && target && chatHeaderMenuRef.current.contains(target)) {
+        return;
+      }
+      setShowChatHeaderMenu(false);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowChatHeaderMenu(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointer, true);
+    document.addEventListener('mousedown', handleOutsidePointer, true);
+    document.addEventListener('touchstart', handleOutsidePointer, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointer, true);
+      document.removeEventListener('mousedown', handleOutsidePointer, true);
+      document.removeEventListener('touchstart', handleOutsidePointer, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [showChatHeaderMenu]);
   const [chatActionSheetChat, setChatActionSheetChat] = useState<ChatRoom | null>(null);
   const chatLongPressTimerRef = useRef<number | null>(null);
   const chatLongPressTriggeredRef = useRef<boolean>(false);
@@ -8905,6 +9030,7 @@ export default function Chats({
                 </button>
 
                 {/* Three-dots Menu (WhatsApp-style) */}
+                <div ref={chatHeaderMenuRef} className="relative flex items-center">
                 <button
                   type="button"
                   onClick={() => {
@@ -8994,6 +9120,7 @@ export default function Chats({
                     </div>
                   </>
                 )}
+                </div>
               </div>
             </header>
 
@@ -9276,17 +9403,17 @@ export default function Chats({
                               }}
                               style={
                                 isMe
-                                  ? { backgroundColor: sentBubbleBg, borderColor: sentBubbleBg, color: sentBubbleText }
+                                  ? { backgroundColor: sentBubbleBg, color: sentBubbleText }
                                   : hasCustomReceivedBg
                                   ? { backgroundColor: receivedBubbleBg, borderColor: 'rgba(0,0,0,0.08)', color: receivedBubbleText }
                                   : undefined
                               }
-                              className={`px-3 py-2.5 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[200px] text-left relative border transition-transform active:scale-[0.99] cursor-pointer ${
+                              className={`px-3 py-2.5 rounded-2xl shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[200px] text-left relative transition-transform active:scale-[0.99] cursor-pointer ${
                                 isMe
-                                  ? (sentBubbleIsLight ? 'text-[#111B21]' : 'text-white')
+                                  ? `border-0 ${sentBubbleIsLight ? 'text-[#111B21]' : 'text-white'}`
                                   : hasCustomReceivedBg
-                                  ? (receivedBubbleIsLight ? 'text-[#111B21]' : 'text-white')
-                                  : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
+                                  ? `border ${receivedBubbleIsLight ? 'text-[#111B21]' : 'text-white'}`
+                                  : 'border bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
                               }`}
                             >
                               {/* User image next to their name in the call card */}
@@ -9472,11 +9599,7 @@ export default function Chats({
                       ? '#202C33'
                       : '#FFFFFF';
 
-                    const cornerRadiusClass = isFirstInGroup
-                      ? msg.isMe
-                        ? 'rounded-2xl rounded-tr-[3px]'
-                        : 'rounded-2xl rounded-tl-[3px]'
-                      : 'rounded-2xl';
+                    const cornerRadiusClass = 'rounded-2xl';
 
                     const renderTickIcon = (forceWhite = false) =>
                       msg.isMe && (
@@ -9556,7 +9679,7 @@ export default function Chats({
                               ...(isMsgHighlighted
                                 ? {}
                                 : msg.isMe
-                                ? { backgroundColor: sentBubbleBg, borderColor: sentBubbleBg, color: sentBubbleText }
+                                ? { backgroundColor: sentBubbleBg, color: sentBubbleText }
                                 : hasCustomReceivedBg
                                 ? { backgroundColor: receivedBubbleBg, borderColor: 'rgba(0,0,0,0.08)', color: receivedBubbleText }
                                 : {})
@@ -9567,43 +9690,16 @@ export default function Chats({
                                 : hasRichLinkPreview
                                 ? 'p-[3px]'
                                 : 'px-3 py-1.5'
-                            } ${cornerRadiusClass} shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[72px] inline-block relative border cursor-pointer select-none transition-all duration-500 active:scale-[0.99] ${
+                            } ${cornerRadiusClass} shadow-[0_1px_1.5px_rgba(0,0,0,0.08)] max-w-[82%] sm:max-w-[75%] min-w-[72px] inline-block relative cursor-pointer select-none transition-all duration-500 active:scale-[0.99] ${
                               isMsgHighlighted
-                                ? 'bg-[#D9FDD3] dark:bg-[#025144] border-[#00A884]/55 text-[#111B21] dark:text-[#E9EDEF] ring-2 ring-[#00A884]/40 shadow-md'
+                                ? 'border bg-[#D9FDD3] dark:bg-[#025144] border-[#00A884]/55 text-[#111B21] dark:text-[#E9EDEF] ring-2 ring-[#00A884]/40 shadow-md'
                                 : msg.isMe
-                                ? (sentBubbleIsLight ? 'text-[#111B21]' : 'text-white')
+                                ? `border-0 ${sentBubbleIsLight ? 'text-[#111B21]' : 'text-white'}`
                                 : hasCustomReceivedBg
-                                ? (receivedBubbleIsLight ? 'text-[#111B21]' : 'text-white')
-                                : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
+                                ? `border ${receivedBubbleIsLight ? 'text-[#111B21]' : 'text-white'}`
+                                : 'border bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
                             }`}
                           >
-                            {/* Authentic WhatsApp Bubble Tail on the first message of a consecutive burst */}
-                            {isFirstInGroup && !isMsgHighlighted && (
-                              msg.isMe ? (
-                                <svg
-                                  viewBox="0 0 8 13"
-                                  width="8"
-                                  height="13"
-                                  className="absolute top-[-1px] -right-[7px] pointer-events-none"
-                                  style={{ fill: bubbleBgColor }}
-                                  aria-hidden="true"
-                                >
-                                  <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
-                                </svg>
-                              ) : (
-                                <svg
-                                  viewBox="0 0 8 13"
-                                  width="8"
-                                  height="13"
-                                  className="absolute top-[-1px] -left-[7px] pointer-events-none"
-                                  style={{ fill: bubbleBgColor }}
-                                  aria-hidden="true"
-                                >
-                                  <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
-                                </svg>
-                              )
-                            )}
-                            
                             {!msg.isMe && activeChat.isGroup && (
                               <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1 leading-tight">{msg.senderName}</p>
                             )}
@@ -10092,7 +10188,10 @@ export default function Chats({
             </AnimatePresence>
 
             {/* Input Area — Transparent so chat wallpaper shines right behind input & buttons */}
-            <div className="bg-transparent px-2.5 py-2 shrink-0 pb-safe flex flex-col relative z-10">
+            <div
+              className="bg-transparent px-2.5 pt-2 shrink-0 flex flex-col relative z-10"
+              style={{ paddingBottom: 'calc(1rem + var(--safe-area-bottom))' }}
+            >
               {/* WhatsApp-style Floating Attachment Popup Menu */}
               <WhatsAppAttachmentSheet
                 open={showAttachmentSheet}
@@ -11236,17 +11335,17 @@ export default function Chats({
                   margin: 0,
                   pointerEvents: 'none',
                   ...(overlayMsg.isMe
-                    ? { backgroundColor: sentBubbleBg, borderColor: sentBubbleBg, color: sentBubbleText }
+                    ? { backgroundColor: sentBubbleBg, color: sentBubbleText }
                     : hasCustomReceivedBg
                     ? { backgroundColor: receivedBubbleBg, borderColor: 'rgba(0,0,0,0.08)', color: receivedBubbleText }
                     : {})
                 }}
-                className={`px-3 py-2 rounded-2xl shadow-lg border max-w-[90%] inline-block ${
+                className={`px-3 py-2 rounded-2xl shadow-lg max-w-[90%] inline-block ${
                   overlayMsg.isMe
-                    ? (sentBubbleIsLight ? 'text-[#111B21]' : 'text-white')
+                    ? `border-0 ${sentBubbleIsLight ? 'text-[#111B21]' : 'text-white'}`
                     : hasCustomReceivedBg
-                    ? (receivedBubbleIsLight ? 'text-[#111B21]' : 'text-white')
-                    : 'bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
+                    ? `border ${receivedBubbleIsLight ? 'text-[#111B21]' : 'text-white'}`
+                    : 'border bg-[#FFFFFF] border-black/[0.06] dark:bg-[#202C33] dark:border-white/[0.06] text-[#111B21] dark:text-[#E9EDEF]'
                 } scale-100 z-[160] overflow-visible`}
               >
                 {!overlayMsg.isMe && activeChat?.isGroup && (
@@ -12042,13 +12141,46 @@ export default function Chats({
             activeCall.ImageUrl ||
             '';
 
+          const canAcceptIncoming =
+            Number(activeCall?.callerPersonId || activeCall?.CallerPersonId) !== Number(currentUserId);
+          const handleIncomingPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+            if (callState !== 'ringing_incoming') return;
+            incomingSwipeStartRef.current = { x: e.clientX, y: e.clientY };
+            incomingSwipeTriggeredRef.current = false;
+          };
+          const handleIncomingPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+            if (callState !== 'ringing_incoming' || !incomingSwipeStartRef.current) return;
+            const dx = e.clientX - incomingSwipeStartRef.current.x;
+            const dy = Math.abs(e.clientY - incomingSwipeStartRef.current.y);
+            if (dy > Math.abs(dx) && Math.abs(dx) < 16) return;
+            const clamped = Math.max(-150, Math.min(canAcceptIncoming ? 150 : 0, dx));
+            setIncomingSwipeX(clamped);
+          };
+          const handleIncomingPointerEnd = () => {
+            if (callState !== 'ringing_incoming' || !incomingSwipeStartRef.current) return;
+            const dx = incomingSwipeX;
+            incomingSwipeStartRef.current = null;
+            setIncomingSwipeX(0);
+            if (dx >= 90 && canAcceptIncoming) {
+              incomingSwipeTriggeredRef.current = true;
+              void handleAcceptCall();
+            } else if (dx <= -90) {
+              incomingSwipeTriggeredRef.current = true;
+              void handleRejectCall();
+            }
+          };
+
           return (
           <motion.div
             initial={{ opacity: 0, scale: 1.05 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             onClick={handleCallSurfaceTap}
-            className="fixed inset-0 z-[250] bg-zinc-950 text-white flex flex-col justify-between overflow-hidden select-none"
+            onPointerDown={handleIncomingPointerDown}
+            onPointerMove={handleIncomingPointerMove}
+            onPointerUp={handleIncomingPointerEnd}
+            onPointerCancel={handleIncomingPointerEnd}
+            className="fixed inset-0 z-[250] bg-zinc-950 text-white flex flex-col justify-between overflow-hidden select-none touch-pan-y"
           >
             {/* Minimize button */}
             <button
@@ -12061,6 +12193,44 @@ export default function Chats({
             >
               <ChevronDown size={18} />
             </button>
+
+            {/* Incoming video call live front-camera background */}
+            {callState === 'ringing_incoming' && isVideoCallType && (
+              <>
+                <video
+                  ref={(el) => {
+                    incomingVideoPreviewRef.current = el;
+                    if (el && incomingVideoPreviewStreamRef.current && el.srcObject !== incomingVideoPreviewStreamRef.current) {
+                      el.srcObject = incomingVideoPreviewStreamRef.current;
+                      el.play().catch(() => {});
+                    }
+                  }}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`fixed inset-0 z-0 w-full h-full object-cover scale-x-[-1] pointer-events-none transition-opacity duration-300 ${
+                    hasIncomingVideoPreview ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+                {hasIncomingVideoPreview && (
+                  <div className="fixed inset-0 z-0 bg-gradient-to-b from-black/60 via-black/35 to-black/75 pointer-events-none" />
+                )}
+              </>
+            )}
+
+            {/* Swipe edge glow hints for incoming call accept/decline */}
+            {callState === 'ringing_incoming' && incomingSwipeX !== 0 && (
+              <div
+                aria-hidden="true"
+                className="fixed inset-0 z-[255] pointer-events-none transition-opacity"
+                style={{
+                  background:
+                    incomingSwipeX > 0
+                      ? `linear-gradient(to left, rgba(16, 185, 129, ${Math.min(0.45, incomingSwipeX / 220)}), transparent 55%)`
+                      : `linear-gradient(to right, rgba(225, 29, 72, ${Math.min(0.45, Math.abs(incomingSwipeX) / 220)}), transparent 55%)`,
+                }}
+              />
+            )}
 
             {/* Chat theme wallpaper backdrop for ALL audio calls (group & non-group), dark gradient for video calls */}
             {showChatThemeBackdrop ? (
@@ -12083,7 +12253,7 @@ export default function Chats({
                 {/* Adaptive vignette scrim preserves chat theme colors while ensuring crisp call controls & text contrast */}
                 <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/30 to-black/65 pointer-events-none" />
               </div>
-            ) : !isFullScreenOneToOneVideo ? (
+            ) : !isFullScreenOneToOneVideo && !(callState === 'ringing_incoming' && isVideoCallType && hasIncomingVideoPreview) ? (
               <div className="absolute inset-0 z-0 bg-gradient-to-b from-zinc-900/60 via-zinc-950 to-black pointer-events-none" />
             ) : null}
             
@@ -12627,30 +12797,62 @@ export default function Chats({
                       </>
                     )}
 
-                    {/* Incoming Ringing controls */}
+                    {/* Incoming Ringing controls (tap or swipe left to Decline / swipe right to Accept) */}
                     {callState === 'ringing_incoming' && (
-                      <div className="flex gap-12">
-                        <button
-                          onClick={handleRejectCall}
-                          className="flex flex-col items-center gap-2"
+                      <div className="flex flex-col items-center gap-3">
+                        <div
+                          style={{
+                            transform: incomingSwipeX !== 0 ? `translateX(${incomingSwipeX * 0.55}px)` : undefined,
+                            transition: incomingSwipeStartRef.current ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                          }}
+                          className="flex gap-12 items-center"
                         >
-                          <div className="p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95">
-                            <Phone size={24} className="rotate-[135deg]" />
-                          </div>
-                          <span className="text-[11px] font-bold lowercase tracking-wider text-rose-500">decline</span>
-                        </button>
-
-                        {Number(activeCall?.callerPersonId || activeCall?.CallerPersonId) !== Number(currentUserId) && (
                           <button
-                            onClick={handleAcceptCall}
-                            className="flex flex-col items-center gap-2"
+                            onClick={() => {
+                              if (incomingSwipeTriggeredRef.current) return;
+                              void handleRejectCall();
+                            }}
+                            className="flex flex-col items-center gap-2 cursor-pointer"
                           >
-                            <div className="p-5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full shadow-2xl transition-all border border-emerald-400 transform hover:scale-110 active:scale-95 animate-bounce">
-                              <Phone size={24} />
+                            <div
+                              className={`p-5 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-2xl transition-all border border-rose-500 transform hover:scale-105 active:scale-95 ${
+                                incomingSwipeX <= -60 ? 'scale-110 ring-4 ring-rose-400/50' : ''
+                              }`}
+                            >
+                              <Phone size={24} className="rotate-[135deg]" />
                             </div>
-                            <span className="text-[11px] font-bold lowercase tracking-wider text-emerald-400">accept</span>
+                            <span className="text-[11px] font-bold tracking-wider text-rose-400">Decline</span>
                           </button>
-                        )}
+
+                          {canAcceptIncoming && (
+                            <button
+                              onClick={() => {
+                                if (incomingSwipeTriggeredRef.current) return;
+                                void handleAcceptCall();
+                              }}
+                              className="flex flex-col items-center gap-2 cursor-pointer"
+                            >
+                              <div
+                                className={`p-5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full shadow-2xl transition-all border border-emerald-400 transform hover:scale-110 active:scale-95 animate-bounce ${
+                                  incomingSwipeX >= 60 ? 'scale-110 ring-4 ring-emerald-300/50 animate-none' : ''
+                                }`}
+                              >
+                                <Phone size={24} />
+                              </div>
+                              <span className="text-[11px] font-bold tracking-wider text-emerald-400">Accept</span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-4 text-[10px] font-semibold tracking-wide text-white/65 pointer-events-none select-none">
+                          <span className={`flex items-center gap-1 transition-colors ${incomingSwipeX < -20 ? 'text-rose-400' : ''}`}>
+                            <ChevronLeft size={12} /> Swipe left to Decline
+                          </span>
+                          {canAcceptIncoming && (
+                            <span className={`flex items-center gap-1 transition-colors ${incomingSwipeX > 20 ? 'text-emerald-400' : ''}`}>
+                              Swipe right to Accept <ChevronLeft size={12} className="rotate-180" />
+                            </span>
+                          )}
+                        </div>
                       </div>
                     )}
 
