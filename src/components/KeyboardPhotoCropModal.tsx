@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Check, Crop, SunMedium, RotateCcw } from 'lucide-react';
+import { Check, Crop, SunMedium, RotateCcw } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 
 interface KeyboardPhotoCropModalProps {
@@ -28,6 +28,38 @@ export function KeyboardPhotoCropModal({
   const [overlayDim, setOverlayDim] = useState(0.32);
   const [keyOpacity, setKeyOpacity] = useState(0.42);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Draggable bottom sheet dismiss state (matches ChatThemeEditor)
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [isSheetDragging, setIsSheetDragging] = useState(false);
+  const sheetDragStartYRef = useRef<number | null>(null);
+
+  const handleSheetDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    sheetDragStartYRef.current = e.clientY;
+    setIsSheetDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handleSheetDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (sheetDragStartYRef.current === null) return;
+    const dy = Math.max(0, e.clientY - sheetDragStartYRef.current);
+    setSheetDragY(dy);
+  };
+
+  const handleSheetDragEnd = () => {
+    if (sheetDragStartYRef.current === null) return;
+    const finalY = sheetDragY;
+    sheetDragStartYRef.current = null;
+    setIsSheetDragging(false);
+    if (finalY >= 85) {
+      setSheetDragY(0);
+      onCancel();
+    } else {
+      setSheetDragY(0);
+    }
+  };
 
   // Natural image dimensions & rendered box dimensions inside the stage
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
@@ -222,20 +254,43 @@ export function KeyboardPhotoCropModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-md max-h-[92vh] bg-white dark:bg-zinc-900 rounded-3xl border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col">
+    <div
+      onClick={onCancel}
+      className="fixed inset-0 z-[220] bg-black/50 backdrop-blur-[2px] flex flex-col justify-end"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          transform: sheetDragY > 0 ? `translateY(${sheetDragY}px)` : undefined,
+          transition: isSheetDragging ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+        className="w-full max-h-[82vh] bg-white dark:bg-[#111B21] rounded-t-3xl border-t border-black/10 dark:border-white/10 shadow-2xl overflow-hidden flex flex-col"
+      >
+        {/* Draggable horizontal bar to drag down and close */}
+        <div
+          onPointerDown={handleSheetDragStart}
+          onPointerMove={handleSheetDragMove}
+          onPointerUp={handleSheetDragEnd}
+          onPointerCancel={handleSheetDragEnd}
+          className="w-full pt-2.5 pb-1.5 flex items-center justify-center shrink-0 touch-none cursor-grab active:cursor-grabbing select-none"
+          aria-label="Drag down to close"
+          role="button"
+        >
+          <div className="w-11 h-1.5 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+        </div>
+
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between shrink-0">
+        <div className="px-4 pt-1 pb-2.5 border-b border-slate-100 dark:border-white/10 flex items-center justify-between shrink-0">
           <div className="min-w-0">
             <h4 className="text-sm font-black text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
-              <Crop size={15} className="text-blue-500" />
+              <Crop size={15} className="text-[#00A884]" />
               Crop Keyboard Background
             </h4>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400">
               Drag the box or corners to select the part you want
             </p>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {naturalSize && (
               <button
                 type="button"
@@ -243,7 +298,7 @@ export function KeyboardPhotoCropModal({
                   triggerHaptic('light');
                   resetCropToCenter(naturalSize.w, naturalSize.h);
                 }}
-                className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 cursor-pointer"
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 cursor-pointer"
                 title="Reset crop"
                 aria-label="Reset crop"
               >
@@ -252,11 +307,13 @@ export function KeyboardPhotoCropModal({
             )}
             <button
               type="button"
-              onClick={onCancel}
-              className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 cursor-pointer"
-              aria-label="Cancel crop"
+              disabled={isSaving || !naturalSize}
+              onClick={handleApply}
+              className="w-9 h-9 rounded-full bg-[#00A884] hover:brightness-110 active:scale-95 text-white flex items-center justify-center shadow-sm cursor-pointer transition-all disabled:opacity-50"
+              title="Apply crop"
+              aria-label="Apply crop"
             >
-              <X size={18} />
+              <Check size={18} strokeWidth={2.75} />
             </button>
           </div>
         </div>
@@ -441,26 +498,6 @@ export function KeyboardPhotoCropModal({
               />
             </div>
           </div>
-        </div>
-
-        {/* Footer Actions */}
-        <div className="px-4 py-3 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={isSaving || !naturalSize}
-            onClick={handleApply}
-            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
-          >
-            <Check size={14} strokeWidth={2.5} />
-            {isSaving ? 'Applying...' : 'Crop & Apply'}
-          </button>
         </div>
       </div>
     </div>

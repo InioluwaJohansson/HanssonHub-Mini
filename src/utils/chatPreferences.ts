@@ -9,7 +9,18 @@ export interface ChatThemeConfig {
   wallpaperImageId: string | null;
   wallpaperDim: number; // 0 to 0.65
   showDoodle: boolean;
+  messageFontSize?: number; // px, 12 to 20
+  messageFontWeight?: number; // 400 | 500 | 600 | 700
 }
+
+export const MESSAGE_FONT_SIZE_MIN = 12;
+export const MESSAGE_FONT_SIZE_MAX = 20;
+export const MESSAGE_FONT_WEIGHT_OPTIONS = [
+  { value: 400, label: 'Regular' },
+  { value: 500, label: 'Medium' },
+  { value: 600, label: 'Semibold' },
+  { value: 700, label: 'Bold' },
+] as const;
 
 export interface ChatThemePreset {
   id: string;
@@ -261,6 +272,8 @@ export const DEFAULT_CHAT_THEME: ChatThemeConfig = {
   wallpaperImageId: null,
   wallpaperDim: 0,
   showDoodle: true,
+  messageFontSize: 14,
+  messageFontWeight: 400,
 };
 
 export const DOODLE_BG_DATA_URL =

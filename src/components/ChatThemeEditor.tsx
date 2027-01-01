@@ -7,12 +7,14 @@ import {
   CheckCheck,
   Sun,
   Contrast,
-  X,
 } from 'lucide-react';
 import {
   CHAT_THEME_PRESETS,
   ChatThemeConfig,
   DOODLE_BG_DATA_URL,
+  MESSAGE_FONT_SIZE_MAX,
+  MESSAGE_FONT_SIZE_MIN,
+  MESSAGE_FONT_WEIGHT_OPTIONS,
   PRESAVED_WALLPAPERS,
   WALLPAPER_SWATCHES,
   compressImageFileToDataUrl,
@@ -96,6 +98,38 @@ export function ChatThemeEditor({
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const dimTrackRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Draggable bottom sheet dismiss state
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [isSheetDragging, setIsSheetDragging] = useState(false);
+  const sheetDragStartYRef = useRef<number | null>(null);
+
+  const handleSheetDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    sheetDragStartYRef.current = e.clientY;
+    setIsSheetDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handleSheetDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (sheetDragStartYRef.current === null) return;
+    const dy = Math.max(0, e.clientY - sheetDragStartYRef.current);
+    setSheetDragY(dy);
+  };
+
+  const handleSheetDragEnd = () => {
+    if (sheetDragStartYRef.current === null) return;
+    const finalY = sheetDragY;
+    sheetDragStartYRef.current = null;
+    setIsSheetDragging(false);
+    if (finalY >= 85) {
+      setSheetDragY(0);
+      setShowCustomizeSheet(false);
+    } else {
+      setSheetDragY(0);
+    }
+  };
 
   // Load saved custom wallpaper gallery from IndexedDB
   useEffect(() => {
@@ -387,6 +421,8 @@ export function ChatThemeEditor({
   const sentText = getContrastTextColor(draft.sentBubbleColor);
   const receivedBg = draft.receivedBubbleColor || (isAppDark ? '#202C33' : '#FFFFFF');
   const receivedText = getContrastTextColor(receivedBg);
+  const previewFontSize = draft.messageFontSize ?? 14;
+  const previewFontWeight = draft.messageFontWeight ?? 400;
 
   const dimRatio = Math.max(0, Math.min(1, draft.wallpaperDim / 0.75));
 
@@ -492,7 +528,10 @@ export function ChatThemeEditor({
                 style={{ backgroundColor: receivedBg, color: receivedText }}
                 className="px-3 py-2 rounded-[14px] rounded-tl-none shadow-md"
               >
-                <p className="text-[14.5px] leading-[1.35]">
+                <p
+                  className="leading-[1.35] transition-[font-size,font-weight] duration-100"
+                  style={{ fontSize: `${previewFontSize}px`, fontWeight: previewFontWeight }}
+                >
                   Swipe left or right to preview more themes 🎨✨
                 </p>
                 <p className="text-[11px] text-right mt-0.5 opacity-60 tabular-nums">
@@ -518,7 +557,10 @@ export function ChatThemeEditor({
                 style={{ backgroundColor: draft.sentBubbleColor, color: sentText }}
                 className="px-3 py-2 rounded-[14px] rounded-tr-none shadow-md"
               >
-                <p className="text-[14.5px] leading-[1.35]">
+                <p
+                  className="leading-[1.35] transition-[font-size,font-weight] duration-100"
+                  style={{ fontSize: `${previewFontSize}px`, fontWeight: previewFontWeight }}
+                >
                   {isGlobal
                     ? 'This will replace your existing default chat theme. Only you see your chat themes.'
                     : `This will apply to ${chatName || 'this chat'}. Only you see your chat themes.`}
@@ -637,9 +679,26 @@ export function ChatThemeEditor({
         >
           <div
             onClick={(e) => e.stopPropagation()}
+            style={{
+              transform: sheetDragY > 0 ? `translateY(${sheetDragY}px)` : undefined,
+              transition: isSheetDragging ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
             className="bg-white dark:bg-[#111B21] rounded-t-3xl max-h-[76vh] flex flex-col shadow-2xl border-t border-black/10 dark:border-white/10 overflow-hidden"
           >
-            <div className="flex items-center justify-between px-4 pt-3 pb-2 border-b border-slate-100 dark:border-white/10 shrink-0">
+            {/* Draggable horizontal bar to drag down and close */}
+            <div
+              onPointerDown={handleSheetDragStart}
+              onPointerMove={handleSheetDragMove}
+              onPointerUp={handleSheetDragEnd}
+              onPointerCancel={handleSheetDragEnd}
+              className="w-full pt-2.5 pb-1.5 flex items-center justify-center shrink-0 touch-none cursor-grab active:cursor-grabbing select-none"
+              aria-label="Drag down to close"
+              role="button"
+            >
+              <div className="w-11 h-1.5 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+            </div>
+
+            <div className="flex items-center justify-start px-4 pt-1 pb-2.5 border-b border-slate-100 dark:border-white/10 shrink-0">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -664,82 +723,149 @@ export function ChatThemeEditor({
                   Wallpaper
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowCustomizeSheet(false)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                aria-label="Close customize sheet"
-              >
-                <X size={18} />
-              </button>
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5 pb-6">
               {customizeTab === 'bubbles' ? (
-                <div className="grid grid-cols-2 gap-4 items-start">
-                  {/* Sent Message Bubble Circular Color Picker */}
-                  <div className="flex flex-col items-center gap-2.5">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-4 h-4 rounded-full border border-black/15 dark:border-white/25 shrink-0"
-                        style={{ backgroundColor: draft.sentBubbleColor }}
-                      />
-                      <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                        Sent Bubble
-                      </span>
-                    </div>
-                    <CircularColorPicker
-                      size={146}
-                      value={draft.sentBubbleColor}
-                      onChange={(hex) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          presetId: 'custom',
-                          sentBubbleColor: hex,
-                        }))
-                      }
-                    />
-                  </div>
-
-                  {/* Received Message Bubble Circular Color Picker */}
-                  <div className="flex flex-col items-center gap-2.5">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-4 h-4 rounded-full border border-black/15 dark:border-white/25 shrink-0"
-                        style={{ backgroundColor: receivedBg }}
-                      />
-                      <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                        Received
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
+                <div className="flex flex-col gap-5">
+                  <div className="grid grid-cols-2 gap-4 items-start">
+                    {/* Sent Message Bubble Circular Color Picker */}
+                    <div className="flex flex-col items-center gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-4 h-4 rounded-full border border-black/15 dark:border-white/25 shrink-0"
+                          style={{ backgroundColor: draft.sentBubbleColor }}
+                        />
+                        <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                          Sent Bubble
+                        </span>
+                      </div>
+                      <CircularColorPicker
+                        size={136}
+                        value={draft.sentBubbleColor}
+                        onChange={(hex) =>
                           setDraft((prev) => ({
                             ...prev,
                             presetId: 'custom',
-                            receivedBubbleColor: null,
+                            sentBubbleColor: hex,
                           }))
                         }
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
-                          draft.receivedBubbleColor === null
-                            ? 'bg-[#00A884]/15 border-[#00A884] text-[#00A884]'
-                            : 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
-                        }`}
-                      >
-                        Auto
-                      </button>
+                      />
                     </div>
-                    <CircularColorPicker
-                      size={146}
-                      value={draft.receivedBubbleColor || (isAppDark ? '#202C33' : '#FFFFFF')}
-                      onChange={(hex) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          presetId: 'custom',
-                          receivedBubbleColor: hex,
-                        }))
-                      }
-                    />
+
+                    {/* Received Message Bubble Circular Color Picker */}
+                    <div className="flex flex-col items-center gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-4 h-4 rounded-full border border-black/15 dark:border-white/25 shrink-0"
+                          style={{ backgroundColor: receivedBg }}
+                        />
+                        <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                          Received
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              presetId: 'custom',
+                              receivedBubbleColor: null,
+                            }))
+                          }
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                            draft.receivedBubbleColor === null
+                              ? 'bg-[#00A884]/15 border-[#00A884] text-[#00A884]'
+                              : 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          Auto
+                        </button>
+                      </div>
+                      <CircularColorPicker
+                        size={136}
+                        value={draft.receivedBubbleColor || (isAppDark ? '#202C33' : '#FFFFFF')}
+                        onChange={(hex) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            presetId: 'custom',
+                            receivedBubbleColor: hex,
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {/* Message Text Size & Boldness */}
+                  <div className="border-t border-slate-100 dark:border-white/10 pt-4 flex flex-col gap-4">
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <label
+                          htmlFor="chat-theme-font-size"
+                          className="text-xs font-bold text-slate-800 dark:text-zinc-100"
+                        >
+                          Text size
+                        </label>
+                        <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400 tabular-nums">
+                          {previewFontSize}px
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 select-none">
+                          A
+                        </span>
+                        <input
+                          id="chat-theme-font-size"
+                          type="range"
+                          min={MESSAGE_FONT_SIZE_MIN}
+                          max={MESSAGE_FONT_SIZE_MAX}
+                          step={0.5}
+                          value={previewFontSize}
+                          onChange={(e) => {
+                            const nextSize = parseFloat(e.target.value);
+                            setDraft((prev) => ({
+                              ...prev,
+                              messageFontSize: nextSize,
+                            }));
+                          }}
+                          className="flex-1 h-1.5 rounded-full appearance-none bg-slate-200 dark:bg-zinc-700 accent-[#00A884] cursor-pointer"
+                        />
+                        <span className="text-[18px] font-semibold text-slate-700 dark:text-zinc-200 select-none leading-none">
+                          A
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                        Text boldness
+                      </span>
+                      <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-zinc-800/90">
+                        {MESSAGE_FONT_WEIGHT_OPTIONS.map((opt) => {
+                          const active = previewFontWeight === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  messageFontWeight: opt.value,
+                                }));
+                              }}
+                              style={{ fontWeight: opt.value }}
+                              className={`py-2 px-1 rounded-lg text-[11px] transition-all cursor-pointer whitespace-nowrap ${
+                                active
+                                  ? 'bg-[#00A884] text-white shadow-sm'
+                                  : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
               ) : (

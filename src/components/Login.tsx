@@ -195,119 +195,178 @@ export default function Login({
     }
   };
 
+  const hasUsernameError = isSubmitted && !username;
+  const hasPasswordError = isSubmitted && !password;
+  const showFieldError = Boolean(error);
+
   return (
-    <div className="flex h-full w-full flex-col bg-zinc-50 dark:bg-zinc-950 justify-center px-6">
-      <div className="flex flex-col gap-6 w-full max-w-sm mx-auto">
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-8 shadow-2xl rounded-xl">
-          <h1 className="text-2xl tracking-tight text-zinc-900 dark:text-zinc-100 text-center mb-8 select-none flex justify-center items-center gap-3">
-            <div className="p-1.5 bg-black rounded-xl border border-zinc-700 shadow-md flex-shrink-0 flex items-center justify-center">
-              <ShieldHLogo size={24} />
-            </div>
-            <span className="font-black tracking-tight text-zinc-900 dark:text-white">
-              Home Security
-            </span>
+    <div className="flex h-full w-full flex-col bg-[#f8f9fb] dark:bg-[#0c0d10] justify-center px-5 py-8 overflow-y-auto">
+      <div className="w-full max-w-[360px] mx-auto flex flex-col">
+        {/* Brand Header */}
+        <div className="flex flex-col items-center text-center mb-8 select-none">
+          <div className="w-12 h-12 rounded-2xl bg-[#111318] dark:bg-[#1f222a] border border-black/10 dark:border-white/12 shadow-lg flex items-center justify-center mb-4">
+            <ShieldHLogo size={26} />
+          </div>
+          <h1 className="text-[26px] font-bold tracking-tight text-zinc-950 dark:text-white leading-tight">
+            Sign in
           </h1>
-          <h2 className="text-xl font-bold mb-6 text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-            <LogIn size={24} className="text-zinc-500 dark:text-zinc-400" /> Sign in
-          </h2>
+          <p className="text-[14px] text-zinc-500 dark:text-zinc-400 mt-1.5 leading-snug">
+            Access your Home Security account
+          </p>
+        </div>
+
+        {/* Form Surface */}
+        <div className="bg-[#ffffff] dark:bg-[#14151a] border border-zinc-200/90 dark:border-white/10 rounded-3xl p-6 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.16)] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.7)]">
           <form
             autoComplete="off"
             onSubmit={(e) => {
               e.preventDefault();
               handleLogin();
             }}
-            className="space-y-7"
+            className="flex flex-col gap-5"
           >
-            {/* Username Input */}
-            <div className="flex flex-col gap-1.5 w-full">
-              <label className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 peer-focus:text-black dark:peer-focus:text-white">
-                <User
-                  size={14}
-                  className={`${
-                    error || (isSubmitted && !username)
-                      ? 'text-red-500'
-                      : username
-                      ? 'text-emerald-500'
-                      : 'text-zinc-400'
-                  }`}
-                />
+            {/* Username Field */}
+            <div className="flex flex-col gap-2 w-full">
+              <label
+                htmlFor="login-username"
+                className={`text-[13px] font-semibold tracking-tight transition-colors ${
+                  showFieldError || hasUsernameError
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-zinc-800 dark:text-zinc-200'
+                }`}
+              >
                 Username
               </label>
-              <input
-                type="text"
-                name="signin_username_no_autocomplete"
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck="false"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className={`w-full py-2 bg-transparent border-b-2 focus:outline-none text-zinc-900 dark:text-zinc-100 rounded-none ${
-                  error || (isSubmitted && !username)
-                    ? 'border-red-500'
-                    : username
-                    ? 'border-emerald-500'
-                    : 'border-zinc-300 dark:border-zinc-700'
+              <div
+                className={`group flex items-center h-12 rounded-xl px-3.5 bg-[#f3f4f7] dark:bg-[#1c1e26] border transition-all duration-150 ${
+                  showFieldError || hasUsernameError
+                    ? 'border-rose-500/80 dark:border-rose-500/70 focus-within:ring-2 focus-within:ring-rose-500/20'
+                    : 'border-zinc-200/80 dark:border-white/10 focus-within:border-zinc-900 dark:focus-within:border-zinc-300 focus-within:bg-[#ffffff] dark:focus-within:bg-[#1f212b] focus-within:ring-2 focus-within:ring-zinc-900/10 dark:focus-within:ring-white/15'
                 }`}
-              />
-            </div>
-
-            {/* Password Input */}
-            <div className="flex flex-col gap-1.5 w-full">
-              <label className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 peer-focus:text-black dark:peer-focus:text-white">
-                <Lock
-                  size={14}
-                  className={`${
-                    error || (isSubmitted && !password)
-                      ? 'text-red-500'
-                      : password
-                      ? 'text-emerald-500'
-                      : 'text-zinc-400'
+              >
+                <User
+                  size={17}
+                  strokeWidth={2}
+                  className={`shrink-0 mr-2.5 transition-colors ${
+                    showFieldError || hasUsernameError
+                      ? 'text-rose-500'
+                      : username
+                      ? 'text-zinc-900 dark:text-zinc-100'
+                      : 'text-zinc-400 dark:text-zinc-500 group-focus-within:text-zinc-700 dark:group-focus-within:text-zinc-300'
                   }`}
                 />
+                <input
+                  id="login-username"
+                  type="text"
+                  name="signin_username_no_autocomplete"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck="false"
+                  placeholder="Enter your username"
+                  value={username}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (error) setError('');
+                  }}
+                  className="w-full h-full bg-none border-0 p-0 text-[15px] font-medium text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                  style={{ backgroundColor: 'transparent' }}
+                />
+              </div>
+              {hasUsernameError && (
+                <p className="text-[12px] font-medium text-rose-600 dark:text-rose-400 leading-none">
+                  Username is required
+                </p>
+              )}
+            </div>
+
+            {/* Password Field */}
+            <div className="flex flex-col gap-2 w-full">
+              <label
+                htmlFor="login-password"
+                className={`text-[13px] font-semibold tracking-tight transition-colors ${
+                  showFieldError || hasPasswordError
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-zinc-800 dark:text-zinc-200'
+                }`}
+              >
                 Password
               </label>
-              <div className="relative flex items-center">
+              <div
+                className={`group flex items-center h-12 rounded-xl pl-3.5 pr-1 bg-[#f3f4f7] dark:bg-[#1c1e26] border transition-all duration-150 ${
+                  showFieldError || hasPasswordError
+                    ? 'border-rose-500/80 dark:border-rose-500/70 focus-within:ring-2 focus-within:ring-rose-500/20'
+                    : 'border-zinc-200/80 dark:border-white/10 focus-within:border-zinc-900 dark:focus-within:border-zinc-300 focus-within:bg-[#ffffff] dark:focus-within:bg-[#1f212b] focus-within:ring-2 focus-within:ring-zinc-900/10 dark:focus-within:ring-white/15'
+                }`}
+              >
+                <Lock
+                  size={17}
+                  strokeWidth={2}
+                  className={`shrink-0 mr-2.5 transition-colors ${
+                    showFieldError || hasPasswordError
+                      ? 'text-rose-500'
+                      : password
+                      ? 'text-zinc-900 dark:text-zinc-100'
+                      : 'text-zinc-400 dark:text-zinc-500 group-focus-within:text-zinc-700 dark:group-focus-within:text-zinc-300'
+                  }`}
+                />
                 <input
+                  id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   name="signin_password_no_autocomplete"
                   autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck="false"
+                  placeholder="Enter your password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className={`w-full py-2 pr-8 bg-transparent border-b-2 focus:outline-none text-zinc-900 dark:text-zinc-100 rounded-none ${
-                    error || (isSubmitted && !password)
-                      ? 'border-red-500'
-                      : password
-                      ? 'border-emerald-500'
-                      : 'border-zinc-300 dark:border-zinc-700'
-                  }`}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (error) setError('');
+                  }}
+                  className="w-full h-full bg-none border-0 p-0 text-[15px] font-medium text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                  style={{ backgroundColor: 'transparent' }}
                 />
-                <div
-                  className="absolute right-0 cursor-pointer text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 z-10 transition-colors"
-                  onClick={() => setShowPassword(!showPassword)}
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </div>
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
               </div>
+              {hasPasswordError && (
+                <p className="text-[12px] font-medium text-rose-600 dark:text-rose-400 leading-none">
+                  Password is required
+                </p>
+              )}
             </div>
 
-            <div className="flex gap-2 mt-4">
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200/80 dark:border-rose-500/30 px-3.5 py-2.5"
+              >
+                <p className="text-[12.5px] font-medium text-rose-700 dark:text-rose-300 text-center leading-snug">
+                  {error}
+                </p>
+              </div>
+            )}
+
+            {/* Primary Actions */}
+            <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="submit"
                 disabled={isLoading}
-                className={`flex items-center justify-center gap-2 bg-transparent text-zinc-900 dark:text-zinc-100 py-3 font-bold text-sm tracking-widest border-2 border-zinc-900 dark:border-zinc-100 rounded-md disabled:opacity-50 disabled:cursor-not-allowed ${
-                  hasStoredBiometric ? 'w-[80%]' : 'w-full'
-                }`}
+                className="flex-1 h-12 rounded-xl bg-zinc-950 hover:bg-zinc-800 active:scale-[0.985] dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 font-semibold text-[15px] tracking-[-0.01em] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.35)] dark:shadow-[0_8px_20px_-6px_rgba(255,255,255,0.2)] flex items-center justify-center gap-2 transition-all duration-150 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
               >
                 {isLoading ? (
                   <LoaderCircle size={18} className="animate-spin" />
                 ) : (
-                  <LogIn size={18} strokeWidth={2.5} />
+                  <LogIn size={17} strokeWidth={2.2} />
                 )}
-                {isLoading ? 'SIGNING IN...' : 'Sign in'}
+                <span>{isLoading ? 'Signing in...' : 'Sign in'}</span>
               </button>
 
               {hasStoredBiometric && (
@@ -315,17 +374,14 @@ export default function Login({
                   type="button"
                   onClick={handleBiometricLoginClick}
                   disabled={isLoading}
-                  title="Login with Fingerprint"
-                  className="w-[20%] flex items-center justify-center bg-zinc-900 dark:bg-zinc-100 text-zinc-100 dark:text-zinc-900 py-3 border-2 border-zinc-900 dark:border-zinc-100 rounded-md hover:bg-zinc-700 dark:hover:bg-zinc-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  title="Sign in with fingerprint"
+                  aria-label="Sign in with fingerprint"
+                  className="w-12 h-12 shrink-0 rounded-xl bg-[#f3f4f7] hover:bg-zinc-200/80 dark:bg-[#1c1e26] dark:hover:bg-[#252833] border border-zinc-200/90 dark:border-white/12 text-zinc-900 dark:text-zinc-100 flex items-center justify-center active:scale-[0.96] transition-all duration-150 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <Fingerprint size={24} />
+                  <Fingerprint size={21} strokeWidth={2} />
                 </button>
               )}
             </div>
-
-            {error && (
-              <p className="text-red-500 text-xs text-center font-bold tracking-wide">{error}</p>
-            )}
           </form>
         </div>
       </div>

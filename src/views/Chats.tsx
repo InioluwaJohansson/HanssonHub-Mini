@@ -3437,6 +3437,7 @@ export default function Chats({
     };
   }, [showChatHeaderMenu]);
   const [chatActionSheetChat, setChatActionSheetChat] = useState<ChatRoom | null>(null);
+  const [profilePreviewChat, setProfilePreviewChat] = useState<ChatRoom | null>(null);
   const chatLongPressTimerRef = useRef<number | null>(null);
   const chatLongPressTriggeredRef = useRef<boolean>(false);
 
@@ -3765,6 +3766,8 @@ export default function Chats({
     : isAppDark
     ? '#E9EDEF'
     : '#111B21';
+  const msgFontSize = resolvedActiveTheme.messageFontSize ?? 14;
+  const msgFontWeight = resolvedActiveTheme.messageFontWeight ?? 400;
   const activePresavedWp =
     resolvedActiveTheme.wallpaperType === 'image'
       ? getPresavedWallpaperById(resolvedActiveTheme.wallpaperImageId)
@@ -8735,7 +8738,26 @@ export default function Chats({
                         : 'bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-900 active:bg-zinc-100 dark:active:bg-zinc-800'
                     }`}
                   >
-                    <div className="relative flex-shrink-0">
+                    <div
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        if (chatActionSheetChat) return;
+                        e.stopPropagation();
+                        triggerHaptic('light');
+                        setProfilePreviewChat(chat);
+                      }}
+                      className="relative flex-shrink-0 cursor-pointer active:scale-95 transition-transform"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Preview ${chat.name}`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setProfilePreviewChat(chat);
+                        }
+                      }}
+                    >
                     <div className="w-10 h-10 bg-zinc-100 flex items-center justify-center border border-black rounded-full text-black overflow-hidden">
                       {(() => {
                         if (chat.isGroup) {
@@ -9763,8 +9785,8 @@ export default function Chats({
                                     {renderMsgAttachments(msg)}
                                     {msg.text ? (
                                       <p
-                                        style={{ color: msgBubbleTextColor }}
-                                        className="text-[13.5px] leading-[1.4] px-1 pt-0.5 break-words font-normal whitespace-pre-wrap"
+                                        style={{ color: msgBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                                        className="leading-[1.4] px-1 pt-0.5 break-words whitespace-pre-wrap"
                                       >
                                         {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                       </p>
@@ -9787,8 +9809,8 @@ export default function Chats({
                                     />
                                     {msg.text ? (
                                       <p
-                                        style={{ color: msgBubbleTextColor }}
-                                        className="text-[13.5px] leading-[1.4] px-2 pt-1.5 pb-0.5 break-words font-normal whitespace-pre-wrap"
+                                        style={{ color: msgBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                                        className="leading-[1.4] px-2 pt-1.5 pb-0.5 break-words whitespace-pre-wrap"
                                       >
                                         {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                       </p>
@@ -9829,8 +9851,8 @@ export default function Chats({
                                     </div>
                                     {msg.text ? (
                                       <p
-                                        style={{ color: msgBubbleTextColor }}
-                                        className="text-[13.5px] leading-[1.4] px-2 pt-1.5 pb-0.5 break-words font-normal whitespace-pre-wrap"
+                                        style={{ color: msgBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                                        className="leading-[1.4] px-2 pt-1.5 pb-0.5 break-words whitespace-pre-wrap"
                                       >
                                         {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                       </p>
@@ -9883,8 +9905,8 @@ export default function Chats({
                                           ) : (
                                             <div className="relative px-2.5 pt-1.5 pb-1">
                                               <p
-                                                style={{ color: msgBubbleTextColor }}
-                                                className="text-[14px] leading-[1.38] break-words font-normal whitespace-pre-wrap"
+                                                style={{ color: msgBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                                                className="leading-[1.38] break-words whitespace-pre-wrap"
                                               >
                                                 {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                                 <span
@@ -9907,8 +9929,8 @@ export default function Chats({
                                     return (
                                       <div className="relative">
                                         <p
-                                          style={{ color: msgBubbleTextColor }}
-                                          className="text-[14px] leading-[1.38] break-words font-normal whitespace-pre-wrap"
+                                          style={{ color: msgBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                                          className="leading-[1.38] break-words whitespace-pre-wrap"
                                         >
                                           {renderMessageTextWithLinks(msg.text, msgBubbleIsLight)}
                                           <span
@@ -10241,19 +10263,16 @@ export default function Chats({
               />
 
               {isSendingAttachment && (
-                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-2 mb-2 rounded-xl border border-zinc-200 dark:border-zinc-700 flex justify-between items-center mr-[52px] shadow-sm text-xs">
-                  <div className="flex items-center gap-2 text-[#111B21] dark:text-[#E9EDEF] font-medium truncate">
-                    <LoaderCircle size={14} className="animate-spin text-[#00A884] shrink-0" />
-                    <span className="truncate">Sending file attachment...</span>
-                  </div>
+                <div className="bg-[#FFFFFF] dark:bg-[#202C33] px-3 py-1.5 mb-2 rounded-full border border-zinc-200 dark:border-zinc-700 inline-flex self-end mr-[52px] items-center gap-2 shadow-sm">
+                  <LoaderCircle size={14} className="animate-spin text-[#00A884] shrink-0" />
                   <button
                     type="button"
                     onClick={handleCancelAttachment}
-                    className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white p-1 shrink-0 cursor-pointer"
+                    className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white p-0.5 shrink-0 cursor-pointer"
                     aria-label="Cancel sending files"
                     title="Cancel upload"
                   >
-                    <X size={15} />
+                    <X size={14} />
                   </button>
                 </div>
               )}
@@ -11379,8 +11398,8 @@ export default function Chats({
                     {renderMsgAttachments(overlayMsg)}
                     {overlayMsg.text && (
                       <p
-                        style={{ color: overlayBubbleTextColor }}
-                        className="text-[13.5px] leading-[1.4] pt-1 break-words font-normal whitespace-pre-wrap"
+                        style={{ color: overlayBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                        className="leading-[1.4] pt-1 break-words whitespace-pre-wrap"
                       >
                         {renderMessageTextWithLinks(overlayMsg.text, overlayBubbleIsLight)}
                       </p>
@@ -11402,8 +11421,8 @@ export default function Chats({
                         ))}
                         {!onlyLinks && (
                           <p
-                            style={{ color: overlayBubbleTextColor }}
-                            className="text-[13.5px] leading-[1.4] break-words font-normal whitespace-pre-wrap"
+                            style={{ color: overlayBubbleTextColor, fontSize: `${msgFontSize}px`, fontWeight: msgFontWeight }}
+                            className="leading-[1.4] break-words whitespace-pre-wrap"
                           >
                             {renderMessageTextWithLinks(overlayMsg.text, overlayBubbleIsLight)}
                           </p>
@@ -13094,6 +13113,154 @@ export default function Chats({
             </motion.div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* WhatsApp-style Profile Picture Quick Preview Popup */}
+      <AnimatePresence>
+        {profilePreviewChat && (() => {
+          const previewChat = profilePreviewChat;
+          const partner = !previewChat.isGroup
+            ? previewChat.participants?.find((p: any) => {
+                const pId = p.personId || p.PersonId || p.id || p.Id;
+                return Number(pId) !== Number(currentUserId);
+              })
+            : undefined;
+          const partnerId = partner?.personId || partner?.PersonId || partner?.id || partner?.Id;
+          const personDetails = partnerId
+            ? availablePersons.find((ap) => Number(ap.id || ap.Id) === Number(partnerId))
+            : undefined;
+          const displayName = previewChat.isGroup
+            ? previewChat.name
+            : personDetails?.name || personDetails?.Name || previewChat.name;
+          const displayImg = previewChat.isGroup
+            ? previewChat.imageUrl
+            : previewChat.imageUrl ||
+              previewChat.ImageUrl ||
+              previewChat.partnerImageUrl ||
+              partner?.profileImageUrl ||
+              partner?.ProfileImageUrl ||
+              partner?.imageUrl ||
+              partner?.ImageUrl ||
+              personDetails?.imageUrl ||
+              personDetails?.ImageUrl;
+
+          const openPreviewChat = (openInfo = false) => {
+            setProfilePreviewChat(null);
+            setActiveChat({ ...previewChat, unread: 0 });
+            markChatRead(previewChat.id);
+            if (openInfo) {
+              setShowChatInfo(true);
+            }
+          };
+
+          return (
+            <motion.div
+              key="profile-preview-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setProfilePreviewChat(null)}
+              className="fixed inset-0 z-[210] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-6"
+            >
+              <motion.div
+                key="profile-preview-card"
+                initial={{ opacity: 0, scale: 0.88, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.9, y: 8 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-[272px] max-w-full bg-white dark:bg-[#202C33] rounded-2xl overflow-hidden shadow-2xl border border-black/10 dark:border-white/10"
+              >
+                <div className="relative w-full aspect-square bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center overflow-hidden">
+                  {displayImg ? (
+                    <AuthImage
+                      src={displayImg}
+                      alt={displayName}
+                      className="w-full h-full object-cover"
+                      priority={FilePriority.NORMAL}
+                      fallback={
+                        previewChat.isGroup ? (
+                          <Users size={72} className="text-zinc-500" />
+                        ) : (
+                          <span className="text-7xl font-black text-zinc-500">
+                            {displayName.charAt(0).toUpperCase()}
+                          </span>
+                        )
+                      }
+                    />
+                  ) : previewChat.isGroup ? (
+                    <Users size={72} className="text-zinc-500" />
+                  ) : (
+                    <span className="text-7xl font-black text-zinc-500">
+                      {displayName.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+
+                  {/* Top translucent name overlay (WhatsApp style) */}
+                  <div className="absolute top-0 inset-x-0 px-3.5 py-2.5 bg-gradient-to-b from-black/65 via-black/40 to-transparent">
+                    <p className="text-white font-semibold text-base truncate drop-shadow-sm">
+                      {displayName}
+                    </p>
+                  </div>
+                </div>
+
+                {/* WhatsApp-style action icons bar */}
+                <div className="grid grid-cols-4 bg-white dark:bg-[#202C33] divide-x divide-black/[0.04] dark:divide-white/[0.05]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      openPreviewChat(false);
+                    }}
+                    className="py-3.5 flex items-center justify-center text-[#00A884] hover:bg-zinc-100 dark:hover:bg-white/5 active:scale-95 transition-all cursor-pointer"
+                    title="Message"
+                    aria-label={`Message ${displayName}`}
+                  >
+                    <MessageCircle size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setProfilePreviewChat(null);
+                      void handleTriggerStartCall(1, previewChat);
+                    }}
+                    className="py-3.5 flex items-center justify-center text-[#00A884] hover:bg-zinc-100 dark:hover:bg-white/5 active:scale-95 transition-all cursor-pointer"
+                    title="Voice call"
+                    aria-label={`Voice call ${displayName}`}
+                  >
+                    <Phone size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setProfilePreviewChat(null);
+                      void handleTriggerStartCall(2, previewChat);
+                    }}
+                    className="py-3.5 flex items-center justify-center text-[#00A884] hover:bg-zinc-100 dark:hover:bg-white/5 active:scale-95 transition-all cursor-pointer"
+                    title="Video call"
+                    aria-label={`Video call ${displayName}`}
+                  >
+                    <Video size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      openPreviewChat(true);
+                    }}
+                    className="py-3.5 flex items-center justify-center text-[#00A884] hover:bg-zinc-100 dark:hover:bg-white/5 active:scale-95 transition-all cursor-pointer"
+                    title={previewChat.isGroup ? 'Group info' : 'Contact info'}
+                    aria-label={`Info for ${displayName}`}
+                  >
+                    <Info size={20} />
+                  </button>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
     </div>

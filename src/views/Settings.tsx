@@ -48,6 +48,7 @@ import { ChatThemeEditor } from '../components/ChatThemeEditor';
 import { CHAT_THEME_PRESETS, getGlobalChatTheme } from '../utils/chatPreferences';
 import { GboardKeyboard } from '../components/GboardKeyboard';
 import { KeyboardPhotoCropModal } from '../components/KeyboardPhotoCropModal';
+import { CircularColorPicker } from '../components/CircularColorPicker';
 import {
   KEYBOARD_THEME_PRESETS,
   buildCustomColorKeyboardTheme,
@@ -112,7 +113,7 @@ function ModalInput({
   );
 }
 
-export default function Settings({ onBack, onLogout }: { onBack?: () => void, onLogout?: (skipApiLogout?: boolean) => Promise<void> | void, key?: string | React.Key }) {
+export default function Settings({ onBack, onLogout, onFullScreenChange }: { onBack?: () => void, onLogout?: (skipApiLogout?: boolean) => Promise<void> | void, onFullScreenChange?: (fullscreen: boolean) => void, key?: string | React.Key }) {
   const userDetails = getUserDetails();
   const isOwner = String(userDetails?.RoleName || userDetails?.roleName || userDetails?.role || userDetails?.Role || '').toLowerCase() === 'owner';
 
@@ -263,6 +264,8 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     return 'main';
   });
   const [globalTheme, setGlobalTheme] = useState(() => getGlobalChatTheme());
+  const [showKbColorPicker, setShowKbColorPicker] = useState(false);
+  const [customKbColor, setCustomKbColor] = useState('#1E40AF');
 
   useEffect(() => {
     const syncTheme = () => setGlobalTheme(getGlobalChatTheme());
@@ -641,6 +644,14 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
     }
   };
 
+  useEffect(() => {
+    if (!onFullScreenChange) return;
+    onFullScreenChange(settingsPage === 'appearance');
+    return () => {
+      onFullScreenChange(false);
+    };
+  }, [settingsPage, onFullScreenChange]);
+
   if (settingsPage === 'appearance') {
     return (
       <ChatThemeEditor
@@ -651,7 +662,7 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
   }
 
   return (
-    <div className="flex flex-col h-full bg-slate-50 dark:bg-zinc-950 relative pb-4 overflow-y-auto">
+    <div className="flex flex-col h-full bg-slate-50 dark:bg-zinc-950 relative pb-[calc(6rem+var(--safe-area-bottom))] overflow-y-auto">
       {settingsPage === 'sounds' && (
         <div className="px-5 pt-2.5 pb-5 flex flex-col gap-3 shrink-0 z-10 bg-slate-50 dark:bg-zinc-950">
           <div className="flex items-center justify-between gap-2 mb-1">
@@ -1220,24 +1231,62 @@ export default function Settings({ onBack, onLogout }: { onBack?: () => void, on
                   Choose a theme, custom color, or photo background
                 </p>
               </div>
-              <label
-                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
-                title="Add custom color theme"
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowKbColorPicker((prev) => !prev);
+                }}
+                className="px-2.5 py-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-slate-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors hover:bg-slate-200/70 dark:hover:bg-zinc-700"
+                title="Pick custom color theme"
+                aria-expanded={showKbColorPicker}
               >
-                <Plus size={13} />
-                <span>Color</span>
-                <input
-                  type="color"
-                  defaultValue="#1e40af"
-                  onChange={(e) => {
-                    const custom = buildCustomColorKeyboardTheme(e.target.value, 'Custom Color');
-                    addCustomKeyboardTheme(custom);
-                    triggerHaptic('light');
+                <span
+                  className="w-4 h-4 rounded-full border border-black/15 dark:border-white/25 shrink-0"
+                  style={{
+                    background: `conic-gradient(from 0deg, #ff3b30, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30)`,
                   }}
-                  className="w-4 h-4 rounded border-0 bg-transparent p-0 cursor-pointer"
                 />
-              </label>
+                <span>Color</span>
+              </button>
             </div>
+
+            {showKbColorPicker && (
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 flex flex-col items-center gap-3">
+                <div className="flex items-center justify-between w-full">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-4 h-4 rounded-full border border-black/15 dark:border-white/25"
+                      style={{ backgroundColor: customKbColor }}
+                    />
+                    <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                      Custom Keyboard Color
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const custom = buildCustomColorKeyboardTheme(customKbColor, 'Custom Color');
+                      addCustomKeyboardTheme(custom);
+                      triggerHaptic('medium');
+                      setShowKbColorPicker(false);
+                    }}
+                    className="w-8 h-8 rounded-full bg-[#00A884] hover:brightness-110 active:scale-95 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                    title="Apply custom keyboard color"
+                    aria-label="Apply custom keyboard color"
+                  >
+                    <Check size={16} strokeWidth={2.75} />
+                  </button>
+                </div>
+                <CircularColorPicker
+                  size={168}
+                  value={customKbColor}
+                  onChange={(hex) => {
+                    setCustomKbColor(hex);
+                  }}
+                />
+              </div>
+            )}
 
             <input
               ref={kbPhotoInputRef}
