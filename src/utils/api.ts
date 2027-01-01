@@ -89,12 +89,9 @@ export const saveToken = (token: string) => {
 
 
 export const getToken = () => {
-  const theme = localStorage.getItem('app_theme');
-  if (theme === 'dark') {
-    document.documentElement.classList.add('dark');
-  } else {
-    document.documentElement.classList.remove('dark');
-  }
+  const isDark = localStorage.getItem('app_theme') === 'dark';
+  document.documentElement.classList.toggle('dark', isDark);
+  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
   return localStorage.getItem('auth_token');
 };
 

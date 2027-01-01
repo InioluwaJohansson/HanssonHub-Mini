@@ -210,6 +210,10 @@ export const notifyHostHaptic = (type: HapticType): void => {
   postToHost('haptic', { type });
 };
 
+export const notifyHostExitApp = (): void => {
+  postToHost('exit', { reason: 'back-button' });
+};
+
 const parseInboundMessage = (raw: unknown): HostInboundMessage | null => {
   let obj: unknown = raw;
   if (typeof raw === 'string') {

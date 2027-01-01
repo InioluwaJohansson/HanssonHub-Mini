@@ -202,21 +202,26 @@ export default function Login({
   return (
     <div className="flex h-full w-full flex-col bg-[#f8f9fb] dark:bg-[#0c0d10] justify-center px-5 py-8 overflow-y-auto">
       <div className="w-full max-w-[360px] mx-auto flex flex-col">
-        {/* Brand Header */}
-        <div className="flex flex-col items-center text-center mb-8 select-none">
-          <div className="w-12 h-12 rounded-2xl bg-[#111318] dark:bg-[#1f222a] border border-black/10 dark:border-white/12 shadow-lg flex items-center justify-center mb-4">
-            <ShieldHLogo size={26} />
+        {/* Card Container */}
+        <div className="bg-[#ffffff] dark:bg-[#14151a] border border-zinc-200/90 dark:border-white/10 rounded-3xl p-6 sm:p-7 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.16)] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.7)]">
+          {/* Brand Header inside card */}
+          <div className="flex flex-col items-center text-center mb-6 select-none">
+            <div className="flex items-center justify-center gap-3 mb-4">
+              <div className="w-11 h-11 rounded-2xl bg-[#111318] dark:bg-[#1f222a] border border-black/10 dark:border-white/12 shadow-lg flex items-center justify-center shrink-0">
+                <ShieldHLogo size={24} />
+              </div>
+              <span className="text-[20px] font-bold tracking-tight text-zinc-950 dark:text-white leading-none">
+                Home Security
+              </span>
+            </div>
+            <h1 className="text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white leading-tight">
+              Sign in
+            </h1>
+            <p className="text-[13.5px] text-zinc-500 dark:text-zinc-400 mt-1 leading-snug">
+              Access your Home Security account
+            </p>
           </div>
-          <h1 className="text-[26px] font-bold tracking-tight text-zinc-950 dark:text-white leading-tight">
-            Sign in
-          </h1>
-          <p className="text-[14px] text-zinc-500 dark:text-zinc-400 mt-1.5 leading-snug">
-            Access your Home Security account
-          </p>
-        </div>
 
-        {/* Form Surface */}
-        <div className="bg-[#ffffff] dark:bg-[#14151a] border border-zinc-200/90 dark:border-white/10 rounded-3xl p-6 shadow-[0_18px_48px_-18px_rgba(15,23,42,0.16)] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.7)]">
           <form
             autoComplete="off"
             onSubmit={(e) => {
@@ -241,7 +246,7 @@ export default function Login({
                 className={`group flex items-center h-12 rounded-xl px-3.5 bg-[#f3f4f7] dark:bg-[#1c1e26] border transition-all duration-150 ${
                   showFieldError || hasUsernameError
                     ? 'border-rose-500/80 dark:border-rose-500/70 focus-within:ring-2 focus-within:ring-rose-500/20'
-                    : 'border-zinc-200/80 dark:border-white/10 focus-within:border-zinc-900 dark:focus-within:border-zinc-300 focus-within:bg-[#ffffff] dark:focus-within:bg-[#1f212b] focus-within:ring-2 focus-within:ring-zinc-900/10 dark:focus-within:ring-white/15'
+                    : 'border-zinc-200/80 dark:border-white/10 focus-within:border-zinc-900 dark:focus-within:border-zinc-300 focus-within:ring-2 focus-within:ring-zinc-900/10 dark:focus-within:ring-white/15'
                 }`}
               >
                 <User
@@ -269,8 +274,7 @@ export default function Login({
                     setUsername(e.target.value);
                     if (error) setError('');
                   }}
-                  className="w-full h-full bg-none border-0 p-0 text-[15px] font-medium text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
-                  style={{ backgroundColor: 'transparent' }}
+                  className="seamless-input w-full h-full bg-transparent border-0 p-0 text-[15px] font-medium text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
                 />
               </div>
               {hasUsernameError && (
@@ -296,7 +300,7 @@ export default function Login({
                 className={`group flex items-center h-12 rounded-xl pl-3.5 pr-1 bg-[#f3f4f7] dark:bg-[#1c1e26] border transition-all duration-150 ${
                   showFieldError || hasPasswordError
                     ? 'border-rose-500/80 dark:border-rose-500/70 focus-within:ring-2 focus-within:ring-rose-500/20'
-                    : 'border-zinc-200/80 dark:border-white/10 focus-within:border-zinc-900 dark:focus-within:border-zinc-300 focus-within:bg-[#ffffff] dark:focus-within:bg-[#1f212b] focus-within:ring-2 focus-within:ring-zinc-900/10 dark:focus-within:ring-white/15'
+                    : 'border-zinc-200/80 dark:border-white/10 focus-within:border-zinc-900 dark:focus-within:border-zinc-300 focus-within:ring-2 focus-within:ring-zinc-900/10 dark:focus-within:ring-white/15'
                 }`}
               >
                 <Lock
@@ -324,8 +328,7 @@ export default function Login({
                     setPassword(e.target.value);
                     if (error) setError('');
                   }}
-                  className="w-full h-full bg-none border-0 p-0 text-[15px] font-medium text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
-                  style={{ backgroundColor: 'transparent' }}
+                  className="seamless-input w-full h-full bg-transparent border-0 p-0 text-[15px] font-medium text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
                 />
                 <button
                   type="button"

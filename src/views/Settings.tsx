@@ -313,38 +313,55 @@ export default function Settings({ onBack, onLogout, onFullScreenChange }: { onB
     }
   };
 
+  useEffect(() => {
+    const syncThemeState = () => {
+      setDarkEnabled(localStorage.getItem('app_theme') === 'dark');
+      setSyncWithOs(localStorage.getItem('app_theme_sync') === 'true');
+    };
+    window.addEventListener('theme_sync_changed', syncThemeState);
+    window.addEventListener('storage', syncThemeState);
+    return () => {
+      window.removeEventListener('theme_sync_changed', syncThemeState);
+      window.removeEventListener('storage', syncThemeState);
+    };
+  }, []);
+
   const handleToggleDarkTheme = () => {
-    const nextTheme = !darkEnabled ? 'dark' : 'light';
-    setDarkEnabled(!darkEnabled);
+    const nextDark = !darkEnabled;
+    const nextTheme = nextDark ? 'dark' : 'light';
+    setDarkEnabled(nextDark);
     localStorage.setItem('app_theme', nextTheme);
-    // Disable OS sync if user manually overrides theme
+    // Disable OS sync whenever the user manually toggles the dark theme switch
     if (syncWithOs) {
       setSyncWithOs(false);
-      localStorage.setItem('app_theme_sync', 'false');
-      window.dispatchEvent(new Event('theme_sync_changed'));
     }
-    
-    if (nextTheme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
+    localStorage.setItem('app_theme_sync', 'false');
+
+    document.documentElement.classList.toggle('dark', nextDark);
+    document.documentElement.style.colorScheme = nextTheme;
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', nextDark ? '#09090b' : '#ffffff');
     }
+    window.dispatchEvent(new Event('theme_sync_changed'));
   };
 
   const handleToggleSyncWithOs = () => {
     const nextSync = !syncWithOs;
     setSyncWithOs(nextSync);
     localStorage.setItem('app_theme_sync', String(nextSync));
-    
-    if (nextSync) {
-      const isOsDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      setDarkEnabled(isOsDark);
-      localStorage.setItem('app_theme', isOsDark ? 'dark' : 'light');
-      if (isOsDark) {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
+
+    const nextDark = nextSync
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : darkEnabled;
+    const nextTheme = nextDark ? 'dark' : 'light';
+    setDarkEnabled(nextDark);
+    localStorage.setItem('app_theme', nextTheme);
+    document.documentElement.classList.toggle('dark', nextDark);
+    document.documentElement.style.colorScheme = nextTheme;
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', nextDark ? '#09090b' : '#ffffff');
     }
     window.dispatchEvent(new Event('theme_sync_changed'));
   };

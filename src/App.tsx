@@ -60,6 +60,7 @@ import { useKeyboard } from './context/KeyboardContext';
 import { GboardKeyboard } from './components/GboardKeyboard';
 import {
   isEmbeddedMobileApp,
+  notifyHostExitApp,
   notifyHostReady,
   notifyHostThemeChange,
   notifyHostViewChange,
@@ -113,9 +114,14 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [pullDistance, setPullDistance] = useState(0);
   const [callBannerContainer, setCallBannerContainer] = useState<HTMLDivElement | null>(null);
+  const [exitToast, setExitToast] = useState<string | null>(null);
   const touchStartY = useRef(0);
   const pullDistanceRef = useRef(0);
   const isMousePullingRef = useRef(false);
+  const viewHistoryRef = useRef<ViewType[]>([]);
+  const backPressCountRef = useRef(0);
+  const backPressTimerRef = useRef<number | null>(null);
+  const allowNextPopExitRef = useRef(false);
 
   const currentViewRef = useRef(currentView);
 
@@ -698,22 +704,25 @@ export default function App() {
   useEffect(() => {
     const applyTheme = () => {
       const sync = localStorage.getItem('app_theme_sync') === 'true';
+      let isDark = false;
       if (sync) {
-        const isOsDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        localStorage.setItem('app_theme', isOsDark ? 'dark' : 'light');
-        if (isOsDark) {
-          document.documentElement.classList.add('dark');
-        } else {
-          document.documentElement.classList.remove('dark');
-        }
+        isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        localStorage.setItem('app_theme', isDark ? 'dark' : 'light');
       } else {
-        const theme = localStorage.getItem('app_theme');
-        if (theme === 'dark') {
-          document.documentElement.classList.add('dark');
-        } else {
-          document.documentElement.classList.remove('dark');
+        const storedTheme = localStorage.getItem('app_theme');
+        isDark = storedTheme === 'dark';
+        if (!isDark && storedTheme !== 'light') {
+          localStorage.setItem('app_theme', 'light');
         }
       }
+
+      document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+      const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeColorMeta) {
+        themeColorMeta.setAttribute('content', isDark ? '#09090b' : '#ffffff');
+      }
+      notifyHostThemeChange(isDark ? 'dark' : 'light');
     };
 
     applyTheme();
@@ -739,13 +748,139 @@ export default function App() {
   }, []);
 
   // Bridge events for native mobile WebView / iframe host apps
+  const handleDeviceBackRef = useRef<() => boolean>(() => false);
   const mobileBridgeHandlersRef = useRef({
     currentView: 'dashboard' as ViewType,
     previousView: null as ViewType | null,
     appState: 'splash' as AppState,
-    changeView: (_v: ViewType) => {},
+    changeView: (_v: ViewType, _pushHistory?: boolean) => {},
     quickLock: () => {},
   });
+
+  const resetExitBackCounter = useCallback(() => {
+    backPressCountRef.current = 0;
+    if (backPressTimerRef.current !== null) {
+      window.clearTimeout(backPressTimerRef.current);
+      backPressTimerRef.current = null;
+    }
+    setExitToast(null);
+  }, []);
+
+  const handleDeviceBack = useCallback((): boolean => {
+    const { currentView: cv, appState: state, changeView } = mobileBridgeHandlersRef.current;
+
+    if (state === 'app') {
+      // 1. Pop actual navigation history if available
+      if (viewHistoryRef.current.length > 0) {
+        let prev = viewHistoryRef.current.pop()!;
+        while (prev === cv && viewHistoryRef.current.length > 0) {
+          prev = viewHistoryRef.current.pop()!;
+        }
+        if (prev && prev !== cv) {
+          resetExitBackCounter();
+          changeView(prev, false);
+          return true;
+        }
+      }
+
+      // 2. Fallback hierarchy when history stack is empty
+      if (['doors', 'actions', 'cameras', 'externals', 'utilities'].includes(cv)) {
+        resetExitBackCounter();
+        changeView('facilities', false);
+        return true;
+      }
+      if (cv !== 'dashboard') {
+        resetExitBackCounter();
+        changeView('dashboard', false);
+        return true;
+      }
+    }
+
+    // 3. Root page: require 3 consecutive back triggers to exit the app
+    backPressCountRef.current += 1;
+    const count = backPressCountRef.current;
+
+    if (backPressTimerRef.current !== null) {
+      window.clearTimeout(backPressTimerRef.current);
+      backPressTimerRef.current = null;
+    }
+
+    if (count >= 3) {
+      resetExitBackCounter();
+      notifyHostExitApp();
+      try {
+        window.close();
+      } catch {
+        // Ignore if browser blocks window.close()
+      }
+      allowNextPopExitRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        allowNextPopExitRef.current = false;
+      }
+      return false;
+    }
+
+    triggerHaptic('light');
+    const remaining = 3 - count;
+    setExitToast(
+      remaining === 1
+        ? 'Press back once more to exit'
+        : `Press back ${remaining} more times to exit`
+    );
+
+    backPressTimerRef.current = window.setTimeout(() => {
+      backPressCountRef.current = 0;
+      backPressTimerRef.current = null;
+      setExitToast(null);
+    }, 2500);
+
+    return true;
+  }, [resetExitBackCounter]);
+
+  useEffect(() => {
+    handleDeviceBackRef.current = handleDeviceBack;
+  }, [handleDeviceBack]);
+
+  useEffect(() => {
+    return () => {
+      if (backPressTimerRef.current !== null) {
+        window.clearTimeout(backPressTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    // Seed a history guard entry so device/browser back buttons trigger popstate
+    try {
+      if (!window.history.state?.__appGuard) {
+        window.history.pushState({ __appGuard: true }, '', window.location.href);
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+
+    const onPopState = () => {
+      if (allowNextPopExitRef.current) {
+        allowNextPopExitRef.current = false;
+        return;
+      }
+      const consumed = handleDeviceBackRef.current();
+      if (consumed) {
+        try {
+          window.history.pushState({ __appGuard: true }, '', window.location.href);
+        } catch {
+          // Ignore history API restrictions
+        }
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
 
   useEffect(() => {
     mobileBridgeHandlersRef.current = {
@@ -782,14 +917,7 @@ export default function App() {
         }
       },
       onBack: () => {
-        const { currentView: cv, previousView: pv, changeView } = mobileBridgeHandlersRef.current;
-        if (['doors', 'actions', 'cameras', 'externals', 'utilities'].includes(cv)) {
-          changeView('facilities');
-        } else if (cv === 'settings' && pv) {
-          changeView(pv);
-        } else if (cv !== 'dashboard') {
-          changeView('dashboard');
-        }
+        handleDeviceBackRef.current();
       },
     });
 
@@ -930,12 +1058,22 @@ export default function App() {
 
   const [previousView, setPreviousView] = useState<ViewType | null>(null);
 
-  const changeViewWithTransition = (newView: ViewType) => {
+  const changeViewWithTransition = (newView: ViewType, pushHistory: boolean = true) => {
     if (newView === currentView) return;
+    if (pushHistory) {
+      const history = viewHistoryRef.current;
+      if (history[history.length - 1] !== currentView) {
+        history.push(currentView);
+        if (history.length > 30) {
+          history.shift();
+        }
+      }
+      resetExitBackCounter();
+    }
     const viewsOrder: ViewType[] = ['dashboard', 'facilities', 'cameras', 'doors', 'actions', 'externals', 'utilities', 'chats', 'logs', 'settings'];
     const currentIndex = viewsOrder.indexOf(currentView);
     const newIndex = viewsOrder.indexOf(newView);
-    const dir = newIndex > currentIndex ? 1 : -1;
+    const dir = pushHistory ? (newIndex > currentIndex ? 1 : -1) : -1;
     setTransitionDir(dir);
     setPreviousView(currentView);
     setCurrentView(newView);
@@ -1843,6 +1981,29 @@ export default function App() {
             </button>
           </div>
         )}
+
+        <AnimatePresence>
+          {exitToast && (
+            <motion.div
+              key="exit-toast"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+              role="status"
+              aria-live="polite"
+              style={{
+                bottom:
+                  appState === 'app' && !navHidden
+                    ? 'calc(5.75rem + var(--safe-area-bottom))'
+                    : 'calc(1.5rem + var(--safe-area-bottom))',
+              }}
+              className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-[950] px-4 py-2 rounded-full bg-zinc-900/92 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-[12.5px] font-semibold shadow-lg whitespace-nowrap"
+            >
+              {exitToast}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <GboardKeyboard />
       </div>
